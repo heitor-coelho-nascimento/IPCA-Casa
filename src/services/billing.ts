@@ -2,12 +2,14 @@ import type {
   BillingPaymentMethod,
   BillingPlanId,
   BillingSnapshot,
+  CheckoutOrderRecord,
   CouponBillingCycle,
   CouponValidationResponse,
 } from '../types';
 import { getFreshFirebaseIdToken } from '../lib/firebaseAuthOnly';
 
 const PENDING_CHECKOUT_PLAN_KEY = 'ipca_casa_pending_checkout_plan_v1';
+const PENDING_CHECKOUT_PLAN_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface BillingHealthInfo {
   configured: boolean;
@@ -22,6 +24,7 @@ export interface BillingHealthInfo {
   persistenceMode: 'firestore_admin' | 'memory_fallback';
   firestoreAdminConfigured?: boolean;
   persistenceWarning?: string | null;
+  emailConfigured?: boolean;
 }
 
 export interface SubscribeRequestPayload {
@@ -29,6 +32,9 @@ export interface SubscribeRequestPayload {
   billingType: BillingPaymentMethod;
   acceptedContractTerms: boolean;
   couponCode?: string;
+  orderId?: string;
+  idempotencyKey?: string;
+  replacePending?: boolean;
   customer: {
     name: string;
     email: string;
@@ -59,10 +65,16 @@ export class BillingApiError extends Error {
 
 export function savePendingCheckoutPlan(planId: BillingPlanId): void {
   if (typeof window === 'undefined') return;
+  const payload = JSON.stringify({ planId, savedAt: Date.now() });
   try {
     window.sessionStorage.setItem(PENDING_CHECKOUT_PLAN_KEY, planId);
   } catch {
     // ignore sessionStorage unavailable
+  }
+  try {
+    window.localStorage.setItem(PENDING_CHECKOUT_PLAN_KEY, payload);
+  } catch {
+    // ignore localStorage unavailable
   }
 }
 
@@ -70,7 +82,21 @@ export function readPendingCheckoutPlan(): BillingPlanId | null {
   if (typeof window === 'undefined') return null;
   try {
     const val = window.sessionStorage.getItem(PENDING_CHECKOUT_PLAN_KEY);
-    return val === 'monthly' || val === 'annual' ? val : null;
+    if (val === 'monthly' || val === 'annual') return val;
+  } catch {
+    // ignore sessionStorage unavailable
+  }
+  try {
+    const rawLocal = window.localStorage.getItem(PENDING_CHECKOUT_PLAN_KEY);
+    if (!rawLocal) return null;
+    if (rawLocal === 'monthly' || rawLocal === 'annual') return rawLocal;
+    const parsed = JSON.parse(rawLocal) as { planId?: unknown; savedAt?: unknown };
+    const savedAt = typeof parsed.savedAt === 'number' ? parsed.savedAt : 0;
+    if (savedAt && Date.now() - savedAt > PENDING_CHECKOUT_PLAN_TTL_MS) {
+      window.localStorage.removeItem(PENDING_CHECKOUT_PLAN_KEY);
+      return null;
+    }
+    return parsed.planId === 'monthly' || parsed.planId === 'annual' ? parsed.planId : null;
   } catch {
     return null;
   }
@@ -82,6 +108,11 @@ export function clearPendingCheckoutPlan(): void {
     window.sessionStorage.removeItem(PENDING_CHECKOUT_PLAN_KEY);
   } catch {
     // ignore sessionStorage unavailable
+  }
+  try {
+    window.localStorage.removeItem(PENDING_CHECKOUT_PLAN_KEY);
+  } catch {
+    // ignore localStorage unavailable
   }
 }
 
@@ -140,6 +171,18 @@ export async function fetchMyBillingSnapshot(): Promise<BillingSnapshot> {
   });
 }
 
+export async function createOrResumeCheckoutOrder(
+  planId: BillingPlanId
+): Promise<{ order: CheckoutOrderRecord | null; snapshot: BillingSnapshot }> {
+  return authorizedBillingRequest<{ order: CheckoutOrderRecord | null; snapshot: BillingSnapshot }>(
+    '/api/billing/orders',
+    {
+      method: 'POST',
+      body: { planId },
+    }
+  );
+}
+
 export async function validateBillingCoupon(payload: {
   code: string;
   planId: BillingPlanId;
@@ -165,6 +208,20 @@ export async function reconcileMySubscription(): Promise<BillingSnapshot> {
     method: 'POST',
     body: {},
   });
+}
+
+export async function retryMyTransactionalEmails(): Promise<{
+  attempted: number;
+  sent: number;
+  failed: number;
+}> {
+  return authorizedBillingRequest<{ attempted: number; sent: number; failed: number }>(
+    '/api/billing/emails/retry',
+    {
+      method: 'POST',
+      body: {},
+    }
+  );
 }
 
 export async function cancelMySubscription(payload: {

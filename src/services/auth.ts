@@ -66,6 +66,7 @@ export interface AuthActionResult {
   verificationEmailSent?: boolean;
   pendingEmail?: string;
   error?: string;
+  errorCode?: 'email_already_in_use' | 'invalid_credentials' | 'auth_error';
 }
 
 export interface LegacyLocalBundle {
@@ -178,9 +179,14 @@ export class AuthService {
         session: { user },
       };
     } catch (err) {
+      const code = getFirebaseAuthErrorCode(err);
+      const isExistingEmail =
+        code === 'auth/email-already-in-use' ||
+        code === 'auth/account-exists-with-different-credential';
       return {
         success: false,
         error: mapFirebaseAuthError(err),
+        errorCode: isExistingEmail ? 'email_already_in_use' : 'auth_error',
       };
     }
   }

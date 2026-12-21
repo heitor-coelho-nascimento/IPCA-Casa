@@ -37,6 +37,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
+  const [existingEmailPrompt, setExistingEmailPrompt] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
@@ -45,6 +46,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (isOpen) {
       setMode(initialMode);
       setError(initialError || null);
+      setExistingEmailPrompt(false);
       setMessage(null);
       setAcceptedTerms(false);
       if (pendingVerificationEmail) {
@@ -124,6 +126,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setExistingEmailPrompt(false);
     setMessage(null);
 
     if (!acceptedTerms) {
@@ -149,7 +152,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const result = await AuthService.register({ email, displayName, password });
       if (!result.success) {
-        setError(result.error || 'Falha ao cadastrar conta.');
+        if (result.errorCode === 'email_already_in_use') {
+          setExistingEmailPrompt(true);
+          setError(
+            'Já existe uma conta cadastrada com este e-mail. Para sua segurança, entre na sua conta existente ou recupere sua senha para vincular a contratação sem duplicar cadastros.'
+          );
+        } else {
+          setError(result.error || 'Falha ao cadastrar conta.');
+        }
         return;
       }
 
@@ -280,17 +290,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </div>
 
         {pendingPlanId && (mode === 'login' || mode === 'register' || mode === 'verify-email') && (
-          <div className="p-3 rounded-xl bg-[#86f2e4]/20 border border-[#006a61]/30 text-xs text-[#0b1c30] flex items-start gap-2">
-            <span className="material-symbols-outlined text-[16px] text-[#006a61] shrink-0 mt-0.5">
-              workspace_premium
-            </span>
-            <span className="leading-relaxed">
-              Plano selecionado:{' '}
-              <strong>
-                {COMMERCIAL_PLANS[pendingPlanId].name} ({formatBRL(COMMERCIAL_PLANS[pendingPlanId].monthlyPrice)}/mês)
-              </strong>
-              . Após entrar ou confirmar sua conta, você seguirá direto para o checkout.
-            </span>
+          <div className="p-3.5 rounded-xl bg-[#86f2e4]/20 border border-[#006a61]/30 text-xs text-[#0b1c30] flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#006a61]">
+                Etapa 1 de 2 — Cadastro da Conta
+              </span>
+              <span className="font-mono text-[10px] text-[#45464d]">
+                Próximo: Pagamento Seguro
+              </span>
+            </div>
+            <div className="flex items-start gap-2">
+              <span className="material-symbols-outlined text-[16px] text-[#006a61] shrink-0 mt-0.5">
+                workspace_premium
+              </span>
+              <span className="leading-relaxed">
+                Plano selecionado:{' '}
+                <strong>
+                  {COMMERCIAL_PLANS[pendingPlanId].name} ({formatBRL(COMMERCIAL_PLANS[pendingPlanId].monthlyPrice)}/mês
+                  {pendingPlanId === 'annual' ? ' • ciclo anual 12 meses' : ' • ciclo mensal'})
+                </strong>
+                . Sua contratação será registrada e vinculada à sua conta permanente antes da emissão da cobrança.
+              </span>
+            </div>
           </div>
         )}
 
@@ -301,19 +322,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               onClick={() => {
                 setMode('login');
                 setError(null);
+                setExistingEmailPrompt(false);
                 setMessage(null);
               }}
               className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 mode === 'login' ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm' : 'text-[#45464d]'
               }`}
             >
-              Entrar
+              Já tenho conta (Entrar)
             </button>
             <button
               type="button"
               onClick={() => {
                 setMode('register');
                 setError(null);
+                setExistingEmailPrompt(false);
                 setMessage(null);
               }}
               className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
@@ -326,8 +349,44 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         )}
 
         {error && (
-          <div className="p-3 bg-[#ffdad6]/40 border border-[#ba1a1a]/30 rounded-xl text-xs font-mono text-[#ba1a1a] leading-relaxed">
-            {error}
+          <div className="p-3 bg-[#ffdad6]/40 border border-[#ba1a1a]/30 rounded-xl text-xs font-mono text-[#ba1a1a] leading-relaxed flex flex-col gap-2.5">
+            <span>{error}</span>
+            {existingEmailPrompt && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setPassword('');
+                    setConfirmPassword('');
+                    setError(null);
+                    setExistingEmailPrompt(false);
+                    setMessage(
+                      pendingPlanId
+                        ? 'Informe sua senha para entrar e continuar a contratação do plano selecionado.'
+                        : 'Informe sua senha para acessar sua conta existente.'
+                    );
+                  }}
+                  className="h-8 px-3 rounded-lg bg-[#0b1c30] text-[#ffffff] hover:bg-[#213145] text-[11px] font-mono font-semibold cursor-pointer"
+                >
+                  Entrar na conta existente
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('recover');
+                    setPassword('');
+                    setConfirmPassword('');
+                    setError(null);
+                    setExistingEmailPrompt(false);
+                    setMessage(null);
+                  }}
+                  className="h-8 px-3 rounded-lg bg-[#ffffff] border border-[#ba1a1a]/40 text-[#0b1c30] hover:bg-[#eff4ff] text-[11px] font-mono font-semibold cursor-pointer"
+                >
+                  Recuperar minha senha
+                </button>
+              </div>
+            )}
           </div>
         )}
 

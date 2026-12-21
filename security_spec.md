@@ -16,9 +16,10 @@
    - `consentRecords` e `termsAcceptances` são imutáveis contra alteração (`allow update: if false`) após o registro.
    - `privacyRequests` inicia obrigatoriamente com `status: 'registrada'` e o titular só pode transicionar solicitações abertas (`registrada` / `em_analise`) para `cancelada`, sem falsificar `atendida` nem `resolutionNote`.
    - A exclusão do documento raiz `/users/{userId}` e `/users/{userId}/private/account` é permitida exclusivamente ao próprio titular verificado (`isOwner(userId)`), viabilizando a eliminação integral em cascata pela API `/api/privacy/delete-account`.
-10. **Autoridade Exclusiva de Backend em Faturamento e Cupons de Desconto:**
-   - As coleções `/coupons/{couponId}`, `/couponReservations/{reservationId}` e `/couponRedemptions/{redemptionId}` (assim como `/asaasCustomers`, `/asaasSubscriptions` e `/asaasWebhookEvents`) têm leitura e escrita integralmente bloqueadas ao cliente (`allow read, write: if false`). Toda validação, reserva atômica, cálculo de desconto e contabilização de uso ocorre exclusivamente no backend via Firebase Admin SDK.
-   - O titular autenticado tem acesso somente leitura aos termos contratados do cupom (`couponContract`) refletidos dentro do seu documento `/users/{userId}/billing/subscription` e aos descontos aplicados às suas faturas em `/users/{userId}/payments/{paymentId}`.
+10. **Autoridade Exclusiva de Backend em Faturamento, Pedidos, E-mails e Cupons de Desconto:**
+   - As coleções `/coupons/{couponId}`, `/couponReservations/{reservationId}`, `/couponRedemptions/{redemptionId}`, `/checkoutOrders/{orderId}`, `/emailDispatches/{dispatchId}` (assim como `/asaasCustomers`, `/asaasSubscriptions` e `/asaasWebhookEvents`) têm leitura e escrita integralmente bloqueadas ao cliente (`allow read, write: if false`). Toda validação, reserva atômica, criação de pedido, disparo de e-mail transacional, cálculo de desconto e confirmação de acesso ocorre exclusivamente no backend via Firebase Admin SDK.
+   - O titular autenticado tem acesso somente leitura aos seus pedidos de contratação em `/users/{userId}/orders/{orderId}`, à sua assinatura em `/users/{userId}/billing/subscription` e às suas faturas em `/users/{userId}/payments/{paymentId}` — nunca podendo criar, alterar ou confirmar o próprio pagamento pelo frontend.
+
 
 ---
 

@@ -49,12 +49,18 @@ describe('Segurança Firestore, Blueprint e Guardrails Anti-Dirty-Dozen (IPCA-Ca
     expect(RULES_TEXT).toContain('match /privacyRequests/{requestId}');
     expect(RULES_TEXT).toContain('match /billing/{docId}');
     expect(RULES_TEXT).toContain('match /payments/{paymentId}');
+    expect(RULES_TEXT).toContain('match /orders/{orderId}');
     expect(RULES_TEXT).toContain('match /asaasCustomers/{customerId}');
     expect(RULES_TEXT).toContain('match /asaasSubscriptions/{subscriptionId}');
     expect(RULES_TEXT).toContain('match /asaasWebhookEvents/{eventId}');
+    expect(RULES_TEXT).toContain('match /checkoutOrders/{orderId}');
+    expect(RULES_TEXT).toContain('match /emailDispatches/{dispatchId}');
     expect(RULES_TEXT).toContain('match /coupons/{couponId}');
     expect(RULES_TEXT).toContain('match /couponReservations/{reservationId}');
     expect(RULES_TEXT).toContain('match /couponRedemptions/{redemptionId}');
+    expect(BLUEPRINT_JSON.firestore['/users/{userId}/orders/{orderId}']).toBeDefined();
+    expect(BLUEPRINT_JSON.firestore['/checkoutOrders/{orderId}']).toBeDefined();
+    expect(BLUEPRINT_JSON.firestore['/emailDispatches/{dispatchId}']).toBeDefined();
     expect(BLUEPRINT_JSON.firestore['/coupons/{couponId}']).toBeDefined();
     expect(BLUEPRINT_JSON.firestore['/couponReservations/{reservationId}']).toBeDefined();
     expect(BLUEPRINT_JSON.firestore['/couponRedemptions/{redemptionId}']).toBeDefined();
@@ -82,7 +88,7 @@ describe('Segurança Firestore, Blueprint e Guardrails Anti-Dirty-Dozen (IPCA-Ca
 
   it('Impõe Query Enforcer (sem get/exists em allow list) e integridade referencial nas subcoleções', () => {
     const listRules = RULES_TEXT.match(/allow list:[^\n]+/g) || [];
-    expect(listRules.length).toBe(14);
+    expect(listRules.length).toBe(15);
     for (const rule of listRules) {
       if (!rule.includes('if false;')) {
         expect(rule).toContain('isOwner(userId)');
@@ -501,6 +507,16 @@ describe('Segurança Firestore, Blueprint e Guardrails Anti-Dirty-Dozen (IPCA-Ca
     const couponsIdx = RULES_TEXT.indexOf('match /coupons/{couponId}');
     const reservationsIdx = RULES_TEXT.indexOf('match /couponReservations/{reservationId}');
     const redemptionsIdx = RULES_TEXT.indexOf('match /couponRedemptions/{redemptionId}');
+    const ordersIdx = RULES_TEXT.indexOf('match /orders/{orderId}');
+    const checkoutOrdersIdx = RULES_TEXT.indexOf('match /checkoutOrders/{orderId}');
+    const emailDispatchesIdx = RULES_TEXT.indexOf('match /emailDispatches/{dispatchId}');
+    expect(ordersIdx).toBeGreaterThan(paymentsIdx);
+    expect(checkoutOrdersIdx).toBeGreaterThan(ordersIdx);
+    expect(emailDispatchesIdx).toBeGreaterThan(checkoutOrdersIdx);
+    expect(asaasCustIdx).toBeGreaterThan(emailDispatchesIdx);
+    expect(RULES_TEXT.slice(ordersIdx, checkoutOrdersIdx)).toContain('allow create, update, delete: if false;');
+    expect(RULES_TEXT.slice(checkoutOrdersIdx, emailDispatchesIdx)).toContain('allow read, write: if false;');
+    expect(RULES_TEXT.slice(emailDispatchesIdx, asaasCustIdx)).toContain('allow read, write: if false;');
     expect(couponsIdx).toBeGreaterThan(asaasHookIdx);
     expect(reservationsIdx).toBeGreaterThan(couponsIdx);
     expect(redemptionsIdx).toBeGreaterThan(reservationsIdx);

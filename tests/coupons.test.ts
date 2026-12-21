@@ -5,7 +5,12 @@ import { createServerApp } from '../server';
 import { AsaasClient, resolveAsaasConfig } from '../server/asaasClient';
 import { BillingDomainError, BillingService } from '../server/billingService';
 import { InMemoryBillingStore } from '../server/billingStore';
-import { calculateCouponPricing, evaluateCouponEligibility } from '../server/couponService';
+import {
+  calculateCouponPricing,
+  ensureConfiguredCoupons,
+  evaluateCouponEligibility,
+  SHARKCOELHO_COUPON,
+} from '../server/couponService';
 import { COMMERCIAL_PLANS } from '../src/config/billing';
 import type { CouponRecord } from '../src/types';
 
@@ -970,13 +975,14 @@ describe('Sistema de Cupons de Desconto — IPCA Minha Casa', () => {
     ).rejects.toMatchObject({ code: 'COUPON_TOTAL_LIMIT_REACHED' });
   });
 
-  it('Rejeita cupom que zera o valor final no checkout Asaas para evitar liberação sem confirmação financeira', async () => {
-    const { store, service } = createServiceBundle();
+  it('Cupom de 100% (qualquer duração ou valor fixo que zere o preço) ativa o acesso sem criar cobrança no Asaas', async () => {
+    const { store, service, tracker } = createServiceBundle();
     await store.saveCoupon(
       buildTestCoupon({
         code: 'GRATIS100',
         discountType: 'PERCENTAGE',
         discountValue: 100,
+        durationType: 'FIRST_CYCLE',
       })
     );
 
@@ -995,10 +1001,20 @@ describe('Sistema de Cupons de Desconto — IPCA Minha Casa', () => {
       expect(evalZero.pricing.finalAmount).toBe(0);
     }
 
-    // Checkout Asaas bloqueia cobrança R$ 0,00
-    await expect(
-      runCheckout(service, 'u_zero', 'zero@teste.com', { couponCode: 'GRATIS100' })
-    ).rejects.toMatchObject({ code: 'COUPON_ZERO_FINAL_AMOUNT_UNSUPPORTED' });
+    // Checkout com cupom 100% ativa o período gratuito diretamente SEM criar nenhuma cobrança no Asaas
+    const snap = await runCheckout(service, 'u_zero', 'zero@teste.com', { couponCode: 'GRATIS100' });
+    expect(tracker.createdSubscriptions.length).toBe(0);
+    expect(snap.access.hasPremiumAccess).toBe(true);
+    expect(snap.subscription?.status).toBe('active');
+    expect(snap.subscription?.monthlyValue).toBe(0);
+    expect(snap.subscription?.asaasSubscriptionId).toBeNull();
+    expect(snap.subscription?.accessUntil).not.toBeNull();
+    expect(snap.payments.length).toBe(0);
+    expect(snap.orders?.[0].status).toBe('confirmed');
+    expect(snap.orders?.[0].finalAmount).toBe(0);
+    expect(snap.orders?.[0].billingType).toBeNull();
+    expect(snap.orders?.[0].asaasSubscriptionId).toBeNull();
+    expect(snap.orders?.[0].asaasPaymentId).toBeNull();
   });
 
   it('Valida endpoints HTTP /api/billing/coupons/validate e /api/billing/subscribe ignorando adulteração de preço vinda do frontend', async () => {
@@ -1075,5 +1091,115 @@ describe('Sistema de Cupons de Desconto — IPCA Minha Casa', () => {
       value: 39.9,
       updatePendingPayments: false,
     });
+  });
+
+  it('Cupom SHARKCOELHO: semeia idempotentemente, aplica 100% (R$ 0,00) no mensal e anual, libera acesso sem Asaas/CPF/cartão e respeita limite de 1 uso por conta', async () => {
+    const store = new InMemoryBillingStore();
+
+    // Semeadura idempotente cria SHARKCOELHO quando ausente
+    await ensureConfiguredCoupons(store);
+    const seeded = await store.getCouponByCode('SHARKCOELHO');
+    expect(seeded).not.toBeNull();
+    expect(seeded?.code).toBe(SHARKCOELHO_COUPON.code);
+    expect(seeded?.discountType).toBe('PERCENTAGE');
+    expect(seeded?.discountValue).toBe(100);
+    expect(seeded?.durationType).toBe('FOREVER');
+    expect(seeded?.active).toBe(true);
+
+    // Edição manual posterior não é sobrescrita por uma nova inicialização do servidor
+    if (seeded) {
+      await store.saveCoupon({ ...seeded, active: false });
+    }
+    await ensureConfiguredCoupons(store);
+    expect((await store.getCouponByCode('SHARKCOELHO'))?.active).toBe(false);
+
+    // Reativa para testar o fluxo completo de cortesia sem Asaas configurado
+    if (seeded) {
+      await store.saveCoupon({ ...seeded, active: true });
+    }
+
+    const unconfiguredAsaas = new AsaasClient(
+      resolveAsaasConfig({ ASAAS_ENV: 'sandbox', ASAAS_API_KEY: '' })
+    );
+    const service = new BillingService(store, unconfiguredAsaas);
+
+    // Aceita entrada em minúsculas ("sharkcoelho") tanto no plano mensal quanto no anual
+    const monthlyCheck = await service.validateCouponForUser('u_shark', {
+      code: 'sharkcoelho',
+      planId: 'monthly',
+    });
+    expect(monthlyCheck.valid).toBe(true);
+    expect(monthlyCheck.code).toBe('SHARKCOELHO');
+    expect(monthlyCheck.discountType).toBe('PERCENTAGE');
+    expect(monthlyCheck.discountValue).toBe(100);
+    expect(monthlyCheck.finalAmount).toBe(0);
+    expect(monthlyCheck.durationType).toBe('FOREVER');
+
+    const annualCheck = await service.validateCouponForUser('u_shark', {
+      code: '  SharkCoelho  ',
+      planId: 'annual',
+    });
+    expect(annualCheck.valid).toBe(true);
+    expect(annualCheck.code).toBe('SHARKCOELHO');
+    expect(annualCheck.originalAmount).toBe(29.9);
+    expect(annualCheck.discountAmount).toBe(29.9);
+    expect(annualCheck.finalAmount).toBe(0);
+
+    // Ativa assinatura anual gratuita sem credenciais Asaas, sem CPF/telefone e sem cartão
+    const snap = await service.createSubscriptionCheckout(
+      'u_shark',
+      'shark@teste.com.br',
+      'Shark Coelho',
+      {
+        planId: 'annual',
+        billingType: 'PIX',
+        acceptedContractTerms: true,
+        couponCode: 'sharkcoelho',
+        customer: {
+          name: 'Shark Coelho',
+          email: 'shark@teste.com.br',
+          cpfCnpj: '',
+          mobilePhone: '',
+        },
+      },
+      '127.0.0.1'
+    );
+
+    expect(snap.access.hasPremiumAccess).toBe(true);
+    expect(snap.subscription?.status).toBe('active');
+    expect(snap.subscription?.planId).toBe('annual');
+    expect(snap.subscription?.monthlyValue).toBe(0);
+    expect(snap.subscription?.totalCommitment).toBe(0);
+    expect(snap.subscription?.asaasSubscriptionId).toBeNull();
+    expect(snap.subscription?.couponContract?.code).toBe('SHARKCOELHO');
+    expect(snap.subscription?.couponContract?.redemptionStatus).toBe('confirmed');
+    expect(snap.orders?.length).toBe(1);
+    expect(snap.orders?.[0].status).toBe('confirmed');
+    expect(snap.orders?.[0].finalAmount).toBe(0);
+
+    const redemptions = await store.listCouponRedemptions('SHARKCOELHO');
+    expect(redemptions.length).toBe(1);
+    expect(redemptions[0].userId).toBe('u_shark');
+    expect(redemptions[0].status).toBe('confirmed');
+
+    // Cancelamento da assinatura anual gratuita funciona sem exigir multa contratual
+    const canceledResult = await service.cancelUserSubscription('u_shark', {
+      mode: 'immediate_or_early',
+      reason: 'Teste de cancelamento',
+    });
+    expect(canceledResult.snapshot.subscription?.status).toBe('canceled');
+
+    // Limite de 1 utilização por usuário impede reuso pela mesma conta
+    await expect(
+      service.validateCouponForUser('u_shark', { code: 'sharkcoelho', planId: 'monthly' })
+    ).rejects.toMatchObject({ code: 'COUPON_USER_LIMIT_REACHED' });
+
+    // Outro usuário ainda consegue usar (maxTotalUses: null)
+    const otherUserCheck = await service.validateCouponForUser('u_shark_2', {
+      code: 'sharkcoelho',
+      planId: 'monthly',
+    });
+    expect(otherUserCheck.valid).toBe(true);
+    expect(otherUserCheck.finalAmount).toBe(0);
   });
 });

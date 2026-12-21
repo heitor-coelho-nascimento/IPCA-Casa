@@ -25,6 +25,13 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
   const [checkError, setCheckError] = useState<string | null>(null);
 
   const status = snapshot?.access?.status || snapshot?.subscription?.status || 'none';
+  const activeOrder = snapshot?.activeOrder || null;
+  const hasRecoverableOrder = Boolean(
+    activeOrder &&
+      ['awaiting_payment_method', 'pending_payment', 'expired', 'refused'].includes(
+        activeOrder.status
+      )
+  );
   const reason =
     snapshot?.access?.reason ||
     'Sua conta está autenticada, mas exige uma assinatura ativa do IPCA-Casa para liberar o painel financeiro.';
@@ -82,7 +89,9 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
                     ? 'Assinatura suspensa após o prazo de tolerância'
                     : status === 'canceled'
                       ? 'Assinatura cancelada — reative seu acesso'
-                      : 'Escolha seu plano para acessar o Painel IPCA-Casa'}
+                      : hasRecoverableOrder
+                        ? 'Retome sua contratação em andamento'
+                        : 'Escolha seu plano para acessar o Painel IPCA-Casa'}
               </h1>
             </div>
           </div>
@@ -105,6 +114,33 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
             </p>
           )}
         </div>
+
+        {hasRecoverableOrder && activeOrder && (
+          <div className="p-5 rounded-2xl bg-[#eff4ff] border-2 border-[#497cff]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex flex-col gap-1">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#006a61]">
+                Contratação Registrada • Pedido {activeOrder.id.slice(0, 14)}
+              </span>
+              <strong className="text-sm text-[#0b1c30]">
+                {activeOrder.planName} ({formatBRL(activeOrder.finalAmount)}/mês)
+              </strong>
+              <p className="text-xs text-[#45464d] leading-relaxed">
+                {activeOrder.status === 'pending_payment'
+                  ? 'Sua cobrança já foi gerada e está vinculada à sua conta. Conclua o pagamento para liberar o acesso automaticamente.'
+                  : activeOrder.status === 'expired' || activeOrder.status === 'refused'
+                    ? 'A cobrança anterior expirou ou foi recusada. Retome o checkout para gerar uma nova cobrança sem perder seu cadastro.'
+                    : 'Seu cadastro foi concluído! Falta apenas escolher o meio de pagamento para ativar o painel Premium.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onGoToCheckout(activeOrder.planId)}
+              className="h-11 px-5 rounded-xl bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs font-mono font-bold cursor-pointer shrink-0"
+            >
+              Continuar Pagamento Agora
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="p-5 rounded-2xl border border-[#dce9ff] bg-[#ffffff] flex flex-col justify-between gap-4">

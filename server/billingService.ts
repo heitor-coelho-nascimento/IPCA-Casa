@@ -13,6 +13,9 @@ import type {
   BillingPaymentStatus,
   BillingPlanId,
   BillingSnapshot,
+  CheckoutOrderHistoryEntry,
+  CheckoutOrderRecord,
+  CheckoutOrderStatus,
   CouponBillingCycle,
   CouponValidationResponse,
   SubscriptionHistoryEntry,
@@ -40,10 +43,12 @@ import {
   PENDING_PAYMENT_RESERVATION_TTL_MS,
   evaluateCouponEligibility,
   isExistingBillingCustomer,
+  isFullCourtesyCouponPricing,
   normalizeCouponCode,
   resolveEffectiveDurationCycles,
   resolvePlanBillingCycle,
 } from './couponService.js';
+import { TransactionalEmailService } from './emailService.js';
 
 export interface ValidateCouponInput {
   code?: unknown;
@@ -53,11 +58,18 @@ export interface ValidateCouponInput {
   now?: Date;
 }
 
+export interface CreateCheckoutOrderInput {
+  planId: BillingPlanId;
+}
+
 export interface SubscribeCheckoutInput {
   planId: BillingPlanId;
   billingType: BillingPaymentMethod;
   acceptedContractTerms: boolean;
   couponCode?: string;
+  orderId?: string;
+  idempotencyKey?: string;
+  replacePending?: boolean;
   customer: {
     name: string;
     email: string;
@@ -103,14 +115,19 @@ export function addCalendarDaysIso(isoDateOnly: string | null | undefined, days:
   return base.toISOString();
 }
 
-export function addOneMonthIso(isoDateOnly: string | null | undefined): string {
+export function addMonthsIso(isoDateOnly: string | null | undefined, months: number): string {
+  const safeMonths = Number.isFinite(months) && months > 0 ? Math.floor(months) : 1;
   const cleanDate = typeof isoDateOnly === 'string' ? isoDateOnly.slice(0, 10) : '';
   const base = cleanDate ? new Date(`${cleanDate}T23:59:59.999Z`) : new Date(Number.NaN);
   if (Number.isNaN(base.getTime())) {
-    return new Date(Date.now() + 30 * 86_400_000).toISOString();
+    return new Date(Date.now() + safeMonths * 30 * 86_400_000).toISOString();
   }
-  base.setUTCMonth(base.getUTCMonth() + 1);
+  base.setUTCMonth(base.getUTCMonth() + safeMonths);
   return base.toISOString();
+}
+
+export function addOneMonthIso(isoDateOnly: string | null | undefined): string {
+  return addMonthsIso(isoDateOnly, 1);
 }
 
 export function getTodayDateOnlySaoPaulo(now: Date = new Date()): string {
@@ -330,19 +347,83 @@ export function verifyWebhookTokenTimingSafe(
   return crypto.timingSafeEqual(providedBuf, expectedBuf);
 }
 
+export function buildAsaasSubscriptionExternalRef(
+  uid: string,
+  orderId: string,
+  planId: BillingPlanId
+): string {
+  const safeUid = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const safeOrder = orderId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  return `ipcacasa_uid_${safeUid}__ord_${safeOrder}__plan_${planId}`;
+}
+
+export function parseAsaasExternalReference(rawRef: string | null | undefined): {
+  uid: string | null;
+  orderId: string | null;
+  planId: BillingPlanId | null;
+} {
+  const ref = typeof rawRef === 'string' ? rawRef.trim() : '';
+  if (!ref || !ref.startsWith('ipcacasa_uid_')) {
+    return { uid: null, orderId: null, planId: null };
+  }
+  const rest = ref.slice('ipcacasa_uid_'.length);
+
+  // Novo formato estruturado: ipcacasa_uid_<uid>__ord_<orderId>__plan_<planId>
+  if (rest.includes('__ord_')) {
+    const [rawUid, afterOrd = ''] = rest.split('__ord_');
+    const [rawOrder, rawPlan = ''] = afterOrd.split('__plan_');
+    const uid = rawUid && !rawUid.includes('/') ? rawUid.trim() : null;
+    const orderId = rawOrder && !rawOrder.includes('/') ? rawOrder.trim() : null;
+    const trimmedPlan = rawPlan.trim();
+    const planId: BillingPlanId | null = isValidBillingPlanId(trimmedPlan) ? trimmedPlan : null;
+    return { uid, orderId, planId };
+  }
+
+  // Formato legado: ipcacasa_uid_<uid>_plan_<planId> ou ipcacasa_uid_<uid>
+  const [rawUid, rawPlan = ''] = rest.split('_plan_');
+  const uid = rawUid && !rawUid.includes('/') ? rawUid.trim() : null;
+  const trimmedPlan = rawPlan.trim();
+  const planId: BillingPlanId | null = isValidBillingPlanId(trimmedPlan) ? trimmedPlan : null;
+  return { uid, orderId: null, planId };
+}
+
+export function isPaymentPendingAndUnexpired(
+  payment: BillingPaymentRecord | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!payment) return false;
+  if (payment.status !== 'PENDING' && payment.status !== 'AWAITING_RISK_ANALYSIS') {
+    return false;
+  }
+  if (payment.pixExpirationDate) {
+    const expMs = Date.parse(payment.pixExpirationDate);
+    if (Number.isFinite(expMs) && expMs <= now.getTime()) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export class BillingService {
   private readonly store: BillingStore;
   private readonly asaas: AsaasClient;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly emailService: TransactionalEmailService;
 
   constructor(
     store: BillingStore,
     asaas: AsaasClient = new AsaasClient(),
-    env: NodeJS.ProcessEnv = process.env
+    env: NodeJS.ProcessEnv = process.env,
+    emailService?: TransactionalEmailService
   ) {
     this.store = store;
     this.asaas = asaas;
     this.env = env;
+    this.emailService = emailService ?? new TransactionalEmailService(store, undefined, env);
+  }
+
+  public isEmailServiceConfigured(): boolean {
+    return this.emailService.isConfigured();
   }
 
   private pushHistory(
@@ -366,6 +447,204 @@ export class BillingService {
       history: [entry, ...currentHistory].slice(0, 40),
       updatedAt: new Date().toISOString(),
     };
+  }
+
+  private pushOrderHistory(
+    order: CheckoutOrderRecord,
+    event: string,
+    statusAfter: CheckoutOrderStatus,
+    detail: string
+  ): CheckoutOrderRecord {
+    const nowIso = new Date().toISOString();
+    const entry: CheckoutOrderHistoryEntry = {
+      id: `oh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      at: nowIso,
+      event,
+      statusBefore: order.status,
+      statusAfter,
+      detail,
+    };
+    const currentHistory = Array.isArray(order.history) ? order.history : [];
+    return {
+      ...order,
+      status: statusAfter,
+      history: [entry, ...currentHistory].slice(0, 30),
+      updatedAt: nowIso,
+    };
+  }
+
+  private async resolveOrderForSubscription(
+    uid: string,
+    subscription: SubscriptionRecord | null,
+    explicitOrderId?: string | null,
+    asaasPaymentId?: string | null
+  ): Promise<CheckoutOrderRecord | null> {
+    if (explicitOrderId) {
+      const byExplicit = await this.store.getCheckoutOrder(explicitOrderId);
+      if (byExplicit && byExplicit.userId === uid) return byExplicit;
+    }
+    if (subscription?.activeOrderId) {
+      const bySubActive = await this.store.getCheckoutOrder(subscription.activeOrderId);
+      if (bySubActive && bySubActive.userId === uid) return bySubActive;
+    }
+    if (asaasPaymentId) {
+      const byPay = await this.store.findCheckoutOrderByAsaasPayment(asaasPaymentId);
+      if (byPay && byPay.userId === uid) return byPay;
+    }
+    if (subscription?.asaasSubscriptionId) {
+      const bySubId = await this.store.findCheckoutOrderByAsaasSubscription(
+        subscription.asaasSubscriptionId
+      );
+      if (bySubId && bySubId.userId === uid) return bySubId;
+    }
+    const orders = await this.store.listUserCheckoutOrders(uid);
+    return orders[0] ?? null;
+  }
+
+  private async syncCheckoutOrderState(params: {
+    uid: string;
+    subscription: SubscriptionRecord;
+    payments: BillingPaymentRecord[];
+    explicitOrderId?: string | null;
+    triggerPaymentId?: string | null;
+    eventLabel: string;
+  }): Promise<CheckoutOrderRecord | null> {
+    const order = await this.resolveOrderForSubscription(
+      params.uid,
+      params.subscription,
+      params.explicitOrderId,
+      params.triggerPaymentId
+    );
+    if (!order) return null;
+
+    const scopedPayments = params.subscription.asaasSubscriptionId
+      ? params.payments.filter(
+          (p) =>
+            !p.asaasSubscriptionId ||
+            p.asaasSubscriptionId === params.subscription.asaasSubscriptionId
+        )
+      : params.payments;
+
+    const paidPayment = scopedPayments.find((p) => isPaidPaymentStatus(p.status));
+    const pendingPayment = scopedPayments.find((p) => isPaymentPendingAndUnexpired(p));
+    const refusedPayment = scopedPayments.find(
+      (p) => p.status === 'REFUSED' || p.status === 'REPROVED'
+    );
+    const expiredPayment = scopedPayments.find(
+      (p) =>
+        p.status === 'OVERDUE' ||
+        p.status === 'DELETED' ||
+        ((p.status === 'PENDING' || p.status === 'AWAITING_RISK_ANALYSIS') &&
+          !isPaymentPendingAndUnexpired(p))
+    );
+
+    let nextStatus: CheckoutOrderStatus = order.status;
+    const nowIso = new Date().toISOString();
+    let confirmedAt = order.confirmedAt ?? null;
+    let expiredAt = order.expiredAt ?? null;
+    let canceledAt = order.canceledAt ?? null;
+
+    if (paidPayment || params.subscription.status === 'active' || params.subscription.status === 'completed_annual') {
+      nextStatus = 'confirmed';
+      confirmedAt = confirmedAt || paidPayment?.confirmedDate || nowIso;
+    } else if (params.subscription.status === 'canceled') {
+      nextStatus = 'canceled';
+      canceledAt = canceledAt || params.subscription.canceledAt || nowIso;
+    } else if (refusedPayment) {
+      nextStatus = 'refused';
+    } else if (expiredPayment && !pendingPayment) {
+      nextStatus = 'expired';
+      expiredAt = expiredAt || nowIso;
+    } else if (pendingPayment) {
+      nextStatus = 'pending_payment';
+    }
+
+    const latestRefPayment = paidPayment || pendingPayment || refusedPayment || expiredPayment || scopedPayments[0];
+    let updatedOrder: CheckoutOrderRecord = {
+      ...order,
+      asaasCustomerId: params.subscription.asaasCustomerId || order.asaasCustomerId || null,
+      asaasSubscriptionId:
+        params.subscription.asaasSubscriptionId || order.asaasSubscriptionId || null,
+      asaasPaymentId: latestRefPayment?.asaasPaymentId || order.asaasPaymentId || null,
+      asaasPaymentStatus: latestRefPayment?.status || order.asaasPaymentStatus || null,
+      dueDate: latestRefPayment?.dueDate || order.dueDate || null,
+      invoiceUrl: latestRefPayment?.invoiceUrl || order.invoiceUrl || null,
+      confirmedAt,
+      expiredAt,
+      canceledAt,
+      updatedAt: nowIso,
+    };
+
+    if (nextStatus !== order.status) {
+      updatedOrder = this.pushOrderHistory(
+        updatedOrder,
+        params.eventLabel,
+        nextStatus,
+        `Status do pedido atualizado de ${order.status} para ${nextStatus} (${params.eventLabel}).`
+      );
+    }
+
+    await this.store.saveCheckoutOrder(updatedOrder);
+    return updatedOrder;
+  }
+
+  private async dispatchChargeGeneratedEmailSafe(params: {
+    uid: string;
+    toEmail: string;
+    toName: string;
+    order: CheckoutOrderRecord;
+    subscription: SubscriptionRecord;
+    payment: BillingPaymentRecord;
+  }): Promise<void> {
+    if (!params.toEmail) return;
+    try {
+      await this.emailService.sendChargeGeneratedEmail({
+        userId: params.uid,
+        toEmail: params.toEmail,
+        toName: params.toName,
+        orderId: params.order.id,
+        asaasSubscriptionId: params.subscription.asaasSubscriptionId ?? null,
+        asaasPaymentId: params.payment.asaasPaymentId,
+        planName: params.subscription.planName,
+        amount: params.payment.value,
+        originalAmount: params.payment.originalValue ?? params.order.originalAmount,
+        discountAmount: params.payment.discountAmount ?? params.order.discountAmount,
+        couponCode: params.payment.couponCode ?? params.order.couponCode ?? null,
+        dueDate: params.payment.dueDate,
+        billingType: params.payment.billingType,
+        paymentUrl: params.payment.invoiceUrl || params.payment.bankSlipUrl || null,
+      });
+    } catch (err) {
+      const safeMsg = err instanceof Error ? err.message.slice(0, 140) : 'erro desconhecido';
+      console.error(`[IPCA-Casa Billing] Falha não bloqueante ao enviar e-mail de cobrança: ${safeMsg}`);
+    }
+  }
+
+  private async dispatchPaymentConfirmedEmailSafe(params: {
+    uid: string;
+    subscription: SubscriptionRecord;
+    order: CheckoutOrderRecord | null;
+    paidPayment: BillingPaymentRecord;
+  }): Promise<void> {
+    const toEmail = (params.order?.userEmail || params.subscription.userEmail || '').trim().toLowerCase();
+    const toName = (params.order?.userName || 'Cliente').trim();
+    if (!toEmail) return;
+    try {
+      await this.emailService.sendPaymentConfirmedEmail({
+        userId: params.uid,
+        toEmail,
+        toName,
+        orderId: params.order?.id ?? params.subscription.activeOrderId ?? null,
+        asaasSubscriptionId: params.subscription.asaasSubscriptionId ?? null,
+        asaasPaymentId: params.paidPayment.asaasPaymentId,
+        planName: params.subscription.planName,
+        amount: params.paidPayment.value,
+        confirmedAt: params.paidPayment.confirmedDate || params.subscription.confirmedAt || new Date().toISOString(),
+      });
+    } catch (err) {
+      const safeMsg = err instanceof Error ? err.message.slice(0, 140) : 'erro desconhecido';
+      console.error(`[IPCA-Casa Billing] Falha não bloqueante ao enviar e-mail de confirmação: ${safeMsg}`);
+    }
   }
 
   private async enrichPaymentInstructions(
@@ -644,6 +923,18 @@ export class BillingService {
     payments: BillingPaymentRecord[],
     now: Date = new Date()
   ): SubscriptionRecord {
+    // Assinatura 100% gratuita (validada no servidor com valor final R$ 0,00)
+    // não gera cobranças no Asaas e não deve ser rebaixada para pending_payment por ausência de faturas.
+    const isZeroAmountCourtesySubscription =
+      !sub.asaasSubscriptionId &&
+      sub.monthlyValue === 0 &&
+      sub.couponContract?.discountedMonthlyValue === 0 &&
+      sub.couponContract?.redemptionStatus === 'confirmed';
+
+    if (isZeroAmountCourtesySubscription) {
+      return sub;
+    }
+
     // Isola estritamente as cobranças pertencentes à assinatura atual para evitar contaminação por assinaturas antigas
     const scopedPayments = sub.asaasSubscriptionId
       ? payments.filter(
@@ -762,7 +1053,10 @@ export class BillingService {
   public async getBillingSnapshot(uid: string): Promise<BillingSnapshot> {
     const config = resolveAsaasConfig(this.env);
     let subscription = await this.store.getUserSubscription(uid);
-    const payments = await this.store.listUserPayments(uid);
+    const [payments, orders] = await Promise.all([
+      this.store.listUserPayments(uid),
+      this.store.listUserCheckoutOrders(uid),
+    ]);
 
     if (subscription) {
       const evaluated = this.recomputeSubscriptionFromPayments(subscription, payments);
@@ -772,14 +1066,159 @@ export class BillingService {
       }
     }
 
+    const activeOrder =
+      orders.find(
+        (o) =>
+          o.status === 'pending_payment' ||
+          o.status === 'awaiting_payment_method' ||
+          o.status === 'confirmed'
+      ) ||
+      orders[0] ||
+      null;
+
     const access = evaluatePremiumAccess(subscription, payments);
     return {
       subscription,
       payments,
+      activeOrder,
+      orders: orders.slice(0, 10),
       access,
       environment: config.environment,
       asaasConfigured: Boolean(config.apiKey),
     };
+  }
+
+  public async createOrResumeCheckoutOrder(
+    uid: string,
+    authEmail: string,
+    authDisplayName: string,
+    input: CreateCheckoutOrderInput
+  ): Promise<{ order: CheckoutOrderRecord | null; snapshot: BillingSnapshot }> {
+    if (!isValidBillingPlanId(input.planId)) {
+      throw new BillingDomainError('INVALID_PLAN', 'Plano comercial selecionado inválido.', 400);
+    }
+
+    const normalizedEmail = authEmail.trim().toLowerCase();
+    if (!normalizedEmail || !normalizedEmail.includes('@')) {
+      throw new BillingDomainError(
+        'INVALID_ACCOUNT_EMAIL',
+        'Conta sem endereço de e-mail autenticado válido.',
+        400
+      );
+    }
+
+    const existingSub = await this.store.getUserSubscription(uid);
+    if (
+      existingSub &&
+      (existingSub.status === 'active' || existingSub.status === 'past_due_grace')
+    ) {
+      const snapshot = await this.getBillingSnapshot(uid);
+      return { order: snapshot.activeOrder ?? null, snapshot };
+    }
+
+    const plan = COMMERCIAL_PLANS[input.planId];
+    const nowIso = new Date().toISOString();
+    const userOrders = await this.store.listUserCheckoutOrders(uid);
+    const payments = await this.store.listUserPayments(uid);
+
+    // 1) Se já existe cobrança pendente válida para o mesmo plano, retoma sem duplicar
+    const openPending = userOrders.find(
+      (o) =>
+        o.status === 'pending_payment' &&
+        o.planId === plan.id &&
+        isPaymentPendingAndUnexpired(
+          payments.find((p) => p.asaasPaymentId === o.asaasPaymentId)
+        )
+    );
+    if (openPending) {
+      const snapshot = await this.getBillingSnapshot(uid);
+      return { order: openPending, snapshot };
+    }
+
+    // 2) Se já existe intenção em aberto aguardando escolha de pagamento, atualiza em vez de duplicar
+    const existingDraft = userOrders.find((o) => o.status === 'awaiting_payment_method');
+    if (existingDraft) {
+      const updatedDraft: CheckoutOrderRecord = {
+        ...existingDraft,
+        userEmail: normalizedEmail,
+        userName: authDisplayName.trim() || existingDraft.userName || normalizedEmail.split('@')[0],
+        planId: plan.id,
+        planName: plan.name,
+        billingCycle: resolvePlanBillingCycle(plan.id),
+        originalAmount: plan.monthlyPrice,
+        discountAmount: 0,
+        finalAmount: plan.monthlyPrice,
+        updatedAt: nowIso,
+        history:
+          existingDraft.planId !== plan.id
+            ? [
+                {
+                  id: `oh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                  at: nowIso,
+                  event: 'ORDER_PLAN_UPDATED',
+                  statusBefore: existingDraft.status,
+                  statusAfter: 'awaiting_payment_method' as const,
+                  detail: `Plano selecionado atualizado para ${plan.name}.`,
+                },
+                ...(existingDraft.history || []),
+              ].slice(0, 30)
+            : existingDraft.history,
+      };
+      await this.store.saveCheckoutOrder(updatedDraft);
+      const snapshot = await this.getBillingSnapshot(uid);
+      return { order: updatedDraft, snapshot };
+    }
+
+    // 3) Cria novo pedido de contratação vinculado ao usuário autenticado (acesso Premium segue bloqueado)
+    const orderId = `ord_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    const newOrder: CheckoutOrderRecord = {
+      id: orderId,
+      userId: uid,
+      userEmail: normalizedEmail,
+      userName: authDisplayName.trim() || normalizedEmail.split('@')[0] || 'Cliente',
+      planId: plan.id,
+      planName: plan.name,
+      billingCycle: resolvePlanBillingCycle(plan.id),
+      billingType: null,
+      originalAmount: plan.monthlyPrice,
+      discountAmount: 0,
+      finalAmount: plan.monthlyPrice,
+      couponCode: null,
+      status: 'awaiting_payment_method',
+      asaasCustomerId: null,
+      asaasSubscriptionId: null,
+      asaasPaymentId: null,
+      asaasPaymentStatus: null,
+      dueDate: null,
+      invoiceUrl: null,
+      idempotencyKey: null,
+      confirmedAt: null,
+      expiredAt: null,
+      canceledAt: null,
+      history: [
+        {
+          id: `oh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          at: nowIso,
+          event: 'ORDER_CREATED',
+          statusAfter: 'awaiting_payment_method',
+          detail: `Contratação iniciada para ${plan.name} vinculada à conta ${normalizedEmail}. Aguardando geração da cobrança no Asaas.`,
+        },
+      ],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await this.store.saveCheckoutOrder(newOrder);
+    const snapshot = await this.getBillingSnapshot(uid);
+    return { order: newOrder, snapshot };
+  }
+
+  public async retryUserTransactionalEmails(uid: string): Promise<{
+    attempted: number;
+    sent: number;
+    failed: number;
+  }> {
+    return this.emailService.retryFailedEmailsForUser(uid);
   }
 
   public async validateCouponForUser(
@@ -891,26 +1330,16 @@ export class BillingService {
     input: SubscribeCheckoutInput,
     remoteIp: string
   ): Promise<BillingSnapshot> {
-    if (!this.asaas.isConfigured()) {
-      throw new BillingDomainError(
-        'ASAAS_NOT_CONFIGURED',
-        this.asaas.getConfigurationError() ||
-          'Gateway Asaas não configurado neste servidor (ASAAS_API_KEY ausente). Nenhuma cobrança ou liberação foi realizada.',
-        503
-      );
-    }
     if (!isValidBillingPlanId(input.planId)) {
       throw new BillingDomainError('INVALID_PLAN', 'Plano comercial selecionado inválido.', 400);
     }
     const plan = COMMERCIAL_PLANS[input.planId];
-
-    if (!isPaymentMethodAllowedForPlan(plan.id, input.billingType)) {
-      throw new BillingDomainError(
-        'PAYMENT_METHOD_NOT_ALLOWED',
-        `O método ${input.billingType} não é compatível com o ${plan.name}.`,
-        400
-      );
-    }
+    const effectiveBillingType: BillingPaymentMethod = isPaymentMethodAllowedForPlan(
+      plan.id,
+      input.billingType
+    )
+      ? input.billingType
+      : plan.allowedBillingTypes[0];
 
     if (input.acceptedContractTerms !== true) {
       throw new BillingDomainError(
@@ -921,15 +1350,401 @@ export class BillingService {
     }
 
     const customerName = (input.customer?.name || authDisplayName || '').trim();
-    const customerEmail = (authEmail || input.customer?.email || '').trim().toLowerCase();
+    // E-mail oficial vem estritamente da conta autenticada no Firebase (impede divergência conta <-> Asaas)
+    const customerEmail = authEmail.trim().toLowerCase();
     const cpfCnpj = (input.customer?.cpfCnpj || '').trim();
     const mobilePhone = (input.customer?.mobilePhone || '').trim();
     const postalCode = (input.customer?.postalCode || '').trim();
     const addressNumber = (input.customer?.addressNumber || '').trim();
 
+    if (!customerEmail || !customerEmail.includes('@')) {
+      throw new BillingDomainError(
+        'INVALID_ACCOUNT_EMAIL',
+        'Conta sem e-mail autenticado válido. Entre novamente antes de concluir a contratação.',
+        400
+      );
+    }
     if (customerName.length < 2) {
       throw new BillingDomainError('INVALID_NAME', 'Informe o nome completo para faturamento.', 400);
     }
+
+    // Bloqueia tentativa de acumular múltiplos cupons no payload
+    const rawExtraCoupons = (input as unknown as { couponCodes?: unknown }).couponCodes;
+    if (Array.isArray(rawExtraCoupons) && rawExtraCoupons.length > 1) {
+      throw new BillingDomainError(
+        'COUPON_SINGLE_ONLY',
+        'Apenas um cupom de desconto pode ser aplicado por contratação.',
+        400
+      );
+    }
+
+    const rawCouponCode = typeof input.couponCode === 'string' ? input.couponCode.trim() : '';
+    if (rawCouponCode && (rawCouponCode.includes(',') || rawCouponCode.includes(';') || /\s+/.test(rawCouponCode))) {
+      throw new BillingDomainError(
+        'COUPON_SINGLE_ONLY',
+        'Informe apenas um código de cupom por contratação (não é permitido acumular cupons).',
+        400
+      );
+    }
+
+    const normalizedCouponCodeInput = rawCouponCode ? normalizeCouponCode(rawCouponCode) : '';
+    const sanitizedIdempotencyKey =
+      typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim()
+        ? input.idempotencyKey.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120)
+        : null;
+
+    // Impede duplicação de assinatura já ativa ou em cobrança em andamento
+    const existingSub = await this.store.getUserSubscription(uid);
+    if (
+      existingSub &&
+      (existingSub.status === 'active' || existingSub.status === 'past_due_grace')
+    ) {
+      throw new BillingDomainError(
+        'ALREADY_SUBSCRIBED',
+        'Sua conta já possui uma assinatura ativa ou em regularização. Gerencie-a na Área do Assinante.',
+        409
+      );
+    }
+
+    // 1) Proteção de idempotência explícita por chave (duplo clique, reload ou retry de rede)
+    if (sanitizedIdempotencyKey) {
+      const existingByKey = await this.store.findCheckoutOrderByIdempotencyKey(
+        uid,
+        sanitizedIdempotencyKey
+      );
+      if (
+        existingByKey &&
+        (existingByKey.status === 'pending_payment' || existingByKey.status === 'confirmed')
+      ) {
+        const currentPayments = await this.store.listUserPayments(uid);
+        const linkedPayment = currentPayments.find(
+          (p) => p.asaasPaymentId === existingByKey.asaasPaymentId
+        );
+        if (
+          existingByKey.status === 'confirmed' ||
+          isPaymentPendingAndUnexpired(linkedPayment)
+        ) {
+          return this.getBillingSnapshot(uid);
+        }
+      }
+    }
+
+    // 2) Reutilização segura de cobrança pendente válida com os mesmos parâmetros (evita cobrança duplicada no Asaas)
+    if (existingSub?.status === 'pending_payment' && input.replacePending !== true) {
+      const currentPayments = await this.store.listUserPayments(uid);
+      const validPendingPayment = currentPayments.find(
+        (p) =>
+          (!existingSub.asaasSubscriptionId ||
+            p.asaasSubscriptionId === existingSub.asaasSubscriptionId) &&
+          isPaymentPendingAndUnexpired(p)
+      );
+      const existingCouponCode = existingSub.couponContract?.code || '';
+      if (
+        validPendingPayment &&
+        existingSub.planId === plan.id &&
+        existingSub.billingType === input.billingType &&
+        existingCouponCode === normalizedCouponCodeInput
+      ) {
+        return this.getBillingSnapshot(uid);
+      }
+    }
+
+    // Validação prévia do cupom para identificar se trata-se de cortesia 100% integral (FOREVER)
+    let evaluatedCoupon: Extract<ReturnType<typeof evaluateCouponEligibility>, { ok: true }> | null =
+      null;
+    const evaluationNow = new Date();
+
+    if (rawCouponCode) {
+      // Libera reserva pendente anterior antes de reavaliar cota
+      if (
+        (existingSub?.status === 'pending_payment' || existingSub?.status === 'suspended') &&
+        existingSub.couponContract?.redemptionStatus === 'reserved'
+      ) {
+        await this.store
+          .releaseCouponReservationAtomically(
+            existingSub.couponContract.reservationId,
+            'superseded_by_new_attempt'
+          )
+          .catch(() => undefined);
+      }
+
+      const normalizedCode = normalizeCouponCode(rawCouponCode);
+      const [coupon, usageCounts, existingPaymentsList, userRedemptions] = await Promise.all([
+        this.store.getCouponByCode(normalizedCode),
+        this.store.getCouponUsageCounts(normalizedCode, uid, evaluationNow),
+        this.store.listUserPayments(uid),
+        this.store.listUserCouponRedemptions(uid),
+      ]);
+
+      const existingCustomer = isExistingBillingCustomer(
+        existingSub,
+        existingPaymentsList,
+        userRedemptions.length
+      );
+
+      const evaluation = evaluateCouponEligibility({
+        coupon,
+        normalizedCode,
+        planId: plan.id,
+        now: evaluationNow,
+        totalUsedOrReserved: usageCounts.totalConfirmed + usageCounts.totalActiveReservations,
+        userUsedOrReserved: usageCounts.userConfirmed + usageCounts.userActiveReservations,
+        isExistingCustomer: existingCustomer,
+      });
+
+      if (evaluation.ok === false) {
+        throw new BillingDomainError(evaluation.code, evaluation.message, evaluation.statusCode);
+      }
+
+      evaluatedCoupon = evaluation;
+
+      // Fluxo oficial de cupom 100% (valor final R$ 0,00): ativa assinatura gratuitamente no servidor SEM criar nenhuma cobrança no Asaas
+      if (isFullCourtesyCouponPricing(evaluation.coupon, evaluation.pricing)) {
+        const reserveOutcome = await this.store.reserveCouponAtomically({
+          couponCode: evaluation.coupon.code,
+          userId: uid,
+          planId: plan.id,
+          billingCycle: resolvePlanBillingCycle(plan.id),
+          originalAmount: evaluation.pricing.originalAmount,
+          discountAmount: evaluation.pricing.discountAmount,
+          finalAmount: 0,
+          durationType: evaluation.coupon.durationType,
+          durationCycles: evaluation.pricing.effectiveDurationCycles,
+          ttlMs: DEFAULT_CHECKOUT_RESERVATION_TTL_MS,
+          now: evaluationNow,
+        });
+
+        if (reserveOutcome.ok === false) {
+          throw new BillingDomainError(reserveOutcome.code, reserveOutcome.message, 409);
+        }
+
+        // Encerra eventual assinatura pendente antiga no Asaas
+        if (
+          (existingSub?.status === 'pending_payment' || existingSub?.status === 'suspended') &&
+          existingSub.asaasSubscriptionId &&
+          this.asaas.isConfigured()
+        ) {
+          await this.asaas.cancelSubscription(existingSub.asaasSubscriptionId).catch(() => undefined);
+        }
+
+        const nowIso = evaluationNow.toISOString();
+        const todayDateOnly = getTodayDateOnlySaoPaulo(evaluationNow);
+        const freeCyclesCount =
+          evaluation.coupon.durationType === 'FOREVER'
+            ? null
+            : Math.max(1, evaluation.pricing.effectiveDurationCycles ?? 1);
+        const courtesyAccessUntil =
+          freeCyclesCount !== null ? addMonthsIso(todayDateOnly, freeCyclesCount) : null;
+        const courtesyNextDueDate = courtesyAccessUntil ? courtesyAccessUntil.slice(0, 10) : null;
+
+        const courtesyRedemptionSubRef = `courtesy_sub_${evaluation.coupon.code.toLowerCase()}_${Date.now()}`;
+        const courtesyRedemptionPayRef = `courtesy_pay_${evaluation.coupon.code.toLowerCase()}_${Date.now()}`;
+
+        const confirmOutcome = await this.store.confirmCouponReservationAtomically({
+          reservationId: reserveOutcome.reservation.id,
+          asaasSubscriptionId: courtesyRedemptionSubRef,
+          asaasPaymentId: courtesyRedemptionPayRef,
+          now: evaluationNow,
+        });
+
+        // Resolve ou cria CheckoutOrderRecord confirmado (sem gerar cobrança no Asaas)
+        let courtesyOrder: CheckoutOrderRecord | null = null;
+        if (typeof input.orderId === 'string' && input.orderId.trim()) {
+          const candidate = await this.store.getCheckoutOrder(input.orderId.trim());
+          if (candidate && candidate.userId === uid && candidate.status !== 'confirmed') {
+            courtesyOrder = candidate;
+          }
+        }
+        if (!courtesyOrder) {
+          const userOrders = await this.store.listUserCheckoutOrders(uid);
+          courtesyOrder =
+            userOrders.find(
+              (o) =>
+                o.status === 'awaiting_payment_method' ||
+                o.status === 'pending_payment' ||
+                o.status === 'expired' ||
+                o.status === 'refused'
+            ) || null;
+        }
+
+        const confirmedOrder: CheckoutOrderRecord = courtesyOrder
+          ? {
+              ...courtesyOrder,
+              userEmail: customerEmail,
+              userName: customerName,
+              planId: plan.id,
+              planName: plan.name,
+              billingCycle: resolvePlanBillingCycle(plan.id),
+              billingType: null,
+              originalAmount: evaluation.pricing.originalAmount,
+              discountAmount: evaluation.pricing.discountAmount,
+              finalAmount: 0,
+              couponCode: evaluation.coupon.code,
+              status: 'confirmed',
+              asaasCustomerId: null,
+              asaasSubscriptionId: null,
+              asaasPaymentId: null,
+              asaasPaymentStatus: null,
+              dueDate: null,
+              invoiceUrl: null,
+              confirmedAt: nowIso,
+              idempotencyKey: sanitizedIdempotencyKey || courtesyOrder.idempotencyKey || null,
+              history: [
+                {
+                  id: `oh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                  at: nowIso,
+                  event: 'COURTESY_COUPON_ACTIVATED',
+                  statusBefore: courtesyOrder.status,
+                  statusAfter: 'confirmed' as const,
+                  detail: `Assinatura ativada sem cobrança (R$ 0,00) via cupom 100% ${evaluation.coupon.code}.`,
+                },
+                ...(courtesyOrder.history || []),
+              ].slice(0, 30),
+              updatedAt: nowIso,
+            }
+          : {
+              id: `ord_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`,
+              userId: uid,
+              userEmail: customerEmail,
+              userName: customerName,
+              planId: plan.id,
+              planName: plan.name,
+              billingCycle: resolvePlanBillingCycle(plan.id),
+              billingType: null,
+              originalAmount: evaluation.pricing.originalAmount,
+              discountAmount: evaluation.pricing.discountAmount,
+              finalAmount: 0,
+              couponCode: evaluation.coupon.code,
+              status: 'confirmed',
+              asaasCustomerId: null,
+              asaasSubscriptionId: null,
+              asaasPaymentId: null,
+              asaasPaymentStatus: null,
+              dueDate: null,
+              invoiceUrl: null,
+              idempotencyKey: sanitizedIdempotencyKey,
+              confirmedAt: nowIso,
+              expiredAt: null,
+              canceledAt: null,
+              history: [
+                {
+                  id: `oh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                  at: nowIso,
+                  event: 'COURTESY_COUPON_ACTIVATED',
+                  statusAfter: 'confirmed',
+                  detail: `Assinatura ativada sem cobrança (R$ 0,00) via cupom 100% ${evaluation.coupon.code}.`,
+                },
+              ],
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+
+        await this.store.saveCheckoutOrder(confirmedOrder);
+
+        const courtesyCouponContract: AppliedCouponContract = {
+          couponId: evaluation.coupon.id,
+          code: evaluation.coupon.code,
+          discountType: evaluation.coupon.discountType,
+          discountValue: evaluation.coupon.discountValue,
+          durationType: evaluation.coupon.durationType,
+          durationCycles: freeCyclesCount,
+          durationLabel: evaluation.pricing.durationLabel,
+          originalMonthlyValue: evaluation.pricing.originalAmount,
+          discountedMonthlyValue: 0,
+          discountAmountPerCycle: evaluation.pricing.discountAmount,
+          appliedCyclesCount: freeCyclesCount ?? 1,
+          regularPriceRestoredInAsaas: false,
+          regularPriceRestoredAt: null,
+          reservationId: reserveOutcome.reservation.id,
+          redemptionId: confirmOutcome.redemption?.id ?? `red_${reserveOutcome.reservation.id}`,
+          redemptionStatus: 'confirmed',
+          contractedAt: nowIso,
+        };
+
+        const courtesySubscription: SubscriptionRecord = {
+          id: 'subscription',
+          userId: uid,
+          userEmail: customerEmail,
+          activeOrderId: confirmedOrder.id,
+          asaasCustomerId: '',
+          asaasSubscriptionId: null,
+          planId: plan.id,
+          planName: plan.name,
+          monthlyValue: 0,
+          originalMonthlyValue: plan.monthlyPrice,
+          totalCommitment: 0,
+          billingType: effectiveBillingType,
+          cycle: 'MONTHLY',
+          maxPayments: plan.maxPayments,
+          paidCyclesCount: freeCyclesCount ?? 1,
+          status: 'active',
+          contractedAt: nowIso,
+          confirmedAt: nowIso,
+          nextDueDate: courtesyNextDueDate,
+          accessUntil: courtesyAccessUntil,
+          graceUntil: null,
+          endDate: courtesyAccessUntil,
+          canceledAt: null,
+          cancelAtPeriodEnd: false,
+          earlyCancellationRequestedAt: null,
+          earlyCancellationFeePercentConfigured: resolveAnnualEarlyCancellationFeePercent(this.env),
+          termsAcceptedAt: nowIso,
+          cardBrand: null,
+          cardLast4: null,
+          couponContract: courtesyCouponContract,
+          history: [
+            {
+              id: `hist_${Date.now()}`,
+              at: nowIso,
+              event: 'COURTESY_COUPON_ACTIVATED',
+              statusAfter: 'active',
+              detail: `${plan.name} ativado sem cobrança com cupom ${evaluation.coupon.code} (100% de desconto • R$ 0,00). Pedido ${confirmedOrder.id}.`,
+            },
+          ],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+        await this.store.saveUserSubscription(uid, courtesySubscription);
+
+        // E-mail transacional de confirmação de acesso (não bloqueante e idempotente)
+        if (this.emailService) {
+          await this.emailService
+            .sendPaymentConfirmedEmail({
+              userId: uid,
+              toEmail: customerEmail,
+              toName: customerName,
+              orderId: confirmedOrder.id,
+              asaasSubscriptionId: null,
+              asaasPaymentId: courtesyRedemptionPayRef,
+              planName: plan.name,
+              amount: 0,
+            })
+            .catch(() => undefined);
+        }
+
+        return this.getBillingSnapshot(uid);
+      }
+    }
+
+    // Fluxo pago via gateway Asaas (exige método válido, Asaas configurado e dados cadastrais completos)
+    if (!isPaymentMethodAllowedForPlan(plan.id, input.billingType)) {
+      throw new BillingDomainError(
+        'PAYMENT_METHOD_NOT_ALLOWED',
+        `O método ${input.billingType} não é compatível com o ${plan.name}.`,
+        400
+      );
+    }
+
+    if (!this.asaas.isConfigured()) {
+      throw new BillingDomainError(
+        'ASAAS_NOT_CONFIGURED',
+        this.asaas.getConfigurationError() ||
+          'Gateway Asaas não configurado neste servidor (ASAAS_API_KEY ausente). Nenhuma cobrança ou liberação foi realizada.',
+        503
+      );
+    }
+
     if (!isValidCpfCnpj(cpfCnpj)) {
       throw new BillingDomainError('INVALID_CPF_CNPJ', 'CPF ou CNPJ inválido para emissão da cobrança.', 400);
     }
@@ -981,40 +1796,9 @@ export class BillingService {
       };
     }
 
-    // Bloqueia tentativa de acumular múltiplos cupons no payload
-    const rawExtraCoupons = (input as unknown as { couponCodes?: unknown }).couponCodes;
-    if (Array.isArray(rawExtraCoupons) && rawExtraCoupons.length > 1) {
-      throw new BillingDomainError(
-        'COUPON_SINGLE_ONLY',
-        'Apenas um cupom de desconto pode ser aplicado por contratação.',
-        400
-      );
-    }
-
-    const rawCouponCode = typeof input.couponCode === 'string' ? input.couponCode.trim() : '';
-    if (rawCouponCode && (rawCouponCode.includes(',') || rawCouponCode.includes(';') || /\s+/.test(rawCouponCode))) {
-      throw new BillingDomainError(
-        'COUPON_SINGLE_ONLY',
-        'Informe apenas um código de cupom por contratação (não é permitido acumular cupons).',
-        400
-      );
-    }
-
-    // Impede duplicação de assinatura já ativa ou em cobrança em andamento
-    const existingSub = await this.store.getUserSubscription(uid);
+    // Se havia tentativa pendente ou suspensa anterior com reserva temporária de cupom e nenhum cupom novo foi enviado, libera a reserva antiga
     if (
-      existingSub &&
-      (existingSub.status === 'active' || existingSub.status === 'past_due_grace')
-    ) {
-      throw new BillingDomainError(
-        'ALREADY_SUBSCRIBED',
-        'Sua conta já possui uma assinatura ativa ou em regularização. Gerencie-a na Área do Assinante.',
-        409
-      );
-    }
-
-    // Se havia tentativa pendente ou suspensa anterior com reserva temporária de cupom, libera antes de validar a nova
-    if (
+      !rawCouponCode &&
       (existingSub?.status === 'pending_payment' || existingSub?.status === 'suspended') &&
       existingSub.couponContract?.redemptionStatus === 'reserved'
     ) {
@@ -1026,42 +1810,13 @@ export class BillingService {
         .catch(() => undefined);
     }
 
-    // Validação e reserva atômica do cupom exclusivamente no backend (ignora qualquer valor/desconto enviado pelo frontend)
+    // Reserva atômica do cupom pago exclusivamente no backend (ignora qualquer valor/desconto enviado pelo frontend)
     let reservedCouponContract: AppliedCouponContract | null = null;
     let initialChargeValue = plan.monthlyPrice;
     let effectiveTotalCommitment = plan.totalCommitment;
 
-    if (rawCouponCode) {
-      const normalizedCode = normalizeCouponCode(rawCouponCode);
-      const now = new Date();
-      const [coupon, usageCounts, existingPaymentsList, userRedemptions] = await Promise.all([
-        this.store.getCouponByCode(normalizedCode),
-        this.store.getCouponUsageCounts(normalizedCode, uid, now),
-        this.store.listUserPayments(uid),
-        this.store.listUserCouponRedemptions(uid),
-      ]);
-
-      const existingCustomer = isExistingBillingCustomer(
-        existingSub,
-        existingPaymentsList,
-        userRedemptions.length
-      );
-
-      const evaluation = evaluateCouponEligibility({
-        coupon,
-        normalizedCode,
-        planId: plan.id,
-        now,
-        totalUsedOrReserved: usageCounts.totalConfirmed + usageCounts.totalActiveReservations,
-        userUsedOrReserved: usageCounts.userConfirmed + usageCounts.userActiveReservations,
-        isExistingCustomer: existingCustomer,
-      });
-
-      if (evaluation.ok === false) {
-        throw new BillingDomainError(evaluation.code, evaluation.message, evaluation.statusCode);
-      }
-
-      if (evaluation.pricing.finalAmount <= 0) {
+    if (evaluatedCoupon) {
+      if (evaluatedCoupon.pricing.finalAmount <= 0) {
         throw new BillingDomainError(
           'COUPON_ZERO_FINAL_AMOUNT_UNSUPPORTED',
           'O desconto não pode resultar em cobrança zerada no gateway Asaas, pois a liberação do acesso exige confirmação de pagamento.',
@@ -1070,45 +1825,45 @@ export class BillingService {
       }
 
       const reserveOutcome = await this.store.reserveCouponAtomically({
-        couponCode: evaluation.coupon.code,
+        couponCode: evaluatedCoupon.coupon.code,
         userId: uid,
         planId: plan.id,
         billingCycle: resolvePlanBillingCycle(plan.id),
-        originalAmount: evaluation.pricing.originalAmount,
-        discountAmount: evaluation.pricing.discountAmount,
-        finalAmount: evaluation.pricing.finalAmount,
-        durationType: evaluation.coupon.durationType,
-        durationCycles: evaluation.pricing.effectiveDurationCycles,
+        originalAmount: evaluatedCoupon.pricing.originalAmount,
+        discountAmount: evaluatedCoupon.pricing.discountAmount,
+        finalAmount: evaluatedCoupon.pricing.finalAmount,
+        durationType: evaluatedCoupon.coupon.durationType,
+        durationCycles: evaluatedCoupon.pricing.effectiveDurationCycles,
         ttlMs: DEFAULT_CHECKOUT_RESERVATION_TTL_MS,
-        now,
+        now: evaluationNow,
       });
 
       if (reserveOutcome.ok === false) {
         throw new BillingDomainError(reserveOutcome.code, reserveOutcome.message, 409);
       }
 
-      initialChargeValue = evaluation.pricing.finalAmount;
+      initialChargeValue = evaluatedCoupon.pricing.finalAmount;
       effectiveTotalCommitment =
-        evaluation.pricing.totalCommitmentWithCoupon ?? plan.totalCommitment;
+        evaluatedCoupon.pricing.totalCommitmentWithCoupon ?? plan.totalCommitment;
 
       reservedCouponContract = {
-        couponId: evaluation.coupon.id,
-        code: evaluation.coupon.code,
-        discountType: evaluation.coupon.discountType,
-        discountValue: evaluation.coupon.discountValue,
-        durationType: evaluation.coupon.durationType,
-        durationCycles: evaluation.pricing.effectiveDurationCycles,
-        durationLabel: evaluation.pricing.durationLabel,
-        originalMonthlyValue: evaluation.pricing.originalAmount,
-        discountedMonthlyValue: evaluation.pricing.finalAmount,
-        discountAmountPerCycle: evaluation.pricing.discountAmount,
+        couponId: evaluatedCoupon.coupon.id,
+        code: evaluatedCoupon.coupon.code,
+        discountType: evaluatedCoupon.coupon.discountType,
+        discountValue: evaluatedCoupon.coupon.discountValue,
+        durationType: evaluatedCoupon.coupon.durationType,
+        durationCycles: evaluatedCoupon.pricing.effectiveDurationCycles,
+        durationLabel: evaluatedCoupon.pricing.durationLabel,
+        originalMonthlyValue: evaluatedCoupon.pricing.originalAmount,
+        discountedMonthlyValue: evaluatedCoupon.pricing.finalAmount,
+        discountAmountPerCycle: evaluatedCoupon.pricing.discountAmount,
         appliedCyclesCount: 0,
         regularPriceRestoredInAsaas: false,
         regularPriceRestoredAt: null,
         reservationId: reserveOutcome.reservation.id,
         redemptionId: null,
         redemptionStatus: 'reserved',
-        contractedAt: now.toISOString(),
+        contractedAt: evaluationNow.toISOString(),
       };
     }
 
@@ -1121,8 +1876,89 @@ export class BillingService {
       await this.asaas.cancelSubscription(existingSub.asaasSubscriptionId).catch(() => undefined);
     }
 
+    // Resolve ou cria pedido permanente de contratação vinculado ao usuário autenticado ANTES de chamar o Asaas
+    const orderCreatedNowIso = new Date().toISOString();
+    let activeOrder: CheckoutOrderRecord | null = null;
+    if (typeof input.orderId === 'string' && input.orderId.trim()) {
+      const candidate = await this.store.getCheckoutOrder(input.orderId.trim());
+      if (candidate && candidate.userId === uid && candidate.status !== 'confirmed') {
+        activeOrder = candidate;
+      }
+    }
+    if (!activeOrder) {
+      const userOrders = await this.store.listUserCheckoutOrders(uid);
+      activeOrder =
+        userOrders.find(
+          (o) =>
+            o.status === 'awaiting_payment_method' ||
+            o.status === 'expired' ||
+            o.status === 'refused'
+        ) || null;
+    }
+
+    const discountAmountApplied = reservedCouponContract
+      ? reservedCouponContract.discountAmountPerCycle
+      : 0;
+
+    if (!activeOrder) {
+      activeOrder = {
+        id: `ord_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`,
+        userId: uid,
+        userEmail: customerEmail,
+        userName: customerName,
+        planId: plan.id,
+        planName: plan.name,
+        billingCycle: resolvePlanBillingCycle(plan.id),
+        billingType: input.billingType,
+        originalAmount: plan.monthlyPrice,
+        discountAmount: discountAmountApplied,
+        finalAmount: initialChargeValue,
+        couponCode: reservedCouponContract?.code ?? null,
+        status: 'awaiting_payment_method',
+        asaasCustomerId: null,
+        asaasSubscriptionId: null,
+        asaasPaymentId: null,
+        asaasPaymentStatus: null,
+        dueDate: null,
+        invoiceUrl: null,
+        idempotencyKey: sanitizedIdempotencyKey,
+        confirmedAt: null,
+        expiredAt: null,
+        canceledAt: null,
+        history: [
+          {
+            id: `oh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            at: orderCreatedNowIso,
+            event: 'ORDER_CREATED',
+            statusAfter: 'awaiting_payment_method',
+            detail: `Pedido registrado para ${plan.name} via ${input.billingType} vinculado a ${customerEmail}.`,
+          },
+        ],
+        createdAt: orderCreatedNowIso,
+        updatedAt: orderCreatedNowIso,
+      };
+    } else {
+      activeOrder = {
+        ...activeOrder,
+        userEmail: customerEmail,
+        userName: customerName,
+        planId: plan.id,
+        planName: plan.name,
+        billingCycle: resolvePlanBillingCycle(plan.id),
+        billingType: input.billingType,
+        originalAmount: plan.monthlyPrice,
+        discountAmount: discountAmountApplied,
+        finalAmount: initialChargeValue,
+        couponCode: reservedCouponContract?.code ?? null,
+        idempotencyKey: sanitizedIdempotencyKey || activeOrder.idempotencyKey || null,
+        updatedAt: orderCreatedNowIso,
+      };
+    }
+    await this.store.saveCheckoutOrder(activeOrder);
+
     try {
-      const externalRef = `ipcacasa_uid_${uid}`;
+      const customerExternalRef = `ipcacasa_uid_${uid}`;
+      const subscriptionExternalRef = buildAsaasSubscriptionExternalRef(uid, activeOrder.id, plan.id);
       const asaasCustomer = await this.asaas.findOrCreateCustomer({
         name: customerName,
         email: customerEmail,
@@ -1131,7 +1967,7 @@ export class BillingService {
         phone: mobilePhone,
         postalCode: postalCode || undefined,
         addressNumber: addressNumber || undefined,
-        externalReference: externalRef,
+        externalReference: customerExternalRef,
       });
       await this.store.mapCustomerToUid(asaasCustomer.id, uid);
 
@@ -1177,7 +2013,7 @@ export class BillingService {
         cycle: 'MONTHLY',
         maxPayments: plan.maxPayments, // null no mensal; 12 no anual
         description: subDescription,
-        externalReference: `${externalRef}_plan_${plan.id}`,
+        externalReference: subscriptionExternalRef,
         creditCardToken,
         creditCardHolderInfo:
           input.billingType === 'CREDIT_CARD'
@@ -1201,6 +2037,7 @@ export class BillingService {
 
       const subPaymentsResp = await this.asaas.listSubscriptionPayments(asaasSub.id);
       const syncedPayments: BillingPaymentRecord[] = [...existingPayments];
+      let firstCreatedPayment: BillingPaymentRecord | null = null;
 
       for (let idx = 0; idx < (subPaymentsResp.data || []).length; idx++) {
         const p = subPaymentsResp.data[idx];
@@ -1215,6 +2052,9 @@ export class BillingService {
           enriched.originalValue = reservedCouponContract.originalMonthlyValue;
           enriched.discountAmount = reservedCouponContract.discountAmountPerCycle;
           enriched.couponCode = reservedCouponContract.code;
+        }
+        if (idx === 0) {
+          firstCreatedPayment = enriched;
         }
         await this.store.upsertUserPayment(uid, enriched);
         const replaceIdx = syncedPayments.findIndex((item) => item.id === enriched.id);
@@ -1261,6 +2101,8 @@ export class BillingService {
       let subscriptionRecord: SubscriptionRecord = {
         id: 'subscription',
         userId: uid,
+        userEmail: customerEmail,
+        activeOrderId: activeOrder.id,
         asaasCustomerId: asaasCustomer.id,
         asaasSubscriptionId: asaasSub.id,
         planId: plan.id,
@@ -1274,6 +2116,7 @@ export class BillingService {
         paidCyclesCount: 0,
         status: 'pending_payment',
         contractedAt: nowIso,
+        confirmedAt: null,
         nextDueDate: asaasSub.nextDueDate || nextDueDate,
         accessUntil: null,
         graceUntil: null,
@@ -1293,8 +2136,8 @@ export class BillingService {
             event: 'SUBSCRIPTION_CREATED',
             statusAfter: 'pending_payment',
             detail: reservedCouponContract
-              ? `${plan.name} contratado via ${input.billingType} com cupom ${reservedCouponContract.code} (desconto de R$ ${reservedCouponContract.discountAmountPerCycle.toFixed(2).replace('.', ',')}). Aguardando confirmação do Asaas.`
-              : `${plan.name} contratado via ${input.billingType}. Aguardando confirmação do Asaas.`,
+              ? `${plan.name} contratado via ${input.billingType} com cupom ${reservedCouponContract.code} (desconto de R$ ${reservedCouponContract.discountAmountPerCycle.toFixed(2).replace('.', ',')}). Pedido ${activeOrder.id}. Aguardando confirmação do Asaas.`
+              : `${plan.name} contratado via ${input.billingType}. Pedido ${activeOrder.id}. Aguardando confirmação do Asaas.`,
           },
         ],
         createdAt: nowIso,
@@ -1302,8 +2145,48 @@ export class BillingService {
       };
 
       subscriptionRecord = this.recomputeSubscriptionFromPayments(subscriptionRecord, syncedPayments);
+      if (subscriptionRecord.status === 'active' && !subscriptionRecord.confirmedAt) {
+        subscriptionRecord = { ...subscriptionRecord, confirmedAt: nowIso };
+      }
       subscriptionRecord = await this.syncCouponContractLifecycle(subscriptionRecord, syncedPayments);
       await this.store.saveUserSubscription(uid, subscriptionRecord);
+
+      // Atualiza o pedido de contratação com todos os identificadores do Asaas
+      const syncedOrder =
+        (await this.syncCheckoutOrderState({
+          uid,
+          subscription: subscriptionRecord,
+          payments: syncedPayments,
+          explicitOrderId: activeOrder.id,
+          triggerPaymentId: firstCreatedPayment?.asaasPaymentId ?? null,
+          eventLabel: 'CHARGE_GENERATED',
+        })) || activeOrder;
+
+      // E-mail transacional 1 (Cobrança Gerada) — não bloqueante e idempotente
+      if (firstCreatedPayment) {
+        await this.dispatchChargeGeneratedEmailSafe({
+          uid,
+          toEmail: customerEmail,
+          toName: customerName,
+          order: syncedOrder,
+          subscription: subscriptionRecord,
+          payment: firstCreatedPayment,
+        });
+
+        // Se o pagamento (ex.: cartão de crédito) já veio confirmado no próprio retorno oficial do Asaas,
+        // dispara também o E-mail transacional 2 (Pagamento Confirmado) de forma idempotente e não bloqueante
+        if (
+          isPaidPaymentStatus(firstCreatedPayment.status) &&
+          evaluatePremiumAccess(subscriptionRecord, syncedPayments).hasPremiumAccess
+        ) {
+          await this.dispatchPaymentConfirmedEmailSafe({
+            uid,
+            subscription: subscriptionRecord,
+            order: syncedOrder,
+            paidPayment: firstCreatedPayment,
+          });
+        }
+      }
 
       return this.getBillingSnapshot(uid);
     } catch (err) {
@@ -1366,8 +2249,36 @@ export class BillingService {
 
     const allUpdatedPayments = Array.from(updatedMap.values());
     nextSub = this.recomputeSubscriptionFromPayments(nextSub, allUpdatedPayments);
+    if (nextSub.status === 'active' && !nextSub.confirmedAt) {
+      nextSub = { ...nextSub, confirmedAt: new Date().toISOString() };
+    }
     nextSub = await this.syncCouponContractLifecycle(nextSub, allUpdatedPayments);
     await this.store.saveUserSubscription(uid, nextSub);
+
+    const syncedOrder = await this.syncCheckoutOrderState({
+      uid,
+      subscription: nextSub,
+      payments: allUpdatedPayments,
+      eventLabel: 'RECONCILE_ASAAS',
+    });
+
+    // Se a reconciliação oficial descobriu pagamento confirmado/recebido no Asaas, envia o E-mail 2 idempotente
+    const confirmedPayment = allUpdatedPayments.find(
+      (p) =>
+        (!nextSub.asaasSubscriptionId || p.asaasSubscriptionId === nextSub.asaasSubscriptionId) &&
+        isPaidPaymentStatus(p.status)
+    );
+    if (
+      confirmedPayment &&
+      evaluatePremiumAccess(nextSub, allUpdatedPayments).hasPremiumAccess
+    ) {
+      await this.dispatchPaymentConfirmedEmailSafe({
+        uid,
+        subscription: nextSub,
+        order: syncedOrder,
+        paidPayment: confirmedPayment,
+      });
+    }
 
     return this.getBillingSnapshot(uid);
   }
@@ -1388,27 +2299,31 @@ export class BillingService {
       };
     }
 
-    if (subscription.planId === 'monthly') {
+    if (subscription.planId === 'monthly' || (subscription.monthlyValue === 0 && !subscription.asaasSubscriptionId)) {
       if (subscription.asaasSubscriptionId && this.asaas.isConfigured()) {
         await this.asaas.cancelSubscription(subscription.asaasSubscriptionId);
       }
+      const isCourtesy = subscription.monthlyValue === 0 && !subscription.asaasSubscriptionId;
       let canceled = this.pushHistory(
         {
           ...subscription,
           canceledAt: new Date().toISOString(),
           cancelAtPeriodEnd: true,
         },
-        'USER_CANCELED_MONTHLY',
+        isCourtesy ? 'USER_CANCELED_COURTESY' : 'USER_CANCELED_MONTHLY',
         'canceled',
-        'Cancelamento solicitado pelo assinante no Plano Mensal (sem fidelidade). Futuras cobranças interrompidas.'
+        isCourtesy
+          ? 'Cancelamento da assinatura gratuita (100% de desconto) solicitado pelo usuário.'
+          : 'Cancelamento solicitado pelo assinante no Plano Mensal (sem fidelidade). Futuras cobranças interrompidas.'
       );
       const userPayments = await this.store.listUserPayments(uid);
       canceled = await this.syncCouponContractLifecycle(canceled, userPayments);
       await this.store.saveUserSubscription(uid, canceled);
       return {
         snapshot: await this.getBillingSnapshot(uid),
-        message:
-          'Assinatura mensal cancelada. Nenhuma nova cobrança será gerada e seu acesso permanece até o fim do ciclo já pago.',
+        message: isCourtesy
+          ? 'Assinatura gratuita encerrada com sucesso.'
+          : 'Assinatura mensal cancelada. Nenhuma nova cobrança será gerada e seu acesso permanece até o fim do ciclo já pago.',
       };
     }
 
@@ -1584,17 +2499,30 @@ export class BillingService {
           : '';
     const externalRef = rawExternalRef.trim();
 
+    const parsedExternal = parseAsaasExternalReference(externalRef);
     let uid: string | null = null;
+    const explicitOrderId: string | null = parsedExternal.orderId;
+
     if (subscriptionId) {
       uid = await this.store.resolveUidBySubscription(subscriptionId);
     }
     if (!uid && customerId) {
       uid = await this.store.resolveUidByCustomer(customerId);
     }
-    if (!uid && externalRef.startsWith('ipcacasa_uid_')) {
-      const rest = externalRef.slice('ipcacasa_uid_'.length);
-      const parsedUid = rest.split('_plan_')[0]?.trim() || '';
-      uid = parsedUid && !parsedUid.includes('/') ? parsedUid : null;
+    if (!uid && parsedExternal.uid) {
+      uid = parsedExternal.uid;
+    }
+    if (!uid && explicitOrderId) {
+      const orderById = await this.store.getCheckoutOrder(explicitOrderId);
+      if (orderById?.userId) uid = orderById.userId;
+    }
+    if (!uid && subscriptionId) {
+      const orderBySub = await this.store.findCheckoutOrderByAsaasSubscription(subscriptionId);
+      if (orderBySub?.userId) uid = orderBySub.userId;
+    }
+    if (!uid && safePaymentIdStr) {
+      const orderByPay = await this.store.findCheckoutOrderByAsaasPayment(safePaymentIdStr);
+      if (orderByPay?.userId) uid = orderByPay.userId;
     }
 
     if (!uid) {
@@ -1774,8 +2702,42 @@ export class BillingService {
       }
 
       const updatedPaymentsList = Array.from(paymentsMap.values());
+      if (updatedSub.status === 'active' && !updatedSub.confirmedAt) {
+        updatedSub = { ...updatedSub, confirmedAt: new Date().toISOString() };
+      }
       updatedSub = await this.syncCouponContractLifecycle(updatedSub, updatedPaymentsList);
       await this.store.saveUserSubscription(uid, updatedSub);
+
+      const syncedOrder = await this.syncCheckoutOrderState({
+        uid,
+        subscription: updatedSub,
+        payments: updatedPaymentsList,
+        explicitOrderId,
+        triggerPaymentId: safePaymentIdStr || null,
+        eventLabel: eventType,
+      });
+
+      // E-mail transacional 2 (Pagamento Confirmado): disparado EXCLUSIVAMENTE após confirmação
+      // legítima persistida no backend, de forma idempotente e sem nunca bloquear/reverter a liberação.
+      const isConfirmationEvent =
+        eventType === 'PAYMENT_CONFIRMED' ||
+        eventType === 'PAYMENT_RECEIVED' ||
+        eventType === 'PAYMENT_DUNNING_RECEIVED';
+      const triggeredPayment = safePaymentIdStr ? paymentsMap.get(safePaymentIdStr) : undefined;
+      if (
+        isConfirmationEvent &&
+        triggeredPayment &&
+        isPaidPaymentStatus(triggeredPayment.status) &&
+        evaluatePremiumAccess(updatedSub, updatedPaymentsList).hasPremiumAccess
+      ) {
+        await this.dispatchPaymentConfirmedEmailSafe({
+          uid,
+          subscription: updatedSub,
+          order: syncedOrder,
+          paidPayment: triggeredPayment,
+        });
+      }
+
       return { ok: true, eventType };
     } catch (err) {
       await this.store.unmarkWebhookEvent(eventId).catch(() => undefined);

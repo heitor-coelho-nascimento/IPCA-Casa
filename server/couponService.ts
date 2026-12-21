@@ -18,6 +18,57 @@ export const COUPON_CODE_REGEX = /^[A-Z0-9_-]{3,40}$/;
 export const DEFAULT_CHECKOUT_RESERVATION_TTL_MS = 30 * 60 * 1000;
 export const PENDING_PAYMENT_RESERVATION_TTL_MS = 72 * 60 * 60 * 1000;
 
+export const SHARKCOELHO_COUPON: CouponRecord = Object.freeze<CouponRecord>({
+  id: 'SHARKCOELHO',
+  code: 'SHARKCOELHO',
+  description: 'Cupom de 100% de desconto (acesso integral sem cobrança)',
+  discountType: 'PERCENTAGE',
+  discountValue: 100,
+  startsAt: null,
+  expiresAt: null,
+  active: true,
+  maxTotalUses: null,
+  maxUsesPerUser: 1,
+  applicablePlanIds: ['monthly', 'annual'],
+  eligibleCycles: ['MONTHLY', 'ANNUAL'],
+  customerEligibility: 'ALL',
+  combinableWithPromotions: true,
+  durationType: 'FOREVER',
+  durationCycles: null,
+  totalConfirmedUses: 0,
+  createdAt: '2026-12-21T00:00:00.000Z',
+  updatedAt: '2026-12-21T00:00:00.000Z',
+});
+
+export const CONFIGURED_COUPONS: readonly CouponRecord[] = [SHARKCOELHO_COUPON];
+
+export function isZeroAmountCouponPricing(pricing: CouponPricingResult): boolean {
+  return pricing.finalAmount === 0;
+}
+
+export function isFullCourtesyCouponPricing(
+  _coupon: CouponRecord,
+  pricing: CouponPricingResult
+): boolean {
+  return isZeroAmountCouponPricing(pricing);
+}
+
+/**
+ * Garante a existência dos cupons configurados no armazenamento (Firestore ou memória local)
+ * sem sobrescrever edições administrativas posteriores (como desativação ou limites).
+ */
+export async function ensureConfiguredCoupons(store: {
+  getCouponByCode(code: string): Promise<CouponRecord | null>;
+  saveCoupon(coupon: CouponRecord): Promise<void>;
+}): Promise<void> {
+  for (const coupon of CONFIGURED_COUPONS) {
+    const existing = await store.getCouponByCode(coupon.code);
+    if (!existing) {
+      await store.saveCoupon({ ...coupon });
+    }
+  }
+}
+
 export function roundCurrency(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }

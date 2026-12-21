@@ -663,6 +663,69 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CheckoutOrder": {
+      "title": "Pedido de Contratação de Assinatura",
+      "description": "Registro permanente da contratação vinculada ao usuário autenticado antes e durante o pagamento no Asaas (escrito exclusivamente pelo backend Admin SDK).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "planId": { "type": "string", "enum": ["monthly", "annual"] },
+        "planName": { "type": "string", "maxLength": 120 },
+        "billingCycle": { "type": "string", "enum": ["MONTHLY", "ANNUAL"] },
+        "billingType": { "type": ["string", "null"], "enum": ["PIX", "CREDIT_CARD", "BOLETO", null] },
+        "originalAmount": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "finalAmount": { "type": "number" },
+        "couponCode": { "type": ["string", "null"], "maxLength": 40 },
+        "status": {
+          "type": "string",
+          "enum": ["awaiting_payment_method", "pending_payment", "confirmed", "expired", "refused", "canceled"]
+        },
+        "asaasCustomerId": { "type": ["string", "null"], "maxLength": 128 },
+        "asaasSubscriptionId": { "type": ["string", "null"], "maxLength": 128 },
+        "asaasPaymentId": { "type": ["string", "null"], "maxLength": 128 },
+        "idempotencyKey": { "type": ["string", "null"], "maxLength": 128 },
+        "confirmedAt": { "type": ["string", "null"], "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userEmail",
+        "planId",
+        "planName",
+        "billingCycle",
+        "originalAmount",
+        "discountAmount",
+        "finalAmount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TransactionalEmailDispatch": {
+      "title": "Trilha de Envio de E-mail Transacional",
+      "description": "Registro idempotente e auditável de envios de e-mails de cobrança gerada e pagamento confirmado (acesso exclusivo do backend).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "template": { "type": "string", "enum": ["charge_generated", "payment_confirmed"] },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "orderId": { "type": ["string", "null"], "maxLength": 128 },
+        "asaasPaymentId": { "type": ["string", "null"], "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "sent", "failed", "skipped_unconfigured"] },
+        "attempts": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "template", "userId", "toEmail", "subject", "status", "attempts", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -721,6 +784,18 @@
     "/users/{userId}/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/BillingPayment" },
       "description": "Histórico de cobranças Asaas gerenciado exclusivamente pelo backend (leitura restrita ao titular)."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/CheckoutOrder" },
+      "description": "Pedidos de contratação do titular gerenciados exclusivamente pelo backend (leitura restrita ao titular)."
+    },
+    "/checkoutOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/CheckoutOrder" },
+      "description": "Índice administrativo global de pedidos de contratação para correlação e auditoria de webhooks (acesso bloqueado ao cliente)."
+    },
+    "/emailDispatches/{dispatchId}": {
+      "schema": { "$ref": "#/entities/TransactionalEmailDispatch" },
+      "description": "Registro idempotente de envios de e-mails transacionais e reprocessamento (acesso bloqueado ao cliente)."
     },
     "/asaasCustomers/{customerId}": {
       "schema": { "$ref": "#/entities/AsaasCustomerMapping" },

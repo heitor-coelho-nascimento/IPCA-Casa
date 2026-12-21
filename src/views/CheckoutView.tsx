@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   COMMERCIAL_PLANS,
   OVERDUE_GRACE_PERIOD_DAYS,
@@ -10,6 +10,7 @@ import {
   BillingApiError,
   BillingHealthInfo,
   createBillingSubscription,
+  createOrResumeCheckoutOrder,
   fetchMyBillingSnapshot,
   reconcileMySubscription,
   validateBillingCoupon,
@@ -90,6 +91,17 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [showNewAttemptForm, setShowNewAttemptForm] = useState(false);
 
+  // Trava síncrona contra clique duplo e chave de idempotência estável por tentativa
+  const submittingRef = useRef(false);
+  const makeIdempotencyKey = () =>
+    `chk_${currentUser.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}_${Date.now()}_${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
+  const idempotencyKeyRef = useRef<string>(makeIdempotencyKey());
+  const rotateIdempotencyKey = () => {
+    idempotencyKeyRef.current = makeIdempotencyKey();
+  };
+
   // Estado do cupom de desconto (100% validado e calculado pelo backend)
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<CouponValidationResponse | null>(null);
@@ -152,6 +164,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   }, []);
 
   const currentSubscription = billingSnapshot?.subscription || null;
+  const activeOrder = billingSnapshot?.activeOrder || null;
   const alreadyHasAccess = Boolean(billingSnapshot?.access?.hasPremiumAccess);
   const isAlreadySubscribed =
     currentSubscription?.status === 'active' || currentSubscription?.status === 'past_due_grace';
@@ -167,10 +180,43 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     );
   }, [billingSnapshot?.payments]);
 
+  const isLatestChargeExpiredOrRefused = useMemo(() => {
+    if (activeOrder?.status === 'expired' || activeOrder?.status === 'refused') {
+      return true;
+    }
+    if (!latestPendingPayment) return false;
+    if (
+      latestPendingPayment.status === 'OVERDUE' ||
+      latestPendingPayment.status === 'DELETED' ||
+      latestPendingPayment.status === 'REFUNDED'
+    ) {
+      return true;
+    }
+    if (latestPendingPayment.status === 'PENDING' && latestPendingPayment.pixExpirationDate) {
+      const expiresAt = Date.parse(latestPendingPayment.pixExpirationDate);
+      if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+        return true;
+      }
+    }
+    return false;
+  }, [activeOrder?.status, latestPendingPayment]);
+
   const hasPendingPayment =
-    Boolean(currentSubscription?.status === 'pending_payment' && latestPendingPayment) &&
-    !alreadyHasAccess;
+    Boolean(
+      currentSubscription?.status === 'pending_payment' &&
+        latestPendingPayment &&
+        !isLatestChargeExpiredOrRefused
+    ) && !alreadyHasAccess;
   const showPendingPaymentStep = hasPendingPayment && !showNewAttemptForm;
+
+  const handlePlanSwitch = (nextPlan: BillingPlanId) => {
+    if (nextPlan === selectedPlanId) return;
+    onChangePlan(nextPlan);
+    rotateIdempotencyKey();
+    void createOrResumeCheckoutOrder(nextPlan)
+      .then(({ snapshot }) => onSnapshotUpdated(snapshot))
+      .catch(() => {});
+  };
 
   // Polling discreto: consulta o estado persistido do webhook a cada 6s e reconcilia com o Asaas a cada 3 ciclos
   useEffect(() => {
@@ -204,6 +250,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
 
   const cardBrand = useMemo(() => detectCardBrand(cardNumber), [cardNumber]);
   const requiresAddress = billingType === 'CREDIT_CARD' || billingType === 'BOLETO';
+  const isFullCourtesyCoupon = Boolean(appliedCoupon && appliedCoupon.finalAmount === 0);
 
   const handleCopy = async (text: string, label: string) => {
     try {
@@ -281,7 +328,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     e.preventDefault();
     setFormError(null);
 
-    if (billingHealth && !billingHealth.configured) {
+    if (!isFullCourtesyCoupon && billingHealth && !billingHealth.configured) {
       setFormError(
         billingHealth.configurationError ||
           'O gateway Asaas ainda não está com a chave de API configurada neste ambiente. Defina ASAAS_ENV, ASAAS_API_KEY e ASAAS_WEBHOOK_TOKEN no servidor.'
@@ -294,43 +341,45 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       return;
     }
 
-    if (!isValidCpfCnpj(cpfCnpj)) {
-      setFormError('CPF ou CNPJ inválido. Confira os dígitos antes de prosseguir.');
-      return;
-    }
+    if (!isFullCourtesyCoupon) {
+      if (!isValidCpfCnpj(cpfCnpj)) {
+        setFormError('CPF ou CNPJ inválido. Confira os dígitos antes de prosseguir.');
+        return;
+      }
 
-    if (!isValidPhone(mobilePhone)) {
-      setFormError('Informe um telefone celular válido com DDD.');
-      return;
-    }
+      if (!isValidPhone(mobilePhone)) {
+        setFormError('Informe um telefone celular válido com DDD.');
+        return;
+      }
 
-    if (requiresAddress) {
-      if (!isValidCep(postalCode)) {
-        setFormError('Informe um CEP válido com 8 dígitos para emissão da cobrança.');
-        return;
+      if (requiresAddress) {
+        if (!isValidCep(postalCode)) {
+          setFormError('Informe um CEP válido com 8 dígitos para emissão da cobrança.');
+          return;
+        }
+        if (!addressNumber.trim()) {
+          setFormError('Informe o número do endereço.');
+          return;
+        }
       }
-      if (!addressNumber.trim()) {
-        setFormError('Informe o número do endereço.');
-        return;
-      }
-    }
 
-    if (billingType === 'CREDIT_CARD') {
-      if (cardHolderName.trim().length < 2) {
-        setFormError('Informe o nome impresso no cartão de crédito.');
-        return;
-      }
-      if (!isValidLuhnCardNumber(cardNumber)) {
-        setFormError('Número do cartão de crédito inválido.');
-        return;
-      }
-      if (!isCardExpiryValid(cardExpiry)) {
-        setFormError('Validade do cartão inválida ou expirada (use MM/AA).');
-        return;
-      }
-      if (!isValidCvv(cardCvv)) {
-        setFormError('Código de segurança (CVV) inválido.');
-        return;
+      if (billingType === 'CREDIT_CARD') {
+        if (cardHolderName.trim().length < 2) {
+          setFormError('Informe o nome impresso no cartão de crédito.');
+          return;
+        }
+        if (!isValidLuhnCardNumber(cardNumber)) {
+          setFormError('Número do cartão de crédito inválido.');
+          return;
+        }
+        if (!isCardExpiryValid(cardExpiry)) {
+          setFormError('Validade do cartão inválida ou expirada (use MM/AA).');
+          return;
+        }
+        if (!isValidCvv(cardCvv)) {
+          setFormError('Código de segurança (CVV) inválido.');
+          return;
+        }
       }
     }
 
@@ -341,6 +390,10 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       return;
     }
 
+    if (submittingRef.current) {
+      return;
+    }
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const snapshot = await createBillingSubscription({
@@ -348,6 +401,9 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         billingType,
         acceptedContractTerms: true,
         couponCode: appliedCoupon?.code,
+        orderId: activeOrder?.id,
+        idempotencyKey: idempotencyKeyRef.current,
+        replacePending: showNewAttemptForm || isLatestChargeExpiredOrRefused || undefined,
         customer: {
           name: holderName.trim(),
           email: currentUser.email,
@@ -357,7 +413,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
           addressNumber: addressNumber.trim() || undefined,
         },
         card:
-          billingType === 'CREDIT_CARD'
+          !isFullCourtesyCoupon && billingType === 'CREDIT_CARD'
             ? {
                 holderName: cardHolderName.trim(),
                 number: digitsOnly(cardNumber),
@@ -380,7 +436,10 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       if (snapshot.access.hasPremiumAccess) {
         onNotify?.('success', 'Assinatura confirmada! Acesso completo liberado.');
       } else {
-        onNotify?.('info', 'Assinatura gerada no Asaas. Conclua o pagamento abaixo para liberar o painel.');
+        onNotify?.(
+          'info',
+          `Cobrança gerada e vinculada à conta ${currentUser.email}. Conclua o pagamento abaixo para liberar o painel.`
+        );
       }
     } catch (err) {
       const msg =
@@ -390,6 +449,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       setFormError(msg);
       onNotify?.('error', msg);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -414,8 +474,11 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             lock
           </span>
           <span>
-            Checkout próprio IPCA-Casa • Processamento Asaas
-            {billingHealth?.environment === 'sandbox' ? ' (Ambiente Sandbox)' : ''}
+            {isFullCourtesyCoupon
+              ? 'Checkout próprio IPCA-Casa • Isento de cobrança (R$ 0,00)'
+              : `Checkout próprio IPCA-Casa • Processamento Asaas${
+                  billingHealth?.environment === 'sandbox' ? ' (Ambiente Sandbox)' : ''
+                }`}
           </span>
         </div>
       </div>
@@ -454,7 +517,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       )}
 
       {/* Aviso caso Asaas esteja ausente ou com conflito de ambiente/chave */}
-      {billingHealth && !billingHealth.configured && (
+      {billingHealth && !billingHealth.configured && !isFullCourtesyCoupon && (
         <div
           role="alert"
           className={`p-4 rounded-2xl border text-xs flex items-start gap-3 ${
@@ -517,7 +580,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                 Assinatura Confirmada com Sucesso
               </h1>
               <p className="text-sm text-[#45464d] leading-relaxed">
-                O Asaas confirmou seu pagamento e seu acesso ao painel completo do IPCA-Casa já está ativo.
+                Sua assinatura foi confirmada e seu acesso ao painel completo do IPCA-Casa já está ativo.
               </p>
               <button
                 type="button"
@@ -532,7 +595,8 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#eff4ff]">
                 <div>
                   <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#497cff]">
-                    Cobrança Gerada no Asaas
+                    Etapa 2 de 2 • Cobrança Gerada no Asaas
+                    {activeOrder ? ` • Pedido ${activeOrder.id.slice(0, 14)}` : ''}
                   </span>
                   <h1 className="text-2xl font-bold text-[#0b1c30] mt-0.5">
                     {latestPendingPayment.billingType === 'PIX'
@@ -542,7 +606,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                         : 'Pagamento em validação no Asaas'}
                   </h1>
                   <p className="text-xs text-[#45464d] mt-1">
-                    Assim que o Asaas confirmar o recebimento, seu acesso ao painel será liberado automaticamente.
+                    Vinculada permanentemente à sua conta <strong className="text-[#0b1c30]">{currentUser.email}</strong>. Mesmo que você feche o navegador, assim que o pagamento for confirmado seu acesso Premium será liberado automaticamente.
                   </p>
                 </div>
                 <span className="px-2.5 py-1 rounded bg-[#fef3c7] text-[#92400e] font-mono text-[10px] font-bold uppercase shrink-0">
@@ -721,6 +785,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                     type="button"
                     onClick={() => {
                       setFormError(null);
+                      rotateIdempotencyKey();
                       setShowNewAttemptForm(true);
                     }}
                     className="h-11 px-4 rounded-xl bg-[#ffffff] border border-[#c6c6cd] hover:bg-[#eff4ff] text-[#0b1c30] text-xs font-mono font-semibold cursor-pointer"
@@ -739,6 +804,20 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="flex flex-col gap-6" noValidate>
+              {isLatestChargeExpiredOrRefused && !alreadyHasAccess && (
+                <div
+                  role="alert"
+                  className="p-4 rounded-2xl bg-[#fef3c7]/80 border border-[#f59e0b]/40 text-xs text-[#92400e] flex flex-col gap-1.5"
+                >
+                  <strong className="font-mono uppercase tracking-wider text-[11px]">
+                    Cobrança anterior expirada ou recusada
+                  </strong>
+                  <span>
+                    Sua tentativa de pagamento anterior não foi compensada. Sua conta continua registrada ({currentUser.email}) e o acesso Premium permanece bloqueado até a confirmação. Gere uma nova cobrança abaixo vinculada ao mesmo pedido sem duplicar sua assinatura.
+                  </span>
+                </div>
+              )}
+
               {hasPendingPayment && showNewAttemptForm && (
                 <div className="p-3.5 rounded-2xl bg-[#eff4ff]/80 border border-[#dce9ff] flex flex-wrap items-center justify-between gap-2 text-xs text-[#0b1c30]">
                   <span>
@@ -757,13 +836,16 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#eff4ff]">
                 <div>
                   <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#006a61]">
-                    Contratação Segura
+                    {isFullCourtesyCoupon
+                      ? 'Etapa 2 de 2 • Ativação Gratuita (Sem Cobrança)'
+                      : 'Etapa 2 de 2 • Pagamento Seguro'}
+                    {activeOrder ? ` • Pedido ${activeOrder.id.slice(0, 14)}` : ''}
                   </span>
                   <h1 className="text-2xl font-bold text-[#0b1c30] mt-0.5">
                     Finalize sua Assinatura
                   </h1>
                   <p className="text-xs text-[#45464d] mt-1">
-                    Conta vinculada: <strong className="text-[#0b1c30]">{currentUser.email}</strong>
+                    Conta permanente vinculada: <strong className="text-[#0b1c30]">{currentUser.email}</strong>
                   </p>
                 </div>
 
@@ -771,7 +853,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                 <div className="flex items-center p-1 bg-[#eff4ff] rounded-xl self-start">
                   <button
                     type="button"
-                    onClick={() => onChangePlan('monthly')}
+                    onClick={() => handlePlanSwitch('monthly')}
                     className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold cursor-pointer transition-colors ${
                       selectedPlanId === 'monthly'
                         ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm'
@@ -782,7 +864,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onChangePlan('annual')}
+                    onClick={() => handlePlanSwitch('annual')}
                     className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold cursor-pointer transition-colors ${
                       selectedPlanId === 'annual'
                         ? 'bg-[#ffffff] text-[#006a61] shadow-sm'
@@ -794,61 +876,18 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                 </div>
               </div>
 
-              {/* 1. Seleção do Meio de Pagamento */}
-              <div className="flex flex-col gap-2.5">
-                <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#45464d]">
-                  1. Escolha o meio de pagamento
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {plan.allowedBillingTypes.map((method) => {
-                    const selected = billingType === method;
-                    const icon =
-                      method === 'PIX'
-                        ? 'qr_code_2'
-                        : method === 'CREDIT_CARD'
-                          ? 'credit_card'
-                          : 'receipt_long';
-                    return (
-                      <button
-                        key={method}
-                        type="button"
-                        onClick={() => setBillingType(method)}
-                        className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer flex items-center gap-2.5 ${
-                          selected
-                            ? 'border-[#000000] bg-[#eff4ff]/60 shadow-sm'
-                            : 'border-[#eff4ff] hover:border-[#c6c6cd] bg-[#ffffff]'
-                        }`}
-                      >
-                        <span
-                          className={`material-symbols-outlined text-[20px] ${
-                            selected ? 'text-[#006a61]' : 'text-[#45464d]'
-                          }`}
-                          aria-hidden="true"
-                        >
-                          {icon}
-                        </span>
-                        <span className="text-xs font-bold text-[#0b1c30]">
-                          {PAYMENT_METHOD_LABELS[method]}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {plan.id === 'annual' && plan.debitCardSupportedNote && (
-                  <p className="text-[11px] text-[#76777d] leading-relaxed">
-                    {plan.debitCardSupportedNote}
-                  </p>
-                )}
-              </div>
+              {isFullCourtesyCoupon ? (
+                <div className="flex flex-col gap-4">
+                  <div className="p-4 rounded-2xl bg-[#86f2e4]/20 border border-[#006a61]/30 flex flex-col gap-1.5">
+                    <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#006a61]">
+                      🎟️ Cupom {appliedCoupon?.code} • 100% de Desconto (R$ 0,00)
+                    </span>
+                    <p className="text-xs text-[#0b1c30] leading-relaxed">
+                      Como o valor final é R$ 0,00, nenhuma cobrança será criada e você não precisa informar dados de pagamento. Confirme seu nome e aceite as condições abaixo para liberar seu acesso Premium imediatamente.
+                    </p>
+                  </div>
 
-              {/* 2. Dados do Pagador */}
-              <div className="flex flex-col gap-3.5">
-                <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#45464d]">
-                  2. Dados cadastrais para faturamento
-                </span>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div className="flex flex-col gap-1 sm:col-span-2">
+                  <div className="flex flex-col gap-1">
                     <label htmlFor="checkout-name" className="text-xs font-mono text-[#45464d]">
                       Nome completo (ou Razão Social):
                     </label>
@@ -863,176 +902,250 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                       className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
                     />
                   </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label htmlFor="checkout-cpf" className="text-xs font-mono text-[#45464d]">
-                      CPF ou CNPJ:
-                    </label>
-                    <input
-                      id="checkout-cpf"
-                      type="text"
-                      inputMode="numeric"
-                      required
-                      value={cpfCnpj}
-                      onChange={(e) => setCpfCnpj(formatCpfCnpj(e.target.value))}
-                      placeholder="000.000.000-00"
-                      className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
-                    />
+                </div>
+              ) : (
+                <>
+                  {/* 1. Seleção do Meio de Pagamento */}
+                  <div className="flex flex-col gap-2.5">
+                    <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#45464d]">
+                      1. Escolha o meio de pagamento
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {plan.allowedBillingTypes.map((method) => {
+                        const selected = billingType === method;
+                        const icon =
+                          method === 'PIX'
+                            ? 'qr_code_2'
+                            : method === 'CREDIT_CARD'
+                              ? 'credit_card'
+                              : 'receipt_long';
+                        return (
+                          <button
+                            key={method}
+                            type="button"
+                            onClick={() => setBillingType(method)}
+                            className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                              selected
+                                ? 'border-[#000000] bg-[#eff4ff]/60 shadow-sm'
+                                : 'border-[#eff4ff] hover:border-[#c6c6cd] bg-[#ffffff]'
+                            }`}
+                          >
+                            <span
+                              className={`material-symbols-outlined text-[20px] ${
+                                selected ? 'text-[#006a61]' : 'text-[#45464d]'
+                              }`}
+                              aria-hidden="true"
+                            >
+                              {icon}
+                            </span>
+                            <span className="text-xs font-bold text-[#0b1c30]">
+                              {PAYMENT_METHOD_LABELS[method]}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {plan.id === 'annual' && plan.debitCardSupportedNote && (
+                      <p className="text-[11px] text-[#76777d] leading-relaxed">
+                        {plan.debitCardSupportedNote}
+                      </p>
+                    )}
                   </div>
 
-                  <div className="flex flex-col gap-1">
-                    <label htmlFor="checkout-phone" className="text-xs font-mono text-[#45464d]">
-                      Celular com DDD:
-                    </label>
-                    <input
-                      id="checkout-phone"
-                      type="tel"
-                      inputMode="tel"
-                      required
-                      value={mobilePhone}
-                      onChange={(e) => setMobilePhone(formatPhone(e.target.value))}
-                      placeholder="(11) 99999-9999"
-                      className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
-                    />
-                  </div>
+                  {/* 2. Dados do Pagador */}
+                  <div className="flex flex-col gap-3.5">
+                    <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#45464d]">
+                      2. Dados cadastrais para faturamento
+                    </span>
 
-                  {requiresAddress && (
-                    <>
-                      <div className="flex flex-col gap-1">
-                        <label htmlFor="checkout-cep" className="text-xs font-mono text-[#45464d]">
-                          CEP de cobrança:
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="flex flex-col gap-1 sm:col-span-2">
+                        <label htmlFor="checkout-name" className="text-xs font-mono text-[#45464d]">
+                          Nome completo (ou Razão Social):
                         </label>
                         <input
-                          id="checkout-cep"
+                          id="checkout-name"
+                          type="text"
+                          required
+                          maxLength={120}
+                          value={holderName}
+                          onChange={(e) => setHolderName(e.target.value)}
+                          placeholder="Nome completo do titular"
+                          className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="checkout-cpf" className="text-xs font-mono text-[#45464d]">
+                          CPF ou CNPJ:
+                        </label>
+                        <input
+                          id="checkout-cpf"
                           type="text"
                           inputMode="numeric"
                           required
-                          value={postalCode}
-                          onChange={(e) => setPostalCode(formatCep(e.target.value))}
-                          placeholder="00000-000"
+                          value={cpfCnpj}
+                          onChange={(e) => setCpfCnpj(formatCpfCnpj(e.target.value))}
+                          placeholder="000.000.000-00"
                           className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
                         />
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="checkout-phone" className="text-xs font-mono text-[#45464d]">
+                          Celular com DDD:
+                        </label>
+                        <input
+                          id="checkout-phone"
+                          type="tel"
+                          inputMode="tel"
+                          required
+                          value={mobilePhone}
+                          onChange={(e) => setMobilePhone(formatPhone(e.target.value))}
+                          placeholder="(11) 99999-9999"
+                          className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
+                        />
+                      </div>
+
+                      {requiresAddress && (
+                        <>
+                          <div className="flex flex-col gap-1">
+                            <label htmlFor="checkout-cep" className="text-xs font-mono text-[#45464d]">
+                              CEP de cobrança:
+                            </label>
+                            <input
+                              id="checkout-cep"
+                              type="text"
+                              inputMode="numeric"
+                              required
+                              value={postalCode}
+                              onChange={(e) => setPostalCode(formatCep(e.target.value))}
+                              placeholder="00000-000"
+                              className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
+                            />
+                          </div>
+
+                          <div className="flex flex-col gap-1">
+                            <label
+                              htmlFor="checkout-address-number"
+                              className="text-xs font-mono text-[#45464d]"
+                            >
+                              Número do endereço:
+                            </label>
+                            <input
+                              id="checkout-address-number"
+                              type="text"
+                              required
+                              maxLength={20}
+                              value={addressNumber}
+                              onChange={(e) => setAddressNumber(e.target.value)}
+                              placeholder="Ex: 145"
+                              className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 3. Dados do Cartão de Crédito (quando selecionado) */}
+                  {billingType === 'CREDIT_CARD' && (
+                    <div className="p-4 rounded-2xl bg-[#f8f9ff] border border-[#dce9ff] flex flex-col gap-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#0b1c30]">
+                          3. Dados do Cartão de Crédito
+                        </span>
+                        <span className="text-[11px] font-mono text-[#006a61] font-semibold">
+                          {digitsOnly(cardNumber).length >= 4 ? cardBrand : 'Tokenização segura'}
+                        </span>
                       </div>
 
                       <div className="flex flex-col gap-1">
                         <label
-                          htmlFor="checkout-address-number"
+                          htmlFor="checkout-card-holder"
                           className="text-xs font-mono text-[#45464d]"
                         >
-                          Número do endereço:
+                          Nome impresso no cartão:
                         </label>
                         <input
-                          id="checkout-address-number"
+                          id="checkout-card-holder"
                           type="text"
                           required
-                          maxLength={20}
-                          value={addressNumber}
-                          onChange={(e) => setAddressNumber(e.target.value)}
-                          placeholder="Ex: 145"
-                          className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
+                          maxLength={100}
+                          autoComplete="cc-name"
+                          value={cardHolderName}
+                          onChange={(e) => setCardHolderName(e.target.value)}
+                          placeholder="Como aparece no cartão"
+                          className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
                         />
                       </div>
-                    </>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        <div className="flex flex-col gap-1 sm:col-span-6">
+                          <label
+                            htmlFor="checkout-card-number"
+                            className="text-xs font-mono text-[#45464d]"
+                          >
+                            Número do cartão:
+                          </label>
+                          <input
+                            id="checkout-card-number"
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="cc-number"
+                            required
+                            value={cardNumber}
+                            onChange={(e) => setCardNumber(formatCardNumber(e.target.value))}
+                            placeholder="0000 0000 0000 0000"
+                            className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-1 sm:col-span-3">
+                          <label
+                            htmlFor="checkout-card-expiry"
+                            className="text-xs font-mono text-[#45464d]"
+                          >
+                            Validade (MM/AA):
+                          </label>
+                          <input
+                            id="checkout-card-expiry"
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="cc-exp"
+                            required
+                            value={cardExpiry}
+                            onChange={(e) => setCardExpiry(formatCardExpiry(e.target.value))}
+                            placeholder="MM/AA"
+                            className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-1 sm:col-span-3">
+                          <label htmlFor="checkout-card-cvv" className="text-xs font-mono text-[#45464d]">
+                            CVV:
+                          </label>
+                          <input
+                            id="checkout-card-cvv"
+                            type="password"
+                            inputMode="numeric"
+                            autoComplete="cc-csc"
+                            maxLength={4}
+                            required
+                            value={cardCvv}
+                            onChange={(e) => setCardCvv(digitsOnly(e.target.value).slice(0, 4))}
+                            placeholder="•••"
+                            className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
+                          />
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] text-[#76777d] leading-relaxed">
+                        Os dados completos do cartão e o CVV são enviados diretamente para tokenização no Asaas e nunca são salvos no banco de dados ou no navegador.
+                      </p>
+                    </div>
                   )}
-                </div>
-              </div>
-
-              {/* 3. Dados do Cartão de Crédito (quando selecionado) */}
-              {billingType === 'CREDIT_CARD' && (
-                <div className="p-4 rounded-2xl bg-[#f8f9ff] border border-[#dce9ff] flex flex-col gap-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#0b1c30]">
-                      3. Dados do Cartão de Crédito
-                    </span>
-                    <span className="text-[11px] font-mono text-[#006a61] font-semibold">
-                      {digitsOnly(cardNumber).length >= 4 ? cardBrand : 'Tokenização segura'}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="checkout-card-holder"
-                      className="text-xs font-mono text-[#45464d]"
-                    >
-                      Nome impresso no cartão:
-                    </label>
-                    <input
-                      id="checkout-card-holder"
-                      type="text"
-                      required
-                      maxLength={100}
-                      autoComplete="cc-name"
-                      value={cardHolderName}
-                      onChange={(e) => setCardHolderName(e.target.value)}
-                      placeholder="Como aparece no cartão"
-                      className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                    <div className="flex flex-col gap-1 sm:col-span-6">
-                      <label
-                        htmlFor="checkout-card-number"
-                        className="text-xs font-mono text-[#45464d]"
-                      >
-                        Número do cartão:
-                      </label>
-                      <input
-                        id="checkout-card-number"
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="cc-number"
-                        required
-                        value={cardNumber}
-                        onChange={(e) => setCardNumber(formatCardNumber(e.target.value))}
-                        placeholder="0000 0000 0000 0000"
-                        className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
-                      />
-                    </div>
-
-                    <div className="flex flex-col gap-1 sm:col-span-3">
-                      <label
-                        htmlFor="checkout-card-expiry"
-                        className="text-xs font-mono text-[#45464d]"
-                      >
-                        Validade (MM/AA):
-                      </label>
-                      <input
-                        id="checkout-card-expiry"
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="cc-exp"
-                        required
-                        value={cardExpiry}
-                        onChange={(e) => setCardExpiry(formatCardExpiry(e.target.value))}
-                        placeholder="MM/AA"
-                        className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
-                      />
-                    </div>
-
-                    <div className="flex flex-col gap-1 sm:col-span-3">
-                      <label htmlFor="checkout-card-cvv" className="text-xs font-mono text-[#45464d]">
-                        CVV:
-                      </label>
-                      <input
-                        id="checkout-card-cvv"
-                        type="password"
-                        inputMode="numeric"
-                        autoComplete="cc-csc"
-                        maxLength={4}
-                        required
-                        value={cardCvv}
-                        onChange={(e) => setCardCvv(digitsOnly(e.target.value).slice(0, 4))}
-                        placeholder="•••"
-                        className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
-                      />
-                    </div>
-                  </div>
-
-                  <p className="text-[11px] text-[#76777d] leading-relaxed">
-                    Os dados completos do cartão e o CVV são enviados diretamente para tokenização no Asaas e nunca são salvos no banco de dados ou no navegador.
-                  </p>
-                </div>
+                </>
               )}
 
               {/* Aceite explícito das regras contratuais */}
@@ -1044,9 +1157,19 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                   className="mt-0.5 h-4 w-4 accent-[#006a61] shrink-0 cursor-pointer"
                 />
                 <span className="text-xs text-[#45464d] leading-relaxed">
-                  Li e concordo com as condições do <strong className="text-[#0b1c30]">{plan.name}</strong>:{' '}
-                  {plan.renewalPolicy} {plan.cancellationPolicy} Em caso de inadimplência, o acesso é suspenso após{' '}
-                  <strong>{OVERDUE_GRACE_PERIOD_DAYS} dias corridos</strong> do vencimento.
+                  {isFullCourtesyCoupon ? (
+                    <>
+                      Li e concordo com as condições de uso do <strong className="text-[#0b1c30]">{plan.name}</strong>. Com o cupom{' '}
+                      <strong className="text-[#006a61]">{appliedCoupon?.code}</strong> (100% de desconto), o valor atual é{' '}
+                      <strong className="text-[#0b1c30]">R$ 0,00</strong> e nenhuma cobrança será gerada.
+                    </>
+                  ) : (
+                    <>
+                      Li e concordo com as condições do <strong className="text-[#0b1c30]">{plan.name}</strong>:{' '}
+                      {plan.renewalPolicy} {plan.cancellationPolicy} Em caso de inadimplência, o acesso é suspenso após{' '}
+                      <strong>{OVERDUE_GRACE_PERIOD_DAYS} dias corridos</strong> do vencimento.
+                    </>
+                  )}
                 </span>
               </label>
 
@@ -1066,13 +1189,17 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               >
                 <span>
                   {submitting
-                    ? 'Processando com o Asaas...'
-                    : `Contratar ${plan.name} • ${formatBRL(
-                        appliedCoupon ? appliedCoupon.finalAmount : plan.monthlyPrice
-                      )}/mês`}
+                    ? isFullCourtesyCoupon
+                      ? 'Ativando acesso gratuito...'
+                      : 'Processando com o Asaas...'
+                    : isFullCourtesyCoupon
+                      ? `Ativar ${plan.name} Gratuitamente (R$ 0,00)`
+                      : `Contratar ${plan.name} • ${formatBRL(
+                          appliedCoupon ? appliedCoupon.finalAmount : plan.monthlyPrice
+                        )}/mês`}
                 </span>
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                  lock
+                  {isFullCourtesyCoupon ? 'verified' : 'lock'}
                 </span>
               </button>
             </form>
@@ -1250,23 +1377,45 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             )}
 
             <div className="flex items-center justify-between pt-2 border-t border-[#eff4ff]">
-              <span className="text-[#76777d]">Meio selecionado</span>
-              <span className="font-mono font-semibold text-[#0b1c30]">
-                {PAYMENT_METHOD_LABELS[billingType]}
+              <span className="text-[#76777d]">
+                {isFullCourtesyCoupon ? 'Cobrança' : 'Meio selecionado'}
+              </span>
+              <span
+                className={`font-mono font-semibold ${
+                  isFullCourtesyCoupon ? 'text-[#006a61]' : 'text-[#0b1c30]'
+                }`}
+              >
+                {isFullCourtesyCoupon
+                  ? 'Isento (R$ 0,00 • Sem cobrança)'
+                  : PAYMENT_METHOD_LABELS[billingType]}
               </span>
             </div>
           </div>
 
           <div className="p-4 rounded-2xl bg-[#f8f9ff] border border-[#eff4ff] flex flex-col gap-2 text-[11px] text-[#45464d] leading-relaxed">
-            <p>
-              <strong className="text-[#0b1c30]">Regra de renovação:</strong> {plan.renewalPolicy}
-            </p>
-            <p>
-              <strong className="text-[#0b1c30]">Cancelamento:</strong> {plan.cancellationPolicy}
-            </p>
-            <p>
-              <strong className="text-[#0b1c30]">Tolerância:</strong> {OVERDUE_GRACE_PERIOD_DAYS} dias corridos após o vencimento antes da suspensão automática do painel.
-            </p>
+            {isFullCourtesyCoupon ? (
+              <>
+                <p>
+                  <strong className="text-[#0b1c30]">Isenção de cobrança:</strong> Como o cupom{' '}
+                  <strong className="font-mono text-[#006a61]">{appliedCoupon?.code}</strong> garante 100% de desconto (R$ 0,00), nenhuma fatura, Pix, boleto ou cobrança de cartão será criada.
+                </p>
+                <p>
+                  <strong className="text-[#0b1c30]">Liberação imediata:</strong> Seu acesso completo ao IPCA-Casa é ativado na hora assim que você confirmar acima.
+                </p>
+              </>
+            ) : (
+              <>
+                <p>
+                  <strong className="text-[#0b1c30]">Regra de renovação:</strong> {plan.renewalPolicy}
+                </p>
+                <p>
+                  <strong className="text-[#0b1c30]">Cancelamento:</strong> {plan.cancellationPolicy}
+                </p>
+                <p>
+                  <strong className="text-[#0b1c30]">Tolerância:</strong> {OVERDUE_GRACE_PERIOD_DAYS} dias corridos após o vencimento antes da suspensão automática do painel.
+                </p>
+              </>
+            )}
           </div>
         </aside>
       </div>

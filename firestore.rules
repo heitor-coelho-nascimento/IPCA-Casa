@@ -986,9 +986,24 @@ service cloud.firestore {
         allow list: if isOwner(userId) && existing().userId == request.auth.uid;
         allow create, update, delete: if false;
       }
+
+      // Checkout Orders (Written exclusively by Backend Admin SDK, Owner read-only)
+      match /orders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(orderId) && userExists(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+        allow create, update, delete: if false;
+      }
     }
 
-    // 5. Server-Only Asaas Mappings, Webhook Idempotency & Discount Coupons
+    // 5. Server-Only Asaas Mappings, Webhook Idempotency, Checkout Orders, Transactional Emails & Discount Coupons
+    match /checkoutOrders/{orderId} {
+      allow read, write: if false;
+    }
+
+    match /emailDispatches/{dispatchId} {
+      allow read, write: if false;
+    }
+
     match /asaasCustomers/{customerId} {
       allow read, write: if false;
     }

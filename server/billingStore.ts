@@ -5,12 +5,14 @@ import { firebaseConfig, isFirebaseConfigured } from '../src/lib/firebaseConfig.
 import type {
   BillingPaymentRecord,
   BillingPlanId,
+  CheckoutOrderRecord,
   CouponBillingCycle,
   CouponDurationType,
   CouponRecord,
   CouponRedemptionRecord,
   CouponReservationRecord,
   SubscriptionRecord,
+  TransactionalEmailRecord,
 } from '../src/types/index.js';
 import {
   DEFAULT_CHECKOUT_RESERVATION_TTL_MS,
@@ -108,6 +110,15 @@ export interface BillingStore {
     now?: Date;
   }): Promise<CouponRedemptionRecord | null>;
   expireStaleCouponReservations(now?: Date): Promise<number>;
+  saveCheckoutOrder(order: CheckoutOrderRecord): Promise<void>;
+  getCheckoutOrder(orderId: string): Promise<CheckoutOrderRecord | null>;
+  listUserCheckoutOrders(uid: string): Promise<CheckoutOrderRecord[]>;
+  findCheckoutOrderByIdempotencyKey(uid: string, idempotencyKey: string): Promise<CheckoutOrderRecord | null>;
+  findCheckoutOrderByAsaasSubscription(asaasSubscriptionId: string): Promise<CheckoutOrderRecord | null>;
+  findCheckoutOrderByAsaasPayment(asaasPaymentId: string): Promise<CheckoutOrderRecord | null>;
+  getEmailDispatch(dispatchId: string): Promise<TransactionalEmailRecord | null>;
+  saveEmailDispatch(record: TransactionalEmailRecord): Promise<void>;
+  listUserEmailDispatches(uid: string): Promise<TransactionalEmailRecord[]>;
 }
 
 /**
@@ -142,6 +153,8 @@ export class InMemoryBillingStore implements BillingStore {
   private readonly coupons = new Map<string, CouponRecord>();
   private readonly couponReservations = new Map<string, CouponReservationRecord>();
   private readonly couponRedemptions = new Map<string, CouponRedemptionRecord>();
+  private readonly checkoutOrders = new Map<string, CheckoutOrderRecord>();
+  private readonly emailDispatches = new Map<string, TransactionalEmailRecord>();
 
   constructor(initError: string | null = null) {
     this.initError = initError;
@@ -218,6 +231,18 @@ export class InMemoryBillingStore implements BillingStore {
     if (payMap) {
       removed += payMap.size;
       this.payments.delete(uid);
+    }
+    for (const [orderId, order] of this.checkoutOrders.entries()) {
+      if (order.userId === uid) {
+        this.checkoutOrders.delete(orderId);
+        removed += 1;
+      }
+    }
+    for (const [dispatchId, dispatch] of this.emailDispatches.entries()) {
+      if (dispatch.userId === uid) {
+        this.emailDispatches.delete(dispatchId);
+        removed += 1;
+      }
     }
     return removed;
   }
@@ -553,6 +578,70 @@ export class InMemoryBillingStore implements BillingStore {
   async expireStaleCouponReservations(now: Date = new Date()): Promise<number> {
     return this.expireStaleReservationsInMemory(now);
   }
+
+  async saveCheckoutOrder(order: CheckoutOrderRecord): Promise<void> {
+    this.checkoutOrders.set(order.id, structuredClone(sanitizeForFirestore(order)));
+  }
+
+  async getCheckoutOrder(orderId: string): Promise<CheckoutOrderRecord | null> {
+    const found = this.checkoutOrders.get(orderId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async listUserCheckoutOrders(uid: string): Promise<CheckoutOrderRecord[]> {
+    return Array.from(this.checkoutOrders.values())
+      .filter((o) => o.userId === uid)
+      .map((o) => structuredClone(o))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  async findCheckoutOrderByIdempotencyKey(
+    uid: string,
+    idempotencyKey: string
+  ): Promise<CheckoutOrderRecord | null> {
+    const key = idempotencyKey.trim();
+    if (!key) return null;
+    const found = Array.from(this.checkoutOrders.values()).find(
+      (o) => o.userId === uid && o.idempotencyKey === key
+    );
+    return found ? structuredClone(found) : null;
+  }
+
+  async findCheckoutOrderByAsaasSubscription(
+    asaasSubscriptionId: string
+  ): Promise<CheckoutOrderRecord | null> {
+    const target = asaasSubscriptionId.trim();
+    if (!target) return null;
+    const matches = Array.from(this.checkoutOrders.values())
+      .filter((o) => o.asaasSubscriptionId === target)
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    return matches[0] ? structuredClone(matches[0]) : null;
+  }
+
+  async findCheckoutOrderByAsaasPayment(asaasPaymentId: string): Promise<CheckoutOrderRecord | null> {
+    const target = asaasPaymentId.trim();
+    if (!target) return null;
+    const matches = Array.from(this.checkoutOrders.values())
+      .filter((o) => o.asaasPaymentId === target)
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    return matches[0] ? structuredClone(matches[0]) : null;
+  }
+
+  async getEmailDispatch(dispatchId: string): Promise<TransactionalEmailRecord | null> {
+    const found = this.emailDispatches.get(dispatchId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async saveEmailDispatch(record: TransactionalEmailRecord): Promise<void> {
+    this.emailDispatches.set(record.id, structuredClone(sanitizeForFirestore(record)));
+  }
+
+  async listUserEmailDispatches(uid: string): Promise<TransactionalEmailRecord[]> {
+    return Array.from(this.emailDispatches.values())
+      .filter((r) => r.userId === uid)
+      .map((r) => structuredClone(r))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
 }
 
 function isFirestoreIamAuthError(err: unknown): boolean {
@@ -790,6 +879,29 @@ export class FirestoreAdminBillingStore implements BillingStore {
           paymentsSnap.docs.forEach((d) => batch.delete(d.ref));
           await batch.commit();
           deleted += paymentsSnap.size;
+        }
+
+        const ordersSnap = await this.db.collection(`users/${uid}/orders`).limit(200).get();
+        if (!ordersSnap.empty) {
+          const batch = this.db.batch();
+          ordersSnap.docs.forEach((d) => {
+            batch.delete(d.ref);
+            batch.delete(this.db.doc(`checkoutOrders/${d.id}`));
+          });
+          await batch.commit();
+          deleted += ordersSnap.size;
+        }
+
+        const emailsSnap = await this.db
+          .collection('emailDispatches')
+          .where('userId', '==', uid)
+          .limit(200)
+          .get();
+        if (!emailsSnap.empty) {
+          const batch = this.db.batch();
+          emailsSnap.docs.forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+          deleted += emailsSnap.size;
         }
 
         return deleted;
@@ -1254,6 +1366,147 @@ export class FirestoreAdminBillingStore implements BillingStore {
         return snap.size;
       },
       (mem) => mem.expireStaleCouponReservations(now)
+    );
+  }
+
+  async saveCheckoutOrder(order: CheckoutOrderRecord): Promise<void> {
+    const clean = sanitizeForFirestore(order);
+    return this.runWithFallback(
+      async () => {
+        const batch = this.db.batch();
+        batch.set(this.db.doc(`users/${order.userId}/orders/${order.id}`), clean, { merge: false });
+        batch.set(this.db.doc(`checkoutOrders/${order.id}`), clean, { merge: false });
+        await batch.commit();
+      },
+      (mem) => mem.saveCheckoutOrder(clean)
+    );
+  }
+
+  async getCheckoutOrder(orderId: string): Promise<CheckoutOrderRecord | null> {
+    const safeId = orderId.trim();
+    if (!safeId) return null;
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db.doc(`checkoutOrders/${safeId}`).get();
+        if (!snap.exists) return null;
+        return snap.data() as CheckoutOrderRecord;
+      },
+      (mem) => mem.getCheckoutOrder(safeId)
+    );
+  }
+
+  async listUserCheckoutOrders(uid: string): Promise<CheckoutOrderRecord[]> {
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db
+          .collection(`users/${uid}/orders`)
+          .orderBy('createdAt', 'desc')
+          .limit(30)
+          .get();
+        return snap.docs.map((d) => d.data() as CheckoutOrderRecord);
+      },
+      (mem) => mem.listUserCheckoutOrders(uid)
+    );
+  }
+
+  async findCheckoutOrderByIdempotencyKey(
+    uid: string,
+    idempotencyKey: string
+  ): Promise<CheckoutOrderRecord | null> {
+    const key = idempotencyKey.trim();
+    if (!key) return null;
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db
+          .collection(`users/${uid}/orders`)
+          .where('idempotencyKey', '==', key)
+          .limit(1)
+          .get();
+        if (snap.empty) return null;
+        return snap.docs[0].data() as CheckoutOrderRecord;
+      },
+      (mem) => mem.findCheckoutOrderByIdempotencyKey(uid, key)
+    );
+  }
+
+  async findCheckoutOrderByAsaasSubscription(
+    asaasSubscriptionId: string
+  ): Promise<CheckoutOrderRecord | null> {
+    const target = asaasSubscriptionId.trim();
+    if (!target) return null;
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db
+          .collection('checkoutOrders')
+          .where('asaasSubscriptionId', '==', target)
+          .limit(5)
+          .get();
+        if (snap.empty) return null;
+        const docs = snap.docs
+          .map((d) => d.data() as CheckoutOrderRecord)
+          .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+        return docs[0] ?? null;
+      },
+      (mem) => mem.findCheckoutOrderByAsaasSubscription(target)
+    );
+  }
+
+  async findCheckoutOrderByAsaasPayment(asaasPaymentId: string): Promise<CheckoutOrderRecord | null> {
+    const target = asaasPaymentId.trim();
+    if (!target) return null;
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db
+          .collection('checkoutOrders')
+          .where('asaasPaymentId', '==', target)
+          .limit(5)
+          .get();
+        if (snap.empty) return null;
+        const docs = snap.docs
+          .map((d) => d.data() as CheckoutOrderRecord)
+          .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+        return docs[0] ?? null;
+      },
+      (mem) => mem.findCheckoutOrderByAsaasPayment(target)
+    );
+  }
+
+  async getEmailDispatch(dispatchId: string): Promise<TransactionalEmailRecord | null> {
+    const safeId = dispatchId.trim();
+    if (!safeId) return null;
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db.doc(`emailDispatches/${safeId}`).get();
+        if (!snap.exists) return null;
+        return snap.data() as TransactionalEmailRecord;
+      },
+      (mem) => mem.getEmailDispatch(safeId)
+    );
+  }
+
+  async saveEmailDispatch(record: TransactionalEmailRecord): Promise<void> {
+    const clean = sanitizeForFirestore(record);
+    return this.runWithFallback(
+      async () => {
+        await this.db.doc(`emailDispatches/${clean.id}`).set(clean, { merge: false });
+      },
+      (mem) => mem.saveEmailDispatch(clean)
+    );
+  }
+
+  async listUserEmailDispatches(uid: string): Promise<TransactionalEmailRecord[]> {
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db
+          .collection('emailDispatches')
+          .where('userId', '==', uid)
+          .limit(50)
+          .get();
+        return snap.docs
+          .map((d) => d.data() as TransactionalEmailRecord)
+          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      },
+      (mem) => mem.listUserEmailDispatches(uid)
     );
   }
 }

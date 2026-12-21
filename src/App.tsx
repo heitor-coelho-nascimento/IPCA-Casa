@@ -55,6 +55,7 @@ import {
   BillingHealthInfo,
   cancelMySubscription,
   clearPendingCheckoutPlan,
+  createOrResumeCheckoutOrder,
   fetchBillingHealth,
   fetchMyBillingSnapshot,
   readPendingCheckoutPlan,
@@ -281,6 +282,7 @@ export default function App() {
     initialPathname === '/login' ||
       initialPathname === '/cadastro' ||
       initialPathname === '/recuperar-senha' ||
+      initialPathname === '/checkout' ||
       (!firebaseAvailable && Boolean(initialTabFromUrl))
   );
   const [authModalMode, setAuthModalMode] = useState<
@@ -290,6 +292,8 @@ export default function App() {
       ? 'register'
       : initialPathname === '/recuperar-senha'
       ? 'recover'
+      : initialPathname === '/checkout' && Boolean(readPendingCheckoutPlan())
+      ? 'register'
       : 'login'
   );
   const [authModalError, setAuthModalError] = useState<string | null>(null);
@@ -507,6 +511,17 @@ export default function App() {
             next === '/cadastro' ? 'register' : next === '/recuperar-senha' ? 'recover' : 'login'
           );
           setIsAuthModalOpen(true);
+        } else if (next === '/checkout') {
+          if (!currentUser && !isDemo && !isAuthInitializing) {
+            setAuthModalMode(
+              pendingVerificationEmail
+                ? 'verify-email'
+                : readPendingCheckoutPlan()
+                ? 'register'
+                : 'login'
+            );
+            setIsAuthModalOpen(true);
+          }
         } else {
           const parsedTab = parseValidDashboardTab(next);
           if (parsedTab) {
@@ -523,6 +538,21 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, [currentUser, isDemo, isAuthInitializing, pendingVerificationEmail]);
+
+  // Garante que qualquer acesso não autenticado a /checkout abra imediatamente o fluxo de cadastro/login
+  useEffect(() => {
+    if (isAuthInitializing || currentUser || isDemo) return;
+    if (normalizeRoutePath(routePath) === '/checkout' && !isAuthModalOpen) {
+      setAuthModalMode(
+        pendingVerificationEmail
+          ? 'verify-email'
+          : pendingPlanIntent || readPendingCheckoutPlan()
+          ? 'register'
+          : 'login'
+      );
+      setIsAuthModalOpen(true);
+    }
+  }, [routePath, isAuthInitializing, currentUser, isDemo, isAuthModalOpen, pendingVerificationEmail, pendingPlanIntent]);
 
   // Assinatura oficial de sessão do Firebase Authentication (Google + E-mail/Senha verificado)
   useEffect(() => {
@@ -559,8 +589,11 @@ export default function App() {
             setCurrentUser(null);
             setPendingVerificationEmail(null);
             setIsAuthInitializing(false);
-            if (parseValidDashboardTab(window.location.pathname)) {
-              setAuthModalMode('login');
+            const currentCleanPath = normalizeRoutePath(window.location.pathname);
+            if (parseValidDashboardTab(currentCleanPath) || currentCleanPath === '/checkout') {
+              setAuthModalMode(
+                currentCleanPath === '/checkout' && readPendingCheckoutPlan() ? 'register' : 'login'
+              );
               setIsAuthModalOpen(true);
             }
             return;
@@ -580,10 +613,11 @@ export default function App() {
             setCurrentUser(null);
             setPendingVerificationEmail(firebaseUser.email);
             setIsAuthInitializing(false);
-            if (parseValidDashboardTab(window.location.pathname)) {
+            const currentCleanPath = normalizeRoutePath(window.location.pathname);
+            if (parseValidDashboardTab(currentCleanPath) || currentCleanPath === '/checkout') {
               setAuthModalMode('verify-email');
               setAuthModalError(
-                'Confirme seu endereço de e-mail através do link enviado pelo Firebase antes de acessar o painel.'
+                'Confirme seu endereço de e-mail através do link enviado pelo Firebase antes de prosseguir para o pagamento ou painel.'
               );
               setIsAuthModalOpen(true);
             }
@@ -626,6 +660,28 @@ export default function App() {
             setIsAuthInitializing(false);
             setIsAuthModalOpen(false);
             runLegacyScanForUser(user.id);
+
+            // Se o usuário retornou após validar o e-mail com um plano selecionado, registra o pedido e retoma o checkout
+            const savedPendingPlan = readPendingCheckoutPlan();
+            if (savedPendingPlan) {
+              clearPendingCheckoutPlan();
+              setPendingPlanIntent(null);
+              setSelectedCheckoutPlan(savedPendingPlan);
+              createOrResumeCheckoutOrder(savedPendingPlan)
+                .then(({ snapshot: snap }) => {
+                  if (!active) return;
+                  setBillingSnapshot(snap);
+                  setBillingLoadedUid(user.id);
+                  if (snap.access.hasPremiumAccess) {
+                    navigateUrl('/painel/visao-geral', true);
+                  } else {
+                    navigateUrl('/checkout', true);
+                  }
+                })
+                .catch(() => {
+                  if (active) navigateUrl('/checkout', true);
+                });
+            }
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'erro desconhecido';
             console.error(`Erro ao inicializar sessão no Cloud Firestore (${msg})`);
@@ -643,7 +699,7 @@ export default function App() {
       active = false;
       unsubAuth?.();
     };
-  }, [runLegacyScanForUser]);
+  }, [runLegacyScanForUser, navigateUrl]);
 
   // Sincronização em segundo plano do IBGE executada SOMENTE no painel autenticado/demo
   useEffect(() => {
@@ -681,6 +737,15 @@ export default function App() {
       const snap = await fetchMyBillingSnapshot();
       setBillingSnapshot(snap);
       setBillingLoadedUid(firebaseUid);
+      if (
+        snap.activeOrder?.planId &&
+        ['awaiting_payment_method', 'pending_payment', 'expired', 'refused'].includes(
+          snap.activeOrder.status
+        ) &&
+        !readPendingCheckoutPlan()
+      ) {
+        setSelectedCheckoutPlan(snap.activeOrder.planId);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'erro desconhecido';
       console.warn(`Falha ao consultar assinatura no backend (${msg})`);
@@ -773,6 +838,15 @@ export default function App() {
       if (currentUser && !isDemo) {
         clearPendingCheckoutPlan();
         setPendingPlanIntent(null);
+        // Persiste o pedido de contratação com status pendente antes de entrar na etapa de pagamento
+        createOrResumeCheckoutOrder(planId)
+          .then(({ snapshot: snap }) => {
+            setBillingSnapshot(snap);
+            if (firebaseUid) setBillingLoadedUid(firebaseUid);
+          })
+          .catch(() => {
+            // Falha transitória não bloqueia navegação; o checkout recriará o pedido na etapa seguinte
+          });
         navigateUrl('/checkout');
         return;
       }
@@ -782,7 +856,7 @@ export default function App() {
       setAuthModalError(null);
       setIsAuthModalOpen(true);
     },
-    [currentUser, isDemo, navigateUrl]
+    [currentUser, isDemo, firebaseUid, navigateUrl]
   );
 
   // Listeners em tempo real do Cloud Firestore para o titular autenticado
@@ -1197,6 +1271,21 @@ export default function App() {
       clearPendingCheckoutPlan();
       setPendingPlanIntent(null);
       setSelectedCheckoutPlan(pendingPlan);
+      createOrResumeCheckoutOrder(pendingPlan)
+        .then(({ snapshot: snap }) => {
+          setBillingSnapshot(snap);
+          setBillingLoadedUid(user.id);
+          if (snap.access.hasPremiumAccess) {
+            setActiveTab('visao-geral');
+            navigateUrl('/painel/visao-geral', true);
+          }
+        })
+        .catch(() => {});
+      navigateUrl('/checkout', true);
+      return;
+    }
+
+    if (normalizeRoutePath(routePath) === '/checkout') {
       navigateUrl('/checkout', true);
       return;
     }
@@ -2701,10 +2790,7 @@ export default function App() {
           <PremiumPaywallView
             snapshot={billingSnapshot}
             userEmail={currentUser?.email}
-            onGoToCheckout={(planId) => {
-              setSelectedCheckoutPlan(planId);
-              navigateUrl('/checkout');
-            }}
+            onGoToCheckout={(planId) => handleSelectPlan(planId)}
             onReconcile={handleReconcileBilling}
             onSilentRefresh={handleSilentRefreshBilling}
             onEnterDemo={handleEnterDemo}

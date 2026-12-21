@@ -1153,9 +1153,90 @@ export interface BillingPaymentRecord {
   updatedAt: string;
 }
 
+export type CheckoutOrderStatus =
+  | 'awaiting_payment_method'
+  | 'pending_payment'
+  | 'confirmed'
+  | 'expired'
+  | 'refused'
+  | 'canceled';
+
+export interface CheckoutOrderHistoryEntry {
+  id: string;
+  at: string;
+  event: string;
+  statusBefore?: CheckoutOrderStatus;
+  statusAfter: CheckoutOrderStatus;
+  detail: string;
+}
+
+export interface CheckoutOrderRecord {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  planId: BillingPlanId;
+  planName: string;
+  billingCycle: CouponBillingCycle;
+  billingType?: BillingPaymentMethod | null;
+  originalAmount: number;
+  discountAmount: number;
+  finalAmount: number;
+  couponCode?: string | null;
+  status: CheckoutOrderStatus;
+  asaasCustomerId?: string | null;
+  asaasSubscriptionId?: string | null;
+  asaasPaymentId?: string | null;
+  asaasPaymentStatus?: BillingPaymentStatus | null;
+  dueDate?: string | null;
+  invoiceUrl?: string | null;
+  idempotencyKey?: string | null;
+  confirmedAt?: string | null;
+  expiredAt?: string | null;
+  canceledAt?: string | null;
+  history: CheckoutOrderHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TransactionalEmailTemplate = 'charge_generated' | 'payment_confirmed';
+export type TransactionalEmailStatus = 'pending' | 'sent' | 'failed' | 'skipped_unconfigured';
+
+export interface TransactionalEmailRecord {
+  id: string;
+  template: TransactionalEmailTemplate;
+  userId: string;
+  toEmail: string;
+  toName: string;
+  subject: string;
+  orderId?: string | null;
+  asaasSubscriptionId?: string | null;
+  asaasPaymentId?: string | null;
+  provider: string;
+  providerMessageId?: string | null;
+  status: TransactionalEmailStatus;
+  attempts: number;
+  lastAttemptAt?: string | null;
+  sentAt?: string | null;
+  lastError?: string | null;
+  payloadSnapshot?: {
+    planName: string;
+    amount: number;
+    dueDate?: string | null;
+    paymentUrl?: string | null;
+    platformUrl: string;
+    billingType?: BillingPaymentMethod | null;
+    couponCode?: string | null;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SubscriptionRecord {
   id: string;
   userId: string;
+  userEmail?: string | null;
+  activeOrderId?: string | null;
   asaasCustomerId: string;
   asaasSubscriptionId?: string | null;
   planId: BillingPlanId;
@@ -1169,6 +1250,7 @@ export interface SubscriptionRecord {
   paidCyclesCount: number;
   status: SubscriptionStatus;
   contractedAt: string;
+  confirmedAt?: string | null;
   nextDueDate?: string | null;
   accessUntil?: string | null;
   graceUntil?: string | null;
@@ -1198,6 +1280,8 @@ export interface BillingAccessEvaluation {
 export interface BillingSnapshot {
   subscription: SubscriptionRecord | null;
   payments: BillingPaymentRecord[];
+  activeOrder?: CheckoutOrderRecord | null;
+  orders?: CheckoutOrderRecord[];
   access: BillingAccessEvaluation;
   environment: BillingEnvironment;
   asaasConfigured: boolean;

@@ -104,6 +104,9 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
   const effectiveStatus: SubscriptionStatus = access?.status || subscription?.status || 'none';
   const statusBadge = STATUS_BADGES[effectiveStatus];
   const planDef = subscription ? COMMERCIAL_PLANS[subscription.planId] : null;
+  const isFreeSubscription = Boolean(
+    subscription && subscription.monthlyValue === 0 && !subscription.asaasSubscriptionId
+  );
 
   const handleReconcileClick = async () => {
     setReconciling(true);
@@ -236,40 +239,60 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
             </div>
 
             <div className="p-4 rounded-xl bg-[#f8f9ff] border border-[#eff4ff] flex flex-col gap-1">
-              <span className="text-[11px] font-mono text-[#76777d]">Meio de Pagamento</span>
+              <span className="text-[11px] font-mono text-[#76777d]">
+                {isFreeSubscription ? 'Cobrança' : 'Meio de Pagamento'}
+              </span>
               <span className="text-sm font-bold text-[#0b1c30]">
-                {PAYMENT_METHOD_LABELS[subscription.billingType]}
+                {isFreeSubscription
+                  ? 'Isento (Cupom 100%)'
+                  : PAYMENT_METHOD_LABELS[subscription.billingType]}
               </span>
               <span className="text-[11px] font-mono text-[#45464d]">
-                {subscription.cardBrand && subscription.cardLast4
-                  ? `${subscription.cardBrand} •••• ${subscription.cardLast4}`
-                  : 'Cobrança recorrente mensal'}
+                {isFreeSubscription
+                  ? 'Sem cobrança ativa (R$ 0,00)'
+                  : subscription.cardBrand && subscription.cardLast4
+                    ? `${subscription.cardBrand} •••• ${subscription.cardLast4}`
+                    : 'Cobrança recorrente mensal'}
               </span>
             </div>
 
             <div className="p-4 rounded-xl bg-[#f8f9ff] border border-[#eff4ff] flex flex-col gap-1">
-              <span className="text-[11px] font-mono text-[#76777d]">Próximo Vencimento</span>
+              <span className="text-[11px] font-mono text-[#76777d]">
+                {isFreeSubscription ? 'Vigência' : 'Próximo Vencimento'}
+              </span>
               <span className="text-sm font-bold font-mono text-[#0b1c30]">
-                {subscription.nextDueDate ? formatIsoDateBR(subscription.nextDueDate) : '—'}
+                {subscription.nextDueDate
+                  ? formatIsoDateBR(subscription.nextDueDate)
+                  : isFreeSubscription
+                    ? 'Sem vencimento'
+                    : '—'}
               </span>
               <span className="text-[11px] font-mono text-[#45464d]">
                 {subscription.accessUntil
                   ? `Acesso vigente até ${formatIsoDateBR(subscription.accessUntil)}`
-                  : 'Aguardando confirmação inicial'}
+                  : isFreeSubscription && subscription.status === 'active'
+                    ? 'Acesso gratuito ativo (sem cobrança)'
+                    : 'Aguardando confirmação inicial'}
               </span>
             </div>
 
             <div className="p-4 rounded-xl bg-[#f8f9ff] border border-[#eff4ff] flex flex-col gap-1">
-              <span className="text-[11px] font-mono text-[#76777d]">Ciclos Pagos</span>
+              <span className="text-[11px] font-mono text-[#76777d]">
+                {isFreeSubscription ? 'Tipo de Acesso' : 'Ciclos Pagos'}
+              </span>
               <span className="text-sm font-bold font-mono text-[#0b1c30] tabular-nums">
-                {subscription.maxPayments
-                  ? `${subscription.paidCyclesCount} de ${subscription.maxPayments}`
-                  : `${subscription.paidCyclesCount} ciclo(s)`}
+                {isFreeSubscription
+                  ? '100% Gratuito'
+                  : subscription.maxPayments
+                    ? `${subscription.paidCyclesCount} de ${subscription.maxPayments}`
+                    : `${subscription.paidCyclesCount} ciclo(s)`}
               </span>
               <span className="text-[11px] text-[#45464d]">
-                {subscription.cancelAtPeriodEnd
-                  ? 'Sem renovação ao término'
-                  : 'Tolerância de atraso: 5 dias'}
+                {isFreeSubscription
+                  ? 'Nenhuma fatura gerada'
+                  : subscription.cancelAtPeriodEnd
+                    ? 'Sem renovação ao término'
+                    : 'Tolerância de atraso: 5 dias'}
               </span>
             </div>
           </div>
@@ -308,7 +331,7 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
           )}
 
           {/* Barra de progresso do compromisso anual de 12 meses */}
-          {subscription.planId === 'annual' && subscription.maxPayments && (
+          {!isFreeSubscription && subscription.planId === 'annual' && subscription.maxPayments && (
             <div className="p-4 rounded-xl bg-[#eff4ff]/50 border border-[#dce9ff] flex flex-col gap-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-[#0b1c30]">
@@ -344,22 +367,24 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
           {/* Ações */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#eff4ff]">
             <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleReconcileClick}
-                disabled={reconciling}
-                className="h-9 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-mono font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-              >
-                <span
-                  className={`material-symbols-outlined text-[16px] ${
-                    reconciling ? 'animate-spin' : ''
-                  }`}
-                  aria-hidden="true"
+              {!isFreeSubscription && (
+                <button
+                  type="button"
+                  onClick={handleReconcileClick}
+                  disabled={reconciling}
+                  className="h-9 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-mono font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
-                  sync
-                </span>
-                <span>{reconciling ? 'Consultando Asaas...' : 'Atualizar Status no Asaas'}</span>
-              </button>
+                  <span
+                    className={`material-symbols-outlined text-[16px] ${
+                      reconciling ? 'animate-spin' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    sync
+                  </span>
+                  <span>{reconciling ? 'Consultando Asaas...' : 'Atualizar Status no Asaas'}</span>
+                </button>
+              )}
 
               {(effectiveStatus === 'pending_payment' ||
                 effectiveStatus === 'suspended' ||

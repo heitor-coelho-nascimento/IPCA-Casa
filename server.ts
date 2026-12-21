@@ -39,10 +39,13 @@ import { type BillingStore, createDefaultBillingStore } from './server/billingSt
 import {
   BillingService,
   type CancelSubscriptionInput,
+  type CreateCheckoutOrderInput,
   type SubscribeCheckoutInput,
   mapAsaasErrorToHttp,
   resolveAnnualEarlyCancellationFeePercent,
 } from './server/billingService.js';
+import { TransactionalEmailService } from './server/emailService.js';
+import { ensureConfiguredCoupons } from './server/couponService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -72,6 +75,7 @@ export interface ServerAppOptions {
   fetchImpl?: typeof fetch;
   billingStore?: BillingStore;
   asaasClient?: AsaasClient;
+  emailService?: TransactionalEmailService;
   billingEnv?: NodeJS.ProcessEnv;
   staticDistDir?: string;
 }
@@ -293,9 +297,17 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
   const fetchFn = options.fetchImpl ?? fetch;
   const billingEnv = options.billingEnv ?? process.env;
   const billingStore = options.billingStore ?? createDefaultBillingStore(billingEnv);
+  if (!options.billingStore && !isTest) {
+    await ensureConfiguredCoupons(billingStore).catch((err) => {
+      const safeMsg = err instanceof Error ? err.message.slice(0, 140) : 'erro desconhecido';
+      console.warn(`[IPCA-Casa Coupons] Aviso ao inicializar cupons configurados: ${safeMsg}`);
+    });
+  }
   const asaasClient =
     options.asaasClient ?? new AsaasClient(resolveAsaasConfig(billingEnv), fetchFn);
-  const billingService = new BillingService(billingStore, asaasClient, billingEnv);
+  const emailService =
+    options.emailService ?? new TransactionalEmailService(billingStore, undefined, billingEnv, fetchFn);
+  const billingService = new BillingService(billingStore, asaasClient, billingEnv, emailService);
   const configuredOrigins = buildAllowedOriginSet(options.allowedOrigins);
   const lastForcedIbgeByRegion = new Map<string, number>();
 
@@ -880,6 +892,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       persistenceMode: billingStore.mode,
       firestoreAdminConfigured: billingStore.mode === 'firestore_admin',
       persistenceWarning: billingStore.initError || null,
+      emailConfigured: billingService.isEmailServiceConfigured(),
     });
   });
 
@@ -891,6 +904,40 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       }
       const snapshot = await billingService.getBillingSnapshot(auth.user.uid);
       return res.json(snapshot);
+    } catch (err) {
+      const mapped = mapAsaasErrorToHttp(err);
+      return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
+    }
+  });
+
+  app.post('/api/billing/orders', checkoutLimiter, async (req, res) => {
+    try {
+      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      if (auth.ok === false) {
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      const input = (req.body || {}) as CreateCheckoutOrderInput;
+      const result = await billingService.createOrResumeCheckoutOrder(
+        auth.user.uid,
+        auth.user.email,
+        auth.user.displayName,
+        input
+      );
+      return res.status(201).json(result);
+    } catch (err) {
+      const mapped = mapAsaasErrorToHttp(err);
+      return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
+    }
+  });
+
+  app.post('/api/billing/emails/retry', checkoutLimiter, async (req, res) => {
+    try {
+      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      if (auth.ok === false) {
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      const result = await billingService.retryUserTransactionalEmails(auth.user.uid);
+      return res.status(200).json(result);
     } catch (err) {
       const mapped = mapAsaasErrorToHttp(err);
       return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
