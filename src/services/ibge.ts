@@ -1,5 +1,5 @@
-import { IBGEHistoricalPoint, TimeframeWindow } from '../types';
-import { normalizeZero } from '../utils/formatters';
+import type { IBGEHistoricalPoint, TimeframeWindow } from '../types/index.js';
+import { normalizeZero } from '../utils/formatters.js';
 
 export type IBGESourceMode = 'live' | 'cached_live' | 'contingency';
 

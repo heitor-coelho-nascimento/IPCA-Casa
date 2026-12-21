@@ -13,7 +13,7 @@ import {
   getRouteSeoMetadata,
   normalizeCanonicalUrl,
   resolveConfiguredSiteUrl,
-} from './seo';
+} from './seo.js';
 
 export const DEFAULT_SITEMAP_LASTMOD = '2026-11-10';
 

@@ -4,7 +4,7 @@ import {
   OVERDUE_GRACE_PERIOD_DAYS,
   isPaymentMethodAllowedForPlan,
   isValidBillingPlanId,
-} from '../src/config/billing';
+} from '../src/config/billing.js';
 import type {
   BillingAccessEvaluation,
   BillingPaymentMethod,
@@ -15,7 +15,7 @@ import type {
   SubscriptionHistoryEntry,
   SubscriptionRecord,
   SubscriptionStatus,
-} from '../src/types';
+} from '../src/types/index.js';
 import {
   isCardExpiryValid,
   isValidCep,
@@ -24,14 +24,14 @@ import {
   isValidLuhnCardNumber,
   isValidPhone,
   parseCardExpiry,
-} from '../src/utils/billingValidation';
+} from '../src/utils/billingValidation.js';
 import {
   AsaasApiError,
   AsaasClient,
-  AsaasPaymentResponse,
+  type AsaasPaymentResponse,
   resolveAsaasConfig,
-} from './asaasClient';
-import type { BillingStore } from './billingStore';
+} from './asaasClient.js';
+import type { BillingStore } from './billingStore.js';
 
 export interface SubscribeCheckoutInput {
   planId: BillingPlanId;

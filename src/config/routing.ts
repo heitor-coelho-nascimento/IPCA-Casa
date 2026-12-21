@@ -1,5 +1,5 @@
 import type { NavTab } from '../components/Sidebar';
-import { PUBLIC_ROUTES, normalizeRoutePath } from './seo';
+import { PUBLIC_ROUTES, normalizeRoutePath } from './seo.js';
 
 export const VALID_DASHBOARD_TABS: readonly NavTab[] = [
   'visao-geral',

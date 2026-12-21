@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 dotenv.config({ path: '.env.local', override: false });
 dotenv.config({ path: '.env', override: false });
-import express, { NextFunction, Request, Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import fs from 'fs/promises';
@@ -14,30 +14,30 @@ import {
   isLocalHostname,
   normalizeRoutePath,
   resolveConfiguredSiteUrl,
-} from './src/config/seo';
-import { isKnownAppRoute } from './src/config/routing';
+} from './src/config/seo.js';
+import { isKnownAppRoute } from './src/config/routing.js';
 import {
   generateLlmsTxt,
   generateRobotsTxt,
   generateSitemapXml,
   injectRouteSeoHtml,
-} from './src/config/seoFiles';
-import { firebaseConfig, isFirebaseConfigured } from './src/lib/firebaseConfig';
-import { fetchOfficialIPCAFromSidra, isValidIBGERegionCode } from './src/services/ibge';
+} from './src/config/seoFiles.js';
+import { firebaseConfig, isFirebaseConfigured } from './src/lib/firebaseConfig.js';
+import { fetchOfficialIPCAFromSidra, isValidIBGERegionCode } from './src/services/ibge.js';
 import {
   ANNUAL_VS_MONTHLY_COMPARISON,
   COMMERCIAL_PLANS,
   OVERDUE_GRACE_PERIOD_DAYS,
-} from './src/config/billing';
-import { AsaasClient, resolveAsaasConfig } from './server/asaasClient';
-import { BillingStore, createDefaultBillingStore } from './server/billingStore';
+} from './src/config/billing.js';
+import { AsaasClient, resolveAsaasConfig } from './server/asaasClient.js';
+import { type BillingStore, createDefaultBillingStore } from './server/billingStore.js';
 import {
   BillingService,
-  CancelSubscriptionInput,
-  SubscribeCheckoutInput,
+  type CancelSubscriptionInput,
+  type SubscribeCheckoutInput,
   mapAsaasErrorToHttp,
   resolveAnnualEarlyCancellationFeePercent,
-} from './server/billingService';
+} from './server/billingService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -410,6 +410,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     limit: options.apiRateLimitMax ?? 60,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
     skip: (req) => req.path === '/webhooks/asaas',
     handler: (_req, res) => {
       res.status(429).json({
@@ -423,6 +424,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     limit: options.privacyRateLimitMax ?? 10,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
     handler: (_req, res) => {
       res.status(429).json({
         error: 'Muitas solicitações de exclusão em um curto intervalo. Aguarde antes de tentar novamente.',
@@ -435,6 +437,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     limit: options.apiRateLimitMax ?? 20,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
     handler: (_req, res) => {
       res.status(429).json({
         error: 'Muitas tentativas de cobrança em sequência. Aguarde alguns instantes.',
@@ -447,6 +450,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     limit: 180,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
     handler: (_req, res) => {
       res.status(429).json({
         error: 'Limite temporário de eventos de webhook excedido.',

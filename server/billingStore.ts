@@ -1,7 +1,7 @@
 import { cert, getApp, getApps, initializeApp, applicationDefault } from 'firebase-admin/app';
-import { Firestore, getFirestore } from 'firebase-admin/firestore';
-import { firebaseConfig, isFirebaseConfigured } from '../src/lib/firebaseConfig';
-import type { BillingPaymentRecord, SubscriptionRecord } from '../src/types';
+import { type Firestore, getFirestore } from 'firebase-admin/firestore';
+import { firebaseConfig, isFirebaseConfigured } from '../src/lib/firebaseConfig.js';
+import type { BillingPaymentRecord, SubscriptionRecord } from '../src/types/index.js';
 
 export interface WebhookEventAuditRecord {
   eventId: string;
