@@ -1401,5 +1401,333 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
       expect(emptyReserved.webhookToken).toBe('');
       expect(emptyReserved.configurationError).toBeNull();
     });
+
+    it('Valida token e recusa automaticamente (REFUSED) todas as operações de saída em /api/webhooks/asaas/withdrawal-validation', async () => {
+      const app = await createServerApp({
+        enableVite: false,
+        enableStaticDist: false,
+        billingStore: new InMemoryBillingStore(),
+        billingEnv: {
+          ...testEnv,
+          ASAAS_WITHDRAWAL_WEBHOOK_TOKEN: 'whsec_withdrawal_guard_token',
+        },
+      });
+
+      let srv!: http.Server;
+      let url = '';
+      await new Promise<void>((resolve) => {
+        srv = app.listen(0, '127.0.0.1', () => {
+          url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+          resolve();
+        });
+      });
+
+      try {
+        // GET -> 405
+        const getRes = await fetch(`${url}/api/webhooks/asaas/withdrawal-validation`);
+        expect(getRes.status).toBe(405);
+
+        // Token inválido -> 401
+        const badRes = await fetch(`${url}/api/webhooks/asaas/withdrawal-validation`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'asaas-access-token': 'token_invalido',
+          },
+          body: JSON.stringify({ type: 'TRANSFER', transfer: { id: 'tr_123' } }),
+        });
+        expect(badRes.status).toBe(401);
+
+        // Todos os 6 tipos oficiais Asaas -> HTTP 200 com status REFUSED (nunca APPROVED)
+        const payloads = [
+          { type: 'TRANSFER', transfer: { id: '0bed986c-737d-49bf-a1cc-beca916797c4', value: 22 } },
+          { type: 'BILL', bill: { id: 623471, value: 20 } },
+          { type: 'PIX_QR_CODE', pixQrCode: { id: 'aa10c444-3f02-40e7-a248-2d00cff5a45d', value: 2 } },
+          { type: 'MOBILE_PHONE_RECHARGE', mobilePhoneRecharge: { id: 'd29f7fdb-4cf9-4524-a44e-d1f3fd9ec0d3', value: 20 } },
+          { type: 'PIX_REFUND', pixRefund: { id: '06391ba9-cbf9-4926-8988-374ac5d71cae', value: 200 } },
+          { type: 'PAYMENT_SPLIT', paymentSplit: { id: '157ac22a-6edd-4c46-8094-d78ca03f16a9', totalValue: 45.3 } },
+          { type: 'UNKNOWN_TYPE' },
+        ];
+
+        for (const payload of payloads) {
+          const res = await fetch(`${url}/api/webhooks/asaas/withdrawal-validation`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'asaas-access-token': 'whsec_withdrawal_guard_token',
+            },
+            body: JSON.stringify(payload),
+          });
+          expect(res.status).toBe(200);
+          const body = (await res.json()) as { status: string; refuseReason?: string };
+          expect(body.status).toBe('REFUSED');
+          expect(typeof body.refuseReason).toBe('string');
+          expect(body.refuseReason!.length).toBeGreaterThan(10);
+        }
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+      }
+
+      // Sem ASAAS_WITHDRAWAL_WEBHOOK_TOKEN configurado -> 503 (fail-closed)
+      const unconfApp = await createServerApp({
+        enableVite: false,
+        enableStaticDist: false,
+        billingStore: new InMemoryBillingStore(),
+        billingEnv: { ...testEnv },
+      });
+      let srv2!: http.Server;
+      let url2 = '';
+      await new Promise<void>((resolve) => {
+        srv2 = unconfApp.listen(0, '127.0.0.1', () => {
+          url2 = `http://127.0.0.1:${(srv2.address() as AddressInfo).port}`;
+          resolve();
+        });
+      });
+      try {
+        const res = await fetch(`${url2}/api/webhooks/asaas/withdrawal-validation`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'asaas-access-token': 'qualquer',
+          },
+          body: JSON.stringify({ type: 'TRANSFER', transfer: { id: 'tr_999' } }),
+        });
+        expect(res.status).toBe(503);
+      } finally {
+        await new Promise<void>((resolve) => srv2.close(() => resolve()));
+      }
+    });
+
+    it('Protege contra pausa de fila do Asaas: sem chamadas externas lentas no webhook, resistente a eventos fora de ordem, HTTP 200 exato e payload >32kb', async () => {
+      const localTracker: MockAsaasTracker = {
+        createdSubscriptions: [],
+        canceledSubscriptions: [],
+        tokenizedPayloads: [],
+        paymentStatusOverride: 'PENDING',
+      };
+      let outboundAsaasCallsDuringWebhook = 0;
+      const instrumentedFetch: typeof fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/pixQrCode') || url.includes('/identificationField')) {
+          outboundAsaasCallsDuringWebhook += 1;
+        }
+        return createMockAsaasFetch(localTracker)(input, init);
+      };
+
+      const localStore = new InMemoryBillingStore();
+      const localService = new BillingService(
+        localStore,
+        new AsaasClient(resolveAsaasConfig(testEnv), instrumentedFetch),
+        testEnv
+      );
+
+      // Cria checkout pendente (aqui sim busca QR Code)
+      await localService.createSubscriptionCheckout(
+        'uid_queue_1',
+        'fila@teste.com',
+        'Fila Teste',
+        {
+          planId: 'monthly',
+          billingType: 'PIX',
+          acceptedContractTerms: true,
+          customer: {
+            name: 'Fila Teste',
+            email: 'fila@teste.com',
+            cpfCnpj: VALID_CPF,
+            mobilePhone: '11988887777',
+          },
+        },
+        '127.0.0.1'
+      );
+
+      // Zera contador antes de processar webhooks
+      outboundAsaasCallsDuringWebhook = 0;
+
+      // 1) PAYMENT_RECEIVED chega primeiro (entrega fora de ordem / modo Não Sequencial)
+      const recvRes = await localService.processWebhookEvent({
+        providedToken: 'whsec_audit_secret',
+        payload: {
+          id: 'evt_ooo_received',
+          event: 'PAYMENT_RECEIVED',
+          payment: {
+            id: 'pay_cycle_ooo',
+            customer: 'cus_test_001',
+            subscription: 'sub_test_001',
+            value: 39.9,
+            billingType: 'PIX',
+            status: 'RECEIVED',
+            dueDate: '2026-11-16',
+            confirmedDate: '2026-11-16',
+          },
+        },
+      });
+      expect(recvRes.ok).toBe(true);
+
+      // 2) PAYMENT_CREATED atrasado (status PENDING) chega depois — NÃO pode rebaixar RECEIVED nem chamar /pixQrCode
+      await localService.processWebhookEvent({
+        providedToken: 'whsec_audit_secret',
+        payload: {
+          id: 'evt_ooo_created_late',
+          event: 'PAYMENT_CREATED',
+          payment: {
+            id: 'pay_cycle_ooo',
+            customer: 'cus_test_001',
+            subscription: 'sub_test_001',
+            value: 39.9,
+            billingType: 'PIX',
+            status: 'PENDING',
+            dueDate: '2026-11-16',
+          },
+        },
+      });
+
+      // 3) PAYMENT_OVERDUE atrasado chega depois — NÃO pode rebaixar pagamento já RECEIVED
+      await localService.processWebhookEvent({
+        providedToken: 'whsec_audit_secret',
+        payload: {
+          id: 'evt_ooo_overdue_late',
+          event: 'PAYMENT_OVERDUE',
+          payment: {
+            id: 'pay_cycle_ooo',
+            customer: 'cus_test_001',
+            subscription: 'sub_test_001',
+            value: 39.9,
+            billingType: 'PIX',
+            status: 'OVERDUE',
+            dueDate: '2026-11-16',
+          },
+        },
+      });
+
+      // 4) Nova cobrança PENDING via PAYMENT_CREATED também não dispara chamada externa ao Asaas
+      await localService.processWebhookEvent({
+        providedToken: 'whsec_audit_secret',
+        payload: {
+          id: 'evt_new_pending_boleto',
+          event: 'PAYMENT_CREATED',
+          payment: {
+            id: 'pay_cycle_future_boleto',
+            customer: 'cus_test_001',
+            subscription: 'sub_test_001',
+            value: 39.9,
+            billingType: 'BOLETO',
+            status: 'PENDING',
+            dueDate: '2026-12-16',
+          },
+        },
+      });
+
+      expect(outboundAsaasCallsDuringWebhook).toBe(0);
+
+      const snap = await localService.getBillingSnapshot('uid_queue_1');
+      const oooPayment = snap.payments.find((p) => p.id === 'pay_cycle_ooo');
+      expect(oooPayment?.status).toBe('RECEIVED');
+      expect(snap.subscription?.status).toBe('active');
+      expect(snap.access.hasPremiumAccess).toBe(true);
+
+      // 5) HTTP: payload > 32KB (ex: 48KB) no /api/webhooks/asaas retorna exatamente HTTP 200 (sem 413)
+      const app = await createServerApp({
+        enableVite: false,
+        enableStaticDist: false,
+        billingStore: localStore,
+        billingEnv: testEnv,
+      });
+      let srv!: http.Server;
+      let localUrl = '';
+      await new Promise<void>((resolve) => {
+        srv = app.listen(0, '127.0.0.1', () => {
+          localUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+          resolve();
+        });
+      });
+
+      try {
+        const largeMeta = 'x'.repeat(48 * 1024);
+        const largeRes = await fetch(`${localUrl}/api/webhooks/asaas`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'asaas-access-token': 'whsec_audit_secret',
+          },
+          body: JSON.stringify({
+            id: 'evt_large_payload_ok',
+            event: 'PAYMENT_CREATED',
+            payment: {
+              id: 'pay_unmatched_large',
+              customer: 'cus_external_manual',
+              value: 10,
+              billingType: 'PIX',
+              status: 'PENDING',
+              dueDate: '2026-12-20',
+              description: largeMeta,
+            },
+          }),
+        });
+        expect(largeRes.status).toBe(200);
+        const largeJson = (await largeRes.json()) as { received: boolean; ignored?: boolean };
+        expect(largeJson.received).toBe(true);
+        expect(largeJson.ignored).toBe(true);
+
+        // Reenvio duplicado (at-least-once) também retorna exatamente HTTP 200
+        const dupRes = await fetch(`${localUrl}/api/webhooks/asaas`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'asaas-access-token': 'whsec_audit_secret',
+          },
+          body: JSON.stringify({
+            id: 'evt_large_payload_ok',
+            event: 'PAYMENT_CREATED',
+          }),
+        });
+        expect(dupRes.status).toBe(200);
+        const dupJson = (await dupRes.json()) as { received: boolean; duplicate?: boolean };
+        expect(dupJson.received).toBe(true);
+        expect(dupJson.duplicate).toBe(true);
+
+        // Token inválido com corpo malformado retorna 401 (valida autenticação antes do payload)
+        const unauthArrayRes = await fetch(`${localUrl}/api/webhooks/asaas`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'asaas-access-token': 'errado',
+          },
+          body: JSON.stringify([]),
+        });
+        expect(unauthArrayRes.status).toBe(401);
+
+        // Tolerância a campos nulos, ausentes, atributos novos desconhecidos e IDs numéricos (nunca gera HTTP 500)
+        const nullAndExtraRes = await fetch(`${localUrl}/api/webhooks/asaas`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'asaas-access-token': 'whsec_audit_secret',
+          },
+          body: JSON.stringify({
+            id: 987654321,
+            event: 'PAYMENT_UPDATED',
+            newFutureAsaasAttribute: { foo: 'bar', version: 4 },
+            payment: {
+              id: 'pay_cycle_nullable',
+              customer: 'cus_test_001',
+              subscription: 'sub_test_001',
+              value: null,
+              billingType: null,
+              status: 'PENDING',
+              dueDate: null,
+              confirmedDate: null,
+              externalReference: null,
+              extraFutureNested: [1, 2, 3],
+            },
+          }),
+        });
+        expect(nullAndExtraRes.status).toBe(200);
+        const nullAndExtraJson = (await nullAndExtraRes.json()) as { received: boolean; ok: boolean };
+        expect(nullAndExtraJson.received).toBe(true);
+        expect(nullAndExtraJson.ok).toBe(true);
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+      }
+    });
   });
 });

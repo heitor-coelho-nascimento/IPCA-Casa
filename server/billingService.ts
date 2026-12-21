@@ -71,8 +71,9 @@ export class BillingDomainError extends Error {
   }
 }
 
-export function addCalendarDaysIso(isoDateOnly: string, days: number): string {
-  const base = new Date(`${isoDateOnly.slice(0, 10)}T23:59:59.999Z`);
+export function addCalendarDaysIso(isoDateOnly: string | null | undefined, days: number): string {
+  const cleanDate = typeof isoDateOnly === 'string' ? isoDateOnly.slice(0, 10) : '';
+  const base = cleanDate ? new Date(`${cleanDate}T23:59:59.999Z`) : new Date(Number.NaN);
   if (Number.isNaN(base.getTime())) {
     const fallback = new Date(Date.now() + days * 86_400_000);
     return fallback.toISOString();
@@ -81,8 +82,9 @@ export function addCalendarDaysIso(isoDateOnly: string, days: number): string {
   return base.toISOString();
 }
 
-export function addOneMonthIso(isoDateOnly: string): string {
-  const base = new Date(`${isoDateOnly.slice(0, 10)}T23:59:59.999Z`);
+export function addOneMonthIso(isoDateOnly: string | null | undefined): string {
+  const cleanDate = typeof isoDateOnly === 'string' ? isoDateOnly.slice(0, 10) : '';
+  const base = cleanDate ? new Date(`${cleanDate}T23:59:59.999Z`) : new Date(Number.NaN);
   if (Number.isNaN(base.getTime())) {
     return new Date(Date.now() + 30 * 86_400_000).toISOString();
   }
@@ -103,8 +105,9 @@ export function getTodayDateOnlySaoPaulo(now: Date = new Date()): string {
   }
 }
 
-export function normalizeAsaasPaymentStatus(rawStatus: string): BillingPaymentStatus {
-  switch (rawStatus) {
+export function normalizeAsaasPaymentStatus(rawStatus: unknown): BillingPaymentStatus {
+  const normalized = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : '';
+  switch (normalized) {
     case 'CONFIRMED':
       return 'CONFIRMED';
     case 'RECEIVED':
@@ -335,10 +338,11 @@ export class BillingService {
       statusAfter,
       detail,
     };
+    const currentHistory = Array.isArray(sub.history) ? sub.history : [];
     return {
       ...sub,
       status: statusAfter,
-      history: [entry, ...sub.history].slice(0, 40),
+      history: [entry, ...currentHistory].slice(0, 40),
       updatedAt: new Date().toISOString(),
     };
   }
@@ -348,7 +352,8 @@ export class BillingService {
     existing: BillingPaymentRecord | undefined,
     planId: BillingPlanId,
     uid: string,
-    cycleNumber: number | null
+    cycleNumber: number | null,
+    options?: { skipRemoteEnrichment?: boolean }
   ): Promise<BillingPaymentRecord> {
     const nowIso = new Date().toISOString();
     const normalizedStatus = normalizeAsaasPaymentStatus(payment.status);
@@ -360,6 +365,7 @@ export class BillingService {
     let boletoBarCode = existing?.boletoBarCode ?? null;
 
     if (
+      !options?.skipRemoteEnrichment &&
       payment.billingType === 'PIX' &&
       normalizedStatus === 'PENDING' &&
       (!pixPayload || !pixEncodedImage) &&
@@ -376,6 +382,7 @@ export class BillingService {
     }
 
     if (
+      !options?.skipRemoteEnrichment &&
       payment.billingType === 'BOLETO' &&
       normalizedStatus === 'PENDING' &&
       !boletoIdentificationField &&
@@ -390,20 +397,45 @@ export class BillingService {
       }
     }
 
+    const safePaymentId = String(payment.id).trim().replace(/\//g, '_');
+    const numericValue = Number(payment.value);
+    const safeValue = Number.isFinite(numericValue) ? numericValue : existing?.value ?? 0;
+    const rawBillingType = typeof payment.billingType === 'string' ? payment.billingType.trim().toUpperCase() : '';
+    const safeBillingType: BillingPaymentMethod =
+      rawBillingType === 'PIX' || rawBillingType === 'CREDIT_CARD' || rawBillingType === 'BOLETO'
+        ? rawBillingType
+        : existing?.billingType || 'PIX';
+    const safeDueDate =
+      typeof payment.dueDate === 'string' && payment.dueDate.trim().length >= 8
+        ? payment.dueDate.trim()
+        : existing?.dueDate || getTodayDateOnlySaoPaulo();
+    const safeSubId =
+      typeof payment.subscription === 'string' && payment.subscription.trim()
+        ? payment.subscription.trim()
+        : existing?.asaasSubscriptionId ?? undefined;
+
     return {
-      id: payment.id,
+      id: safePaymentId,
       userId: uid,
-      asaasPaymentId: payment.id,
-      asaasSubscriptionId: payment.subscription ?? existing?.asaasSubscriptionId ?? undefined,
+      asaasPaymentId: safePaymentId,
+      asaasSubscriptionId: safeSubId,
       planId,
       cycleNumber,
-      value: Number(payment.value),
-      billingType: payment.billingType,
+      value: safeValue,
+      billingType: safeBillingType,
       status: normalizedStatus,
-      dueDate: payment.dueDate,
-      confirmedDate: payment.confirmedDate || payment.paymentDate || existing?.confirmedDate || null,
-      invoiceUrl: payment.invoiceUrl || existing?.invoiceUrl || null,
-      bankSlipUrl: payment.bankSlipUrl || existing?.bankSlipUrl || null,
+      dueDate: safeDueDate,
+      confirmedDate:
+        (typeof payment.confirmedDate === 'string' && payment.confirmedDate) ||
+        (typeof payment.paymentDate === 'string' && payment.paymentDate) ||
+        existing?.confirmedDate ||
+        null,
+      invoiceUrl:
+        (typeof payment.invoiceUrl === 'string' && payment.invoiceUrl) || existing?.invoiceUrl || null,
+      bankSlipUrl:
+        (typeof payment.bankSlipUrl === 'string' && payment.bankSlipUrl) ||
+        existing?.bankSlipUrl ||
+        null,
       boletoIdentificationField,
       boletoBarCode,
       pixPayload,
@@ -426,7 +458,9 @@ export class BillingService {
         )
       : payments;
 
-    const sortedAsc = [...scopedPayments].sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    const sortedAsc = [...scopedPayments].sort((a, b) =>
+      String(a.dueDate || '').localeCompare(String(b.dueDate || ''))
+    );
     const paidPayments = sortedAsc.filter((p) => isPaidPaymentStatus(p.status));
     const overduePayments = sortedAsc.filter((p) => p.status === 'OVERDUE');
     const pendingPayments = sortedAsc.filter(
@@ -1008,18 +1042,41 @@ export class BillingService {
       throw new BillingDomainError('WEBHOOK_UNAUTHORIZED', 'Token de webhook Asaas inválido.', 401);
     }
 
-    if (!params.payload || typeof params.payload !== 'object') {
+    if (!params.payload || typeof params.payload !== 'object' || Array.isArray(params.payload)) {
       throw new BillingDomainError('INVALID_WEBHOOK_PAYLOAD', 'Payload de webhook inválido.', 400);
     }
 
-    const eventType = String(params.payload?.event || '').trim();
-    const paymentObj = params.payload?.payment;
-    const subscriptionObj = params.payload?.subscription;
+    const eventType =
+      typeof params.payload?.event === 'string' ? params.payload.event.trim() : '';
+    const paymentObj =
+      params.payload?.payment &&
+      typeof params.payload.payment === 'object' &&
+      !Array.isArray(params.payload.payment)
+        ? params.payload.payment
+        : undefined;
+    const subscriptionObj =
+      params.payload?.subscription &&
+      typeof params.payload.subscription === 'object' &&
+      !Array.isArray(params.payload.subscription)
+        ? params.payload.subscription
+        : undefined;
 
-    const eventIdRaw =
-      params.payload?.id ||
-      `${eventType}_${paymentObj?.id || subscriptionObj?.id || Date.now()}`;
-    const eventId = eventIdRaw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const safePaymentIdStr =
+      paymentObj?.id !== undefined && paymentObj?.id !== null
+        ? String(paymentObj.id).trim().replace(/\//g, '_')
+        : '';
+    const safeSubscriptionIdFromObj =
+      subscriptionObj?.id !== undefined && subscriptionObj?.id !== null
+        ? String(subscriptionObj.id).trim().replace(/\//g, '_')
+        : '';
+
+    const eventIdRaw = String(
+      params.payload?.id !== undefined && params.payload?.id !== null && String(params.payload.id).trim()
+        ? params.payload.id
+        : `${eventType}_${safePaymentIdStr || safeSubscriptionIdFromObj || Date.now()}`
+    );
+    const cleanedEventId = eventIdRaw.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 128);
+    const eventId = cleanedEventId || `evt_${Date.now()}`;
 
     if (!eventType) {
       throw new BillingDomainError('INVALID_WEBHOOK_PAYLOAD', 'Evento Asaas ausente no payload.', 400);
@@ -1030,9 +1087,27 @@ export class BillingService {
       return { ok: true, duplicate: true, eventType };
     }
 
-    const subscriptionId = paymentObj?.subscription || subscriptionObj?.id || null;
-    const customerId = paymentObj?.customer || subscriptionObj?.customer || null;
-    const externalRef = paymentObj?.externalReference || subscriptionObj?.externalReference || '';
+    const rawSubId =
+      typeof paymentObj?.subscription === 'string'
+        ? paymentObj.subscription
+        : safeSubscriptionIdFromObj;
+    const subscriptionId = rawSubId ? rawSubId.trim().replace(/\//g, '_') : null;
+
+    const rawCustId =
+      typeof paymentObj?.customer === 'string'
+        ? paymentObj.customer
+        : typeof subscriptionObj?.customer === 'string'
+          ? subscriptionObj.customer
+          : '';
+    const customerId = rawCustId ? rawCustId.trim().replace(/\//g, '_') : null;
+
+    const rawExternalRef =
+      typeof paymentObj?.externalReference === 'string'
+        ? paymentObj.externalReference
+        : typeof subscriptionObj?.externalReference === 'string'
+          ? subscriptionObj.externalReference
+          : '';
+    const externalRef = rawExternalRef.trim();
 
     let uid: string | null = null;
     if (subscriptionId) {
@@ -1043,14 +1118,15 @@ export class BillingService {
     }
     if (!uid && externalRef.startsWith('ipcacasa_uid_')) {
       const rest = externalRef.slice('ipcacasa_uid_'.length);
-      uid = rest.split('_plan_')[0] || null;
+      const parsedUid = rest.split('_plan_')[0]?.trim() || '';
+      uid = parsedUid && !parsedUid.includes('/') ? parsedUid : null;
     }
 
     if (!uid) {
       await this.store.markWebhookEventProcessed({
         eventId,
         eventType,
-        paymentId: paymentObj?.id || null,
+        paymentId: safePaymentIdStr || null,
         subscriptionId,
         userId: null,
         processedAt: new Date().toISOString(),
@@ -1089,8 +1165,8 @@ export class BillingService {
       const payments = await this.store.listUserPayments(uid);
       const paymentsMap = new Map(payments.map((p) => [p.id, p]));
 
-      if (paymentObj?.id) {
-        const existingPayment = paymentsMap.get(paymentObj.id);
+      if (paymentObj && safePaymentIdStr) {
+        const existingPayment = paymentsMap.get(safePaymentIdStr);
         const scopedCount = subscription.asaasSubscriptionId
           ? payments.filter(
               (p) =>
@@ -1098,18 +1174,27 @@ export class BillingService {
             ).length
           : payments.length;
 
+        // Nunca dispara chamadas HTTP bloqueantes de volta ao Asaas durante o webhook:
+        // persiste imediatamente e responde HTTP 200 rápido para evitar timeouts e pausa da fila.
         const nextPayment = await this.enrichPaymentInstructions(
-          paymentObj,
+          { ...paymentObj, id: safePaymentIdStr },
           existingPayment,
           subscription.planId,
           uid,
-          existingPayment?.cycleNumber ?? scopedCount + 1
+          existingPayment?.cycleNumber ?? scopedCount + 1,
+          { skipRemoteEnrichment: true }
         );
 
-        // Mapeamento explícito dos identificadores oficiais de eventos de pagamento do Asaas v3
+        const existingStatus = existingPayment?.status;
+        const isExistingPaid = existingStatus ? isPaidPaymentStatus(existingStatus) : false;
+        const isExistingTerminal =
+          isExistingPaid || existingStatus === 'REFUNDED' || existingStatus === 'DELETED';
+
+        // Mapeamento explícito dos identificadores oficiais de eventos de pagamento do Asaas v3,
+        // com proteção contra entrega fora de ordem (modo Não Sequencial / reenvios de fila pausada).
         switch (eventType) {
           case 'PAYMENT_CONFIRMED':
-            nextPayment.status = 'CONFIRMED';
+            nextPayment.status = existingStatus === 'RECEIVED' ? 'RECEIVED' : 'CONFIRMED';
             break;
           case 'PAYMENT_RECEIVED':
           case 'PAYMENT_DUNNING_RECEIVED':
@@ -1117,7 +1202,8 @@ export class BillingService {
             break;
           case 'PAYMENT_OVERDUE':
           case 'PAYMENT_DUNNING_REQUESTED':
-            nextPayment.status = 'OVERDUE';
+            // Em entrega fora de ordem, um PAYMENT_OVERDUE atrasado não pode rebaixar pagamento já pago/estornado
+            nextPayment.status = isExistingTerminal && existingStatus ? existingStatus : 'OVERDUE';
             break;
           case 'PAYMENT_REFUNDED':
           case 'PAYMENT_REFUND_IN_PROGRESS':
@@ -1136,15 +1222,31 @@ export class BillingService {
             nextPayment.status = 'REFUSED';
             break;
           case 'PAYMENT_AWAITING_RISK_ANALYSIS':
-            nextPayment.status = 'AWAITING_RISK_ANALYSIS';
+            nextPayment.status =
+              isExistingTerminal && existingStatus ? existingStatus : 'AWAITING_RISK_ANALYSIS';
             break;
-          case 'PAYMENT_RESTORED':
-          case 'PAYMENT_RECEIVED_IN_CASH_UNDONE':
           case 'PAYMENT_CREATED':
           case 'PAYMENT_UPDATED':
-          case 'PAYMENT_APPROVED_BY_RISK_ANALYSIS':
+          case 'PAYMENT_APPROVED_BY_RISK_ANALYSIS': {
+            const incomingStatus = normalizeAsaasPaymentStatus(paymentObj.status);
+            // Protege contra eventos atrasados em fila Não Sequencial (ex: PAYMENT_CREATED chegando após PAYMENT_RECEIVED)
+            if (
+              existingStatus &&
+              isExistingTerminal &&
+              (incomingStatus === 'PENDING' ||
+                incomingStatus === 'AWAITING_RISK_ANALYSIS' ||
+                eventType === 'PAYMENT_CREATED')
+            ) {
+              nextPayment.status = existingStatus;
+            } else {
+              nextPayment.status = incomingStatus;
+            }
+            break;
+          }
+          case 'PAYMENT_RESTORED':
+          case 'PAYMENT_RECEIVED_IN_CASH_UNDONE':
           case 'PAYMENT_PARTIALLY_REFUNDED':
-            // Usa o status normalizado enviado pelo Asaas (nunca libera acesso sem CONFIRMED/RECEIVED)
+            // Transições explícitas de reversão/restauração usam o status normalizado enviado pelo Asaas
             nextPayment.status = normalizeAsaasPaymentStatus(paymentObj.status);
             break;
           default:
@@ -1202,6 +1304,75 @@ export class BillingService {
       await this.store.unmarkWebhookEvent(eventId).catch(() => undefined);
       throw err;
     }
+  }
+
+  /**
+   * Mecanismo de validação de saque do Asaas (Menu > Integrações > Mecanismos de segurança).
+   * Como o IPCA-Casa não origina transferências, pagamentos de conta, QR Code Pix, recargas,
+   * estornos Pix ou splits via API, toda operação submetida a este endpoint é recusada (fail-closed)
+   * após validação do token asaas-access-token, protegendo a conta contra uso indevido da chave de API.
+   */
+  public validateWithdrawalWebhook(params: {
+    providedToken: string | undefined;
+    payload: Record<string, unknown>;
+  }): { status: 'REFUSED'; refuseReason: string } {
+    const config = resolveAsaasConfig(this.env);
+    if (!config.withdrawalWebhookToken) {
+      throw new BillingDomainError(
+        'WITHDRAWAL_WEBHOOK_TOKEN_MISSING',
+        'ASAAS_WITHDRAWAL_WEBHOOK_TOKEN não configurado no servidor.',
+        503
+      );
+    }
+
+    if (!verifyWebhookTokenTimingSafe(params.providedToken, config.withdrawalWebhookToken)) {
+      throw new BillingDomainError(
+        'WEBHOOK_UNAUTHORIZED',
+        'Token de autenticação do webhook de validação de saque inválido.',
+        401
+      );
+    }
+
+    if (!params.payload || typeof params.payload !== 'object' || Array.isArray(params.payload)) {
+      return {
+        status: 'REFUSED',
+        refuseReason: 'Payload de validação de saque inválido.',
+      };
+    }
+
+    const opTypeMap: Record<string, string> = {
+      TRANSFER: 'transfer',
+      BILL: 'bill',
+      PIX_QR_CODE: 'pixQrCode',
+      MOBILE_PHONE_RECHARGE: 'mobilePhoneRecharge',
+      PIX_REFUND: 'pixRefund',
+      PAYMENT_SPLIT: 'paymentSplit',
+    };
+
+    const rawType = typeof params.payload?.type === 'string' ? params.payload.type.trim() : '';
+    const objectKey = opTypeMap[rawType];
+    const opObj =
+      objectKey && params.payload[objectKey] && typeof params.payload[objectKey] === 'object'
+        ? (params.payload[objectKey] as Record<string, unknown>)
+        : null;
+    const rawId = opObj?.id !== undefined && opObj?.id !== null ? String(opObj.id) : 'desconhecido';
+    const maskedId = rawId.length > 8 ? `${rawId.slice(0, 8)}***` : rawId;
+
+    console.warn(
+      `[IPCA-Casa Asaas WithdrawalGuard] Operação recusada automaticamente (type=${rawType || 'UNKNOWN'}, id=${maskedId}).`
+    );
+
+    if (!objectKey) {
+      return {
+        status: 'REFUSED',
+        refuseReason: 'Tipo de operação de saída não reconhecido ou não autorizado pelo IPCA-Casa.',
+      };
+    }
+
+    return {
+      status: 'REFUSED',
+      refuseReason: `Operação ${rawType} não originada nem autorizada pelo sistema IPCA-Casa.`,
+    };
   }
 }
 

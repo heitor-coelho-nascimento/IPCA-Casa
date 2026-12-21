@@ -7,6 +7,7 @@ export interface AsaasClientConfig {
   baseUrl: string;
   environment: BillingEnvironment;
   webhookToken: string;
+  withdrawalWebhookToken: string;
   walletId: string;
   keyEnvironment: AsaasKeyEnvironment;
   configurationError: string | null;
@@ -157,6 +158,9 @@ export function resolveAsaasConfig(env: NodeJS.ProcessEnv = process.env): AsaasC
   const rawWebhook = cleanEnvSecret(env.ASAAS_WEBHOOK_TOKEN);
   const webhookToken = isPlaceholder(rawWebhook) ? '' : rawWebhook;
 
+  const rawWithdrawalWebhook = cleanEnvSecret(env.ASAAS_WITHDRAWAL_WEBHOOK_TOKEN);
+  const withdrawalWebhookToken = isPlaceholder(rawWithdrawalWebhook) ? '' : rawWithdrawalWebhook;
+
   const rawWalletId = cleanEnvSecret(env.ASAAS_WALLET_ID);
   const walletId = isPlaceholder(rawWalletId) ? '' : rawWalletId;
 
@@ -239,6 +243,7 @@ export function resolveAsaasConfig(env: NodeJS.ProcessEnv = process.env): AsaasC
     baseUrl: normalizedBaseUrl,
     environment,
     webhookToken,
+    withdrawalWebhookToken,
     walletId,
     keyEnvironment,
     configurationError,

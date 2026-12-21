@@ -362,7 +362,10 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     next();
   });
 
-  // Limite estrito de tamanho para payloads JSON / URL-encoded
+  // Payloads de webhook do Asaas podem incluir metadados de split/cartão/Pix maiores que 32kb
+  app.use('/api/webhooks/asaas', express.json({ limit: '128kb' }));
+
+  // Limite estrito de tamanho para payloads JSON / URL-encoded nas demais rotas
   app.use(express.json({ limit: '32kb' }));
   app.use(express.urlencoded({ extended: false, limit: '32kb' }));
 
@@ -411,7 +414,8 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     validate: { xForwardedForHeader: false },
-    skip: (req) => req.path === '/webhooks/asaas',
+    skip: (req) =>
+      req.path === '/webhooks/asaas' || req.path === '/webhooks/asaas/withdrawal-validation',
     handler: (_req, res) => {
       res.status(429).json({
         error: 'Muitas requisições à API em um curto intervalo. Aguarde alguns segundos.',
@@ -447,7 +451,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
 
   const webhookLimiter = rateLimit({
     windowMs: 60 * 1000,
-    limit: 180,
+    limit: 600,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     validate: { xForwardedForHeader: false },
@@ -825,6 +829,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       keyEnvironment: cfg.keyEnvironment,
       baseUrl: cfg.baseUrl,
       webhookTokenConfigured: Boolean(cfg.webhookToken),
+      withdrawalWebhookTokenConfigured: Boolean(cfg.withdrawalWebhookToken),
       walletIdConfigured: Boolean(cfg.walletId),
       configurationError: cfg.configurationError,
       annualEarlyCancellationFeePercentConfigured:
@@ -905,12 +910,6 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
 
   app.post('/api/webhooks/asaas', webhookLimiter, async (req, res) => {
     try {
-      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
-        return res.status(400).json({
-          code: 'INVALID_WEBHOOK_PAYLOAD',
-          error: 'Corpo JSON do webhook Asaas inválido.',
-        });
-      }
       const providedToken = req.get('asaas-access-token') || undefined;
       const result = await billingService.processWebhookEvent({
         providedToken,
@@ -919,9 +918,24 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
           event?: string;
         },
       });
+      // O Asaas considera entrega bem-sucedida exclusivamente com HTTP 200
       return res.status(200).json({ received: true, ...result });
     } catch (err) {
       const mapped = mapAsaasErrorToHttp(err);
+      if (mapped.status >= 500) {
+        const safeErrName = err instanceof Error ? err.name : 'UnknownError';
+        const safeErrMsg =
+          err instanceof Error
+            ? err.message.replace(/-----BEGIN[\s\S]*?END[^-]*-----/g, '[REDACTED]').slice(0, 180)
+            : 'Erro interno';
+        const safeEvent =
+          req.body && typeof req.body === 'object' && typeof (req.body as { event?: unknown }).event === 'string'
+            ? (req.body as { event: string }).event.slice(0, 64)
+            : 'UNKNOWN';
+        console.error(
+          `[IPCA-Casa Webhook Error] status=${mapped.status} code=${mapped.code} event=${safeEvent} error=${safeErrName}: ${safeErrMsg}`
+        );
+      }
       return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
     }
   });
@@ -931,6 +945,28 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     return res.status(405).json({
       code: 'METHOD_NOT_ALLOWED',
       error: 'Método não permitido. O endpoint de webhook Asaas aceita apenas requisições POST.',
+    });
+  });
+
+  app.post('/api/webhooks/asaas/withdrawal-validation', webhookLimiter, (req, res) => {
+    try {
+      const providedToken = req.get('asaas-access-token') || undefined;
+      const decision = billingService.validateWithdrawalWebhook({
+        providedToken,
+        payload: req.body as Record<string, unknown>,
+      });
+      return res.status(200).json(decision);
+    } catch (err) {
+      const mapped = mapAsaasErrorToHttp(err);
+      return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
+    }
+  });
+
+  app.all('/api/webhooks/asaas/withdrawal-validation', (_req, res) => {
+    res.setHeader('Allow', 'POST');
+    return res.status(405).json({
+      code: 'METHOD_NOT_ALLOWED',
+      error: 'Método não permitido. O endpoint de validação de saque aceita apenas requisições POST.',
     });
   });
 

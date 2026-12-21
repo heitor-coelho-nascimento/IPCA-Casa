@@ -77,7 +77,7 @@ export class InMemoryBillingStore implements BillingStore {
     if (!map) return [];
     return Array.from(map.values())
       .map((item) => structuredClone(item))
-      .sort((a, b) => b.dueDate.localeCompare(a.dueDate));
+      .sort((a, b) => String(b.dueDate || '').localeCompare(String(a.dueDate || '')));
   }
 
   async upsertUserPayment(uid: string, payment: BillingPaymentRecord): Promise<void> {
