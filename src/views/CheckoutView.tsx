@@ -39,6 +39,7 @@ import {
   isValidPhone,
 } from '../utils/billingValidation';
 import { formatIsoDateBR } from '../utils/dates';
+import { sanitizeExternalHttpsUrl } from '../utils/safeUrl';
 
 interface CheckoutViewProps {
   selectedPlanId: BillingPlanId;
@@ -723,36 +724,46 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                     </div>
                   )}
 
-                  {(latestPendingPayment.bankSlipUrl || latestPendingPayment.invoiceUrl) && (
-                    <a
-                      href={latestPendingPayment.bankSlipUrl || latestPendingPayment.invoiceUrl || '#'}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-[#ffffff] border border-[#c6c6cd] hover:bg-[#eff4ff] text-xs font-mono font-semibold text-[#0b1c30] self-start"
-                    >
-                      <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-                        picture_as_pdf
-                      </span>
-                      <span>Abrir Boleto / Fatura Oficial</span>
-                    </a>
-                  )}
+                  {(() => {
+                    const safeSlipUrl =
+                      sanitizeExternalHttpsUrl(latestPendingPayment.bankSlipUrl) ||
+                      sanitizeExternalHttpsUrl(latestPendingPayment.invoiceUrl);
+                    if (!safeSlipUrl) return null;
+                    return (
+                      <a
+                        href={safeSlipUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-[#ffffff] border border-[#c6c6cd] hover:bg-[#eff4ff] text-xs font-mono font-semibold text-[#0b1c30] self-start"
+                      >
+                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                          picture_as_pdf
+                        </span>
+                        <span>Abrir Boleto / Fatura Oficial</span>
+                      </a>
+                    );
+                  })()}
                 </div>
               )}
 
-              {latestPendingPayment.invoiceUrl &&
-                latestPendingPayment.billingType !== 'BOLETO' && (
-                  <a
-                    href={latestPendingPayment.invoiceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-mono font-semibold text-[#497cff] hover:underline self-start"
-                  >
-                    <span>Abrir comprovante / fatura no Asaas</span>
-                    <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                      open_in_new
-                    </span>
-                  </a>
-                )}
+              {latestPendingPayment.billingType !== 'BOLETO' &&
+                (() => {
+                  const safeInvoiceUrl = sanitizeExternalHttpsUrl(latestPendingPayment.invoiceUrl);
+                  if (!safeInvoiceUrl) return null;
+                  return (
+                    <a
+                      href={safeInvoiceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-mono font-semibold text-[#497cff] hover:underline self-start"
+                    >
+                      <span>Abrir comprovante / fatura no Asaas</span>
+                      <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                        open_in_new
+                      </span>
+                    </a>
+                  );
+                })()}
 
               {formError && (
                 <div className="p-3 rounded-xl bg-[#ffdad6]/50 border border-[#ba1a1a]/30 text-xs font-mono text-[#ba1a1a]">

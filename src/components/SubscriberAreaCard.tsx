@@ -8,6 +8,7 @@ import {
 import { BillingApiError } from '../services/billing';
 import type { BillingPaymentRecord, BillingPlanId, BillingSnapshot, SubscriptionStatus } from '../types';
 import { formatIsoDateBR } from '../utils/dates';
+import { sanitizeExternalHttpsUrl } from '../utils/safeUrl';
 
 interface SubscriberAreaCardProps {
   snapshot: BillingSnapshot | null;
@@ -496,16 +497,22 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                               Copiar Boleto
                             </button>
                           )}
-                        {(pay.invoiceUrl || pay.bankSlipUrl) && (
-                          <a
-                            href={pay.invoiceUrl || pay.bankSlipUrl || '#'}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-[11px] font-mono font-semibold text-[#497cff] hover:underline"
-                          >
-                            Fatura ↗
-                          </a>
-                        )}
+                        {(() => {
+                          const safeInvoiceHref =
+                            sanitizeExternalHttpsUrl(pay.invoiceUrl) ||
+                            sanitizeExternalHttpsUrl(pay.bankSlipUrl);
+                          if (!safeInvoiceHref) return null;
+                          return (
+                            <a
+                              href={safeInvoiceHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[11px] font-mono font-semibold text-[#497cff] hover:underline"
+                            >
+                              Fatura ↗
+                            </a>
+                          );
+                        })()}
                       </div>
                     </td>
                   </tr>

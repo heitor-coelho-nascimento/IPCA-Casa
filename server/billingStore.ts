@@ -28,6 +28,13 @@ export interface WebhookEventAuditRecord {
   processedAt: string;
 }
 
+export interface RateLimitWindowResult {
+  allowed: boolean;
+  count: number;
+  limit: number;
+  retryAfterSeconds: number;
+}
+
 export interface CouponUsageCounts {
   totalConfirmed: number;
   totalActiveReservations: number;
@@ -119,6 +126,12 @@ export interface BillingStore {
   getEmailDispatch(dispatchId: string): Promise<TransactionalEmailRecord | null>;
   saveEmailDispatch(record: TransactionalEmailRecord): Promise<void>;
   listUserEmailDispatches(uid: string): Promise<TransactionalEmailRecord[]>;
+  consumeRateLimitWindow(
+    key: string,
+    limit: number,
+    windowMs: number,
+    now?: Date
+  ): Promise<RateLimitWindowResult>;
 }
 
 /**
@@ -155,6 +168,7 @@ export class InMemoryBillingStore implements BillingStore {
   private readonly couponRedemptions = new Map<string, CouponRedemptionRecord>();
   private readonly checkoutOrders = new Map<string, CheckoutOrderRecord>();
   private readonly emailDispatches = new Map<string, TransactionalEmailRecord>();
+  private readonly rateLimitWindows = new Map<string, { count: number; resetAtMs: number }>();
 
   constructor(initError: string | null = null) {
     this.initError = initError;
@@ -641,6 +655,45 @@ export class InMemoryBillingStore implements BillingStore {
       .filter((r) => r.userId === uid)
       .map((r) => structuredClone(r))
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  async consumeRateLimitWindow(
+    key: string,
+    limit: number,
+    windowMs: number,
+    now: Date = new Date()
+  ): Promise<RateLimitWindowResult> {
+    const safeKey = key.replace(/[^a-zA-Z0-9:_-]/g, '_').slice(0, 128);
+    const nowMs = now.getTime();
+    const safeLimit = Math.max(1, Math.floor(limit));
+    const safeWindowMs = Math.max(1000, Math.floor(windowMs));
+
+    if (this.rateLimitWindows.size > 5000) {
+      for (const [k, v] of this.rateLimitWindows.entries()) {
+        if (v.resetAtMs <= nowMs) this.rateLimitWindows.delete(k);
+      }
+    }
+
+    const existing = this.rateLimitWindows.get(safeKey);
+    if (!existing || existing.resetAtMs <= nowMs) {
+      this.rateLimitWindows.set(safeKey, { count: 1, resetAtMs: nowMs + safeWindowMs });
+      return {
+        allowed: true,
+        count: 1,
+        limit: safeLimit,
+        retryAfterSeconds: Math.ceil(safeWindowMs / 1000),
+      };
+    }
+
+    const nextCount = existing.count + 1;
+    existing.count = nextCount;
+    const retryAfterSeconds = Math.max(1, Math.ceil((existing.resetAtMs - nowMs) / 1000));
+    return {
+      allowed: nextCount <= safeLimit,
+      count: nextCount,
+      limit: safeLimit,
+      retryAfterSeconds,
+    };
   }
 }
 
@@ -1507,6 +1560,58 @@ export class FirestoreAdminBillingStore implements BillingStore {
           .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
       },
       (mem) => mem.listUserEmailDispatches(uid)
+    );
+  }
+
+  async consumeRateLimitWindow(
+    key: string,
+    limit: number,
+    windowMs: number,
+    now: Date = new Date()
+  ): Promise<RateLimitWindowResult> {
+    const hashedKey = crypto.createHash('sha256').update(key).digest('hex').slice(0, 48);
+    const nowMs = now.getTime();
+    const safeLimit = Math.max(1, Math.floor(limit));
+    const safeWindowMs = Math.max(1000, Math.floor(windowMs));
+
+    return this.runWithFallback(
+      async () => {
+        const ref = this.db.doc(`rateLimitWindows/rl_${hashedKey}`);
+        return this.db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          const data = snap.exists
+            ? (snap.data() as { count?: number; resetAtMs?: number })
+            : null;
+          if (!data || typeof data.resetAtMs !== 'number' || data.resetAtMs <= nowMs) {
+            const resetAtMs = nowMs + safeWindowMs;
+            tx.set(ref, {
+              count: 1,
+              resetAtMs,
+              updatedAt: now.toISOString(),
+            });
+            return {
+              allowed: true,
+              count: 1,
+              limit: safeLimit,
+              retryAfterSeconds: Math.ceil(safeWindowMs / 1000),
+            };
+          }
+
+          const nextCount = (typeof data.count === 'number' ? data.count : 0) + 1;
+          tx.update(ref, {
+            count: nextCount,
+            updatedAt: now.toISOString(),
+          });
+          const retryAfterSeconds = Math.max(1, Math.ceil((data.resetAtMs - nowMs) / 1000));
+          return {
+            allowed: nextCount <= safeLimit,
+            count: nextCount,
+            limit: safeLimit,
+            retryAfterSeconds,
+          };
+        });
+      },
+      (mem) => mem.consumeRateLimitWindow(key, limit, windowMs, now)
     );
   }
 }

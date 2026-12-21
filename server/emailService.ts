@@ -72,12 +72,17 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function stripHeaderControlChars(raw: string): string {
+  return String(raw || '').replace(/[\r\n\u0000-\u001F\u007F]+/g, ' ').trim();
+}
+
 function sanitizeSafeHttpUrl(raw: string | null | undefined, fallback: string): string {
   const candidate = typeof raw === 'string' ? raw.trim() : '';
-  if (!candidate) return fallback;
+  if (!candidate || /[\u0000-\u001F\u007F]/.test(candidate)) return fallback;
   try {
     const parsed = new URL(candidate);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+    const isProd = process.env.NODE_ENV === 'production';
+    if (parsed.protocol === 'https:' || (!isProd && parsed.protocol === 'http:')) {
       return parsed.toString();
     }
   } catch {
@@ -153,7 +158,8 @@ export function renderChargeGeneratedEmail(input: {
   paymentUrl?: string | null;
   platformUrl: string;
 }): { subject: string; html: string; text: string } {
-  const safeName = input.toName.trim() || 'Cliente';
+  const safeName = stripHeaderControlChars(input.toName) || 'Cliente';
+  const safePlanName = stripHeaderControlChars(input.planName) || 'Plano IPCA Minha Casa';
   const baseUrl = sanitizeSafeHttpUrl(input.platformUrl, 'https://ipcamc.com.br').replace(/\/+$/, '');
   const checkoutUrl = `${baseUrl}/checkout`;
   const directPayUrl = sanitizeSafeHttpUrl(input.paymentUrl, checkoutUrl);
@@ -165,7 +171,7 @@ export function renderChargeGeneratedEmail(input: {
     input.discountAmount > 0 &&
     typeof input.originalAmount === 'number';
 
-  const subject = `IPCA Minha Casa — Cobrança gerada para o ${input.planName}`;
+  const subject = `IPCA Minha Casa — Cobrança gerada para o ${safePlanName}`;
 
   const discountLineHtml = hasDiscount
     ? `<p style="margin:6px 0 0;font-size:13px;color:#006a61;">Desconto aplicado${input.couponCode ? ` (cupom <strong>${escapeHtml(input.couponCode)}</strong>)` : ''}: - ${escapeHtml(formatBRLServer(input.discountAmount!))} sobre ${escapeHtml(formatBRLServer(input.originalAmount!))}.</p>`
@@ -244,14 +250,15 @@ export function renderPaymentConfirmedEmail(input: {
   amount: number;
   platformUrl: string;
 }): { subject: string; html: string; text: string } {
-  const safeName = input.toName.trim() || 'Cliente';
+  const safeName = stripHeaderControlChars(input.toName) || 'Cliente';
+  const safePlanName = stripHeaderControlChars(input.planName) || 'Plano IPCA Minha Casa';
   const baseUrl = sanitizeSafeHttpUrl(input.platformUrl, 'https://ipcamc.com.br').replace(/\/+$/, '');
   const panelUrl = `${baseUrl}/painel/visao-geral`;
   const loginUrl = `${baseUrl}/login`;
   const recoverUrl = `${baseUrl}/recuperar-senha`;
   const amountLabel = formatBRLServer(input.amount);
 
-  const subject = `IPCA Minha Casa — Pagamento confirmado! Seu acesso ao ${input.planName} está liberado`;
+  const subject = `IPCA Minha Casa — Pagamento confirmado! Seu acesso ao ${safePlanName} está liberado`;
 
   const html = `<!DOCTYPE html>
 <html lang="pt-BR">

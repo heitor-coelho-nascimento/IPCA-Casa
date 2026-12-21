@@ -264,7 +264,10 @@ service cloud.firestore {
         data.userId == request.auth.uid &&
         data.userId == userId &&
         isBoundedString(data.displayName, 1, 120) &&
-        (!('avatarUrl' in data) || isBoundedString(data.avatarUrl, 0, 1000)) &&
+        (!('avatarUrl' in data) || (
+          isBoundedString(data.avatarUrl, 0, 1000) &&
+          data.avatarUrl.matches('^$|^https://.*')
+        )) &&
         data.authProvider in ['google', 'password'] &&
         isValidId(data.defaultProfileId) &&
         data.createdAt is timestamp &&
@@ -1025,6 +1028,10 @@ service cloud.firestore {
     }
 
     match /couponRedemptions/{redemptionId} {
+      allow read, write: if false;
+    }
+
+    match /rateLimitWindows/{windowId} {
       allow read, write: if false;
     }
   }

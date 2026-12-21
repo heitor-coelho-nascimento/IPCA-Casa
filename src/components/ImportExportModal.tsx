@@ -9,6 +9,10 @@ import {
   normalizeClassificationLabel,
   parseCsvForPreview,
 } from '../utils/csvImport';
+import { sanitizeCsvCell } from '../utils/safeUrl';
+
+const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_JSON_IMPORT_ITEMS = 2000;
 
 interface ImportExportModalProps {
   isOpen: boolean;
@@ -87,19 +91,19 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     ];
 
     const rows = items.map((i) => [
-      i.id,
-      `"${i.name.replace(/"/g, '""')}"`,
-      `"${String(i.group || '').replace(/"/g, '""')}"`,
-      `"${i.classification}"`,
+      sanitizeCsvCell(i.id),
+      sanitizeCsvCell(i.name),
+      sanitizeCsvCell(String(i.group || '')),
+      sanitizeCsvCell(i.classification),
       i.monthlySpend.toFixed(2).replace('.', ','),
       i.oldPrice.toFixed(2).replace('.', ','),
-      i.oldPriceDate,
+      sanitizeCsvCell(i.oldPriceDate),
       i.currentPrice.toFixed(2).replace('.', ','),
-      i.currentPriceDate,
-      `"${String(i.unit || 'unidade').replace(/"/g, '""')}"`,
-      `"${(i.notes || '').replace(/"/g, '""')}"`,
-      `"${(i.supplierName || '').replace(/"/g, '""')}"`,
-      `"${i.profileMode || profileMode}"`,
+      sanitizeCsvCell(i.currentPriceDate),
+      sanitizeCsvCell(String(i.unit || 'unidade')),
+      sanitizeCsvCell(i.notes || ''),
+      sanitizeCsvCell(i.supplierName || ''),
+      sanitizeCsvCell(i.profileMode || profileMode),
     ]);
 
     const csvContent = '\uFEFF' + [headers.join(';'), ...rows.map((r) => r.join(';'))].join('\r\n');
@@ -167,6 +171,15 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
 
     setFeedback(null);
     resetPreviews();
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      setFeedback({
+        type: 'error',
+        message: 'O arquivo excede o limite máximo de 5 MB permitido para importação segura.',
+      });
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     const defaultOldDate = getMonthsAgoIsoDate(12);
     const defaultCurrentDate = getTodayIsoDate();
 
@@ -180,6 +193,11 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           if (!Array.isArray(parsed)) {
             throw new Error('O arquivo JSON deve conter uma lista de itens da cesta.');
           }
+          if (parsed.length > MAX_JSON_IMPORT_ITEMS) {
+            throw new Error(
+              `O arquivo JSON excede o limite de ${MAX_JSON_IMPORT_ITEMS} registros por importação.`
+            );
+          }
           const stamp = Date.now();
           const existingIds = new Set(items.filter((i) => !i.isArchived).map((i) => i.id));
           const existingSigs = new Set(
@@ -192,11 +210,17 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           let duplicateCount = 0;
 
           parsed.forEach((raw, idx) => {
-            if (!raw || typeof raw !== 'object' || typeof raw.name !== 'string' || !raw.name.trim()) {
+            if (
+              !raw ||
+              typeof raw !== 'object' ||
+              Array.isArray(raw) ||
+              typeof raw.name !== 'string' ||
+              !raw.name.trim()
+            ) {
               invalidRows.push(`Registro #${idx + 1}: nome ausente.`);
               return;
             }
-            const name = raw.name.trim();
+            const name = raw.name.trim().slice(0, 120);
             const spend = Number(raw.monthlySpend);
             const oldP = raw.oldPrice === undefined || raw.oldPrice === '' ? 0 : Number(raw.oldPrice);
             const curP = Number(raw.currentPrice);
@@ -214,12 +238,20 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               return;
             }
 
-            const group = String(raw.group || 'Alimentação e bebidas').trim() || 'Alimentação e bebidas';
-            const unit = String(raw.unit || 'unidade').trim() || 'unidade';
-            const id =
-              typeof raw.id === 'string' && raw.id.trim()
-                ? raw.id.trim()
-                : `import-${stamp}-${idx}`;
+            const group =
+              (String(raw.group || 'Alimentação e bebidas').trim() || 'Alimentação e bebidas').slice(
+                0,
+                100
+              );
+            const unit = (String(raw.unit || 'unidade').trim() || 'unidade').slice(0, 40);
+            const cleanedRawId =
+              typeof raw.id === 'string'
+                ? raw.id
+                    .trim()
+                    .replace(/[^a-zA-Z0-9_-]/g, '_')
+                    .slice(0, 80)
+                : '';
+            const id = cleanedRawId || `import-${stamp}-${idx}`;
             const sig = buildDuplicateSignature({ name, group, unit });
 
             if (existingIds.has(id) || existingSigs.has(sig) || seenInFile.has(sig)) {
@@ -233,7 +265,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               profileId: targetProfileId,
               profileMode,
               name,
-              description: typeof raw.description === 'string' ? raw.description : undefined,
+              description:
+                typeof raw.description === 'string' ? raw.description.trim().slice(0, 500) : undefined,
               group,
               classification: normalizeClassificationLabel(raw.classification),
               monthlySpend: spend,
@@ -243,9 +276,12 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               currentPriceDate: extractIsoDatePrefix(raw.currentPriceDate) || defaultCurrentDate,
               unit,
               ...(typeof raw.supplierName === 'string' && raw.supplierName.trim()
-                ? { supplierName: raw.supplierName.trim() }
+                ? { supplierName: raw.supplierName.trim().slice(0, 120) }
                 : {}),
-              notes: typeof raw.notes === 'string' ? raw.notes : 'Importado via JSON',
+              notes:
+                typeof raw.notes === 'string'
+                  ? raw.notes.trim().slice(0, 1000)
+                  : 'Importado via JSON',
               dataOrigin: 'usuario',
               active: raw.active !== false,
               isArchived: false,

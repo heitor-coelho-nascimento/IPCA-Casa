@@ -31,6 +31,7 @@ import {
   isValidPhone,
   parseCardExpiry,
 } from '../src/utils/billingValidation.js';
+import { sanitizeExternalHttpsUrl as sanitizeHttpsPaymentUrl } from '../src/utils/safeUrl.js';
 import {
   AsaasApiError,
   AsaasClient,
@@ -734,10 +735,12 @@ export class BillingService {
         existing?.confirmedDate ||
         null,
       invoiceUrl:
-        (typeof payment.invoiceUrl === 'string' && payment.invoiceUrl) || existing?.invoiceUrl || null,
+        sanitizeHttpsPaymentUrl(payment.invoiceUrl) ||
+        sanitizeHttpsPaymentUrl(existing?.invoiceUrl) ||
+        null,
       bankSlipUrl:
-        (typeof payment.bankSlipUrl === 'string' && payment.bankSlipUrl) ||
-        existing?.bankSlipUrl ||
+        sanitizeHttpsPaymentUrl(payment.bankSlipUrl) ||
+        sanitizeHttpsPaymentUrl(existing?.bankSlipUrl) ||
         null,
       boletoIdentificationField,
       boletoBarCode,
@@ -2403,6 +2406,33 @@ export class BillingService {
     };
   }
 
+  /**
+   * Interrompe assinatura recorrente ativa no Asaas antes da exclusão definitiva da conta (LGPD),
+   * evitando cobranças futuras para contas já encerradas.
+   */
+  public async cancelActiveSubscriptionForAccountDeletion(uid: string): Promise<boolean> {
+    const subscription = await this.store.getUserSubscription(uid);
+    if (!subscription || !subscription.asaasSubscriptionId) {
+      return false;
+    }
+    if (
+      subscription.status === 'canceled' ||
+      subscription.status === 'completed_annual' ||
+      subscription.status === 'refunded'
+    ) {
+      return false;
+    }
+    if (!this.asaas.isConfigured()) {
+      return false;
+    }
+    try {
+      await this.asaas.cancelSubscription(subscription.asaasSubscriptionId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   public async processWebhookEvent(params: {
     providedToken: string | undefined;
     payload: {
@@ -2543,6 +2573,27 @@ export class BillingService {
         eventId,
         eventType,
         paymentId: paymentObj?.id || null,
+        subscriptionId,
+        userId: uid,
+        processedAt: new Date().toISOString(),
+      });
+      return { ok: true, ignored: true, eventType };
+    }
+
+    // Proteção de integridade cross-account: impede que um payload com customerId divergente
+    // do vínculo Asaas do titular modifique a assinatura de outro usuário.
+    if (
+      customerId &&
+      subscription.asaasCustomerId &&
+      customerId !== subscription.asaasCustomerId
+    ) {
+      console.warn(
+        `[IPCA-Casa WebhookGuard] Divergência de customerId detectada no evento ${eventType}; evento ignorado com segurança.`
+      );
+      await this.store.markWebhookEventProcessed({
+        eventId,
+        eventType,
+        paymentId: safePaymentIdStr || null,
         subscriptionId,
         userId: uid,
         processedAt: new Date().toISOString(),

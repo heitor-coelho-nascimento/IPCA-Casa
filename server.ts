@@ -190,15 +190,45 @@ function extractHostname(rawHostHeader: string | undefined): string {
   return trimmed.split(':')[0];
 }
 
+const SAFE_HOST_HEADER_REGEX = /^(\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::\d{1,5})?$/i;
+
+function sanitizeHostHeader(raw: string | undefined): string {
+  const candidate = (raw || '').split(',')[0]?.trim().toLowerCase() || '';
+  if (!candidate || candidate.length > 255 || !SAFE_HOST_HEADER_REGEX.test(candidate)) {
+    return '';
+  }
+  return candidate;
+}
+
+function maskSecurityIdentifier(raw: string | undefined | null): string {
+  const value = String(raw || '').trim();
+  if (!value) return 'unknown';
+  if (value.length <= 6) return '***';
+  return `${value.slice(0, 4)}***${value.slice(-2)}`;
+}
+
+function logSecurityAudit(event: string, details: Record<string, string | number | boolean>): void {
+  if (process.env.VITEST || process.env.NODE_ENV === 'test') return;
+  const serialized = Object.entries(details)
+    .map(([k, v]) => `${k}=${String(v).replace(/[\r\n]/g, ' ').slice(0, 80)}`)
+    .join(' ');
+  console.warn(`[IPCA-Casa SecurityAudit] event=${event} ${serialized}`);
+}
+
 function resolveRequestOrigin(req: Request): string {
   const forwardedProto = (req.headers['x-forwarded-proto'] as string | undefined)
     ?.split(',')[0]
-    ?.trim();
-  const forwardedHost = (req.headers['x-forwarded-host'] as string | undefined)
-    ?.split(',')[0]
-    ?.trim();
-  const proto = forwardedProto || req.protocol || 'http';
-  const host = forwardedHost || req.get('host') || 'localhost:3000';
+    ?.trim()
+    ?.toLowerCase();
+  const proto =
+    forwardedProto === 'https' || forwardedProto === 'http'
+      ? forwardedProto
+      : req.protocol === 'https'
+        ? 'https'
+        : 'http';
+  const reqHost = sanitizeHostHeader(req.get('host'));
+  const forwardedHost = sanitizeHostHeader(req.headers['x-forwarded-host'] as string | undefined);
+  const host = reqHost || forwardedHost || 'localhost:3000';
   return `${proto}://${host}`;
 }
 
@@ -263,6 +293,13 @@ function isOriginPermitted(
 ): boolean {
   try {
     const originUrl = new URL(originHeader);
+    if (originUrl.protocol !== 'https:' && originUrl.protocol !== 'http:') {
+      return false;
+    }
+    if (isProd && originUrl.protocol !== 'https:' && !isLocalHostname(originUrl.hostname)) {
+      return false;
+    }
+
     const normalizedOrigin = originUrl.origin.toLowerCase();
 
     if (allowedOrigins.has(normalizedOrigin)) {
@@ -274,9 +311,11 @@ function isOriginPermitted(
       return true;
     }
 
-    const reqHostHeader = (req.get('host') || '').toLowerCase();
+    const reqHostHeader = sanitizeHostHeader(req.get('host'));
     if (reqHostHeader && originUrl.host.toLowerCase() === reqHostHeader) {
-      return true;
+      if (!isProd || originUrl.protocol === 'https:') {
+        return true;
+      }
     }
 
     if (!isProd && isLocalHostname(originUrl.hostname)) {
@@ -365,7 +404,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
             'https://*.googleusercontent.com',
           ],
           formAction: ["'self'"],
-          upgradeInsecureRequests: null,
+          upgradeInsecureRequests: isProd ? [] : null,
         },
       },
     })
@@ -413,7 +452,8 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       const targetApex = targetUrl.hostname.replace(/^www\./, '');
 
       if (reqApex === targetApex && (reqProto !== 'https' || reqHostname !== targetUrl.hostname)) {
-        return res.redirect(301, `${targetUrl.origin}${req.originalUrl}`);
+        const safePath = '/' + (req.originalUrl || '/').replace(/^\/+/, '');
+        return res.redirect(301, `${targetUrl.origin}${safePath}`);
       }
     } catch {
       // ignora URL inválida
@@ -466,18 +506,57 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     },
   });
 
+  const reconcileCancelLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    limit: options.apiRateLimitMax ?? 20,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
+    handler: (req, res) => {
+      logSecurityAudit('rate_limit_reconcile_cancel', { ip: maskSecurityIdentifier(req.ip), path: req.path });
+      res.status(429).json({
+        error: 'Muitas operações de assinatura em sequência. Aguarde alguns instantes.',
+      });
+    },
+  });
+
   const webhookLimiter = rateLimit({
     windowMs: 60 * 1000,
     limit: 600,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     validate: { xForwardedForHeader: false },
-    handler: (_req, res) => {
+    handler: (req, res) => {
+      logSecurityAudit('rate_limit_webhook', { ip: maskSecurityIdentifier(req.ip), path: req.path });
       res.status(429).json({
         error: 'Limite temporário de eventos de webhook excedido.',
       });
     },
   });
+
+  const enforceDistributedLimit = async (
+    scope: string,
+    subjectKey: string,
+    limit: number,
+    windowMs: number,
+    res: Response
+  ): Promise<boolean> => {
+    const result = await billingStore.consumeRateLimitWindow(`${scope}:${subjectKey}`, limit, windowMs);
+    if (!result.allowed) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds));
+      logSecurityAudit('distributed_rate_limit_blocked', {
+        scope,
+        subject: maskSecurityIdentifier(subjectKey),
+        count: result.count,
+      });
+      res.status(429).json({
+        code: 'RATE_LIMIT_EXCEEDED',
+        error: 'Muitas solicitações em sequência. Aguarde alguns instantes antes de tentar novamente.',
+      });
+      return false;
+    }
+    return true;
+  };
 
   app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'private, no-store');
@@ -703,11 +782,24 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
         }
       }
       const nowSeconds = Math.floor(Date.now() / 1000);
-      if (authTimeSeconds !== null && nowSeconds - authTimeSeconds > 900) {
+      if (authTimeSeconds === null || nowSeconds - authTimeSeconds > 900) {
+        logSecurityAudit('delete_account_stale_session', { uid: maskSecurityIdentifier(uid) });
         return res.status(401).json({
           code: 'REQUIRES_RECENT_LOGIN',
           error: 'Por segurança, confirme sua senha ou login Google novamente antes de excluir a conta.',
         });
+      }
+
+      if (
+        !(await enforceDistributedLimit(
+          'privacy_delete',
+          uid,
+          options.privacyRateLimitMax ?? 5,
+          15 * 60 * 1000,
+          res
+        ))
+      ) {
+        return;
       }
 
       // 3) Exclusão em cascata respeitando a hierarquia e userExists(userId) das Firestore Rules
@@ -747,7 +839,14 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
             nextPageToken?: string;
           };
 
-          const docs = (listData.documents || []).filter((d) => typeof d.name === 'string');
+          const escapedUid = uid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const safeDocNamePattern = new RegExp(
+            `^projects/[^/]+/databases/[^/]+/documents/users/${escapedUid}/${collectionName}/[a-zA-Z0-9_-]+$`
+          );
+          const docs = (listData.documents || []).filter(
+            (d): d is { name: string } =>
+              typeof d.name === 'string' && safeDocNamePattern.test(d.name)
+          );
           for (let i = 0; i < docs.length; i += 10) {
             const chunk = docs.slice(i, i + 10);
             await Promise.all(
@@ -806,8 +905,13 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
         throw new Error(`Falha ao excluir private/account (HTTP ${privRes.status}).`);
       }
 
-      // 3.5) Remover registros de assinatura/pagamentos/mapeamentos Asaas no armazenamento administrativo (LGPD)
+      // 3.5) Interromper assinatura recorrente ativa no Asaas (evita cobranças órfãs) e remover registros administrativos (LGPD)
+      await billingService.cancelActiveSubscriptionForAccountDeletion(uid).catch(() => false);
       totalDeletedDocs += await billingStore.deleteUserBillingData(uid).catch(() => 0);
+      logSecurityAudit('account_deletion_completed', {
+        uid: maskSecurityIdentifier(uid),
+        deletedDocs: totalDeletedDocs,
+      });
 
       // Documento raiz users/{uid} por último (preserva userExists durante subcoleções)
       const rootRes = await fetchFn(`${firestoreBase}/users/${encodeURIComponent(uid)}`, {
@@ -877,8 +981,29 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
 
   app.get('/api/billing/health', (_req, res) => {
     const cfg = resolveAsaasConfig(billingEnv);
+    const configured = Boolean(cfg.apiKey) && !cfg.configurationError;
+    const safeConfigError = cfg.configurationError
+      ? isProd
+        ? 'Configuração de cobrança pendente no servidor.'
+        : cfg.configurationError
+      : null;
+
+    if (isProd) {
+      return res.json({
+        configured,
+        environment: cfg.environment,
+        webhookTokenConfigured: Boolean(cfg.webhookToken),
+        configurationError: safeConfigError,
+        annualEarlyCancellationFeePercentConfigured:
+          resolveAnnualEarlyCancellationFeePercent(billingEnv) !== null,
+        persistenceMode: billingStore.mode,
+        firestoreAdminConfigured: billingStore.mode === 'firestore_admin',
+        emailConfigured: billingService.isEmailServiceConfigured(),
+      });
+    }
+
     return res.json({
-      configured: Boolean(cfg.apiKey) && !cfg.configurationError,
+      configured,
       hasApiKey: Boolean(cfg.apiKey),
       environment: cfg.environment,
       keyEnvironment: cfg.keyEnvironment,
@@ -886,12 +1011,12 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       webhookTokenConfigured: Boolean(cfg.webhookToken),
       withdrawalWebhookTokenConfigured: Boolean(cfg.withdrawalWebhookToken),
       walletIdConfigured: Boolean(cfg.walletId),
-      configurationError: cfg.configurationError,
+      configurationError: safeConfigError,
       annualEarlyCancellationFeePercentConfigured:
         resolveAnnualEarlyCancellationFeePercent(billingEnv) !== null,
       persistenceMode: billingStore.mode,
       firestoreAdminConfigured: billingStore.mode === 'firestore_admin',
-      persistenceWarning: billingStore.initError || null,
+      persistenceWarning: billingStore.initError ? 'Persistência operando em modo local temporário.' : null,
       emailConfigured: billingService.isEmailServiceConfigured(),
     });
   });
@@ -934,7 +1059,19 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     try {
       const auth = await verifyBearerFirebaseAccount(req, fetchFn);
       if (auth.ok === false) {
+        logSecurityAudit('billing_auth_failed', { path: req.path, code: auth.code });
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      if (
+        !(await enforceDistributedLimit(
+          'billing_email_retry',
+          auth.user.uid,
+          options.apiRateLimitMax ?? 10,
+          10 * 60 * 1000,
+          res
+        ))
+      ) {
+        return;
       }
       const result = await billingService.retryUserTransactionalEmails(auth.user.uid);
       return res.status(200).json(result);
@@ -948,7 +1085,19 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     try {
       const auth = await verifyBearerFirebaseAccount(req, fetchFn);
       if (auth.ok === false) {
+        logSecurityAudit('billing_auth_failed', { path: req.path, code: auth.code });
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      if (
+        !(await enforceDistributedLimit(
+          'billing_coupon_validate',
+          auth.user.uid,
+          options.apiRateLimitMax ?? 20,
+          10 * 60 * 1000,
+          res
+        ))
+      ) {
+        return;
       }
       const body = (req.body || {}) as {
         code?: unknown;
@@ -971,7 +1120,19 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     try {
       const auth = await verifyBearerFirebaseAccount(req, fetchFn);
       if (auth.ok === false) {
+        logSecurityAudit('billing_auth_failed', { path: req.path, code: auth.code });
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      if (
+        !(await enforceDistributedLimit(
+          'billing_subscribe',
+          auth.user.uid,
+          options.apiRateLimitMax ?? 20,
+          10 * 60 * 1000,
+          res
+        ))
+      ) {
+        return;
       }
       const input = (req.body || {}) as SubscribeCheckoutInput;
       const clientIp =
@@ -992,11 +1153,23 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     }
   });
 
-  app.post('/api/billing/reconcile', async (req, res) => {
+  app.post('/api/billing/reconcile', reconcileCancelLimiter, async (req, res) => {
     try {
       const auth = await verifyBearerFirebaseAccount(req, fetchFn);
       if (auth.ok === false) {
+        logSecurityAudit('billing_auth_failed', { path: req.path, code: auth.code });
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      if (
+        !(await enforceDistributedLimit(
+          'billing_reconcile',
+          auth.user.uid,
+          options.apiRateLimitMax ?? 20,
+          5 * 60 * 1000,
+          res
+        ))
+      ) {
+        return;
       }
       const snapshot = await billingService.reconcileUserSubscription(auth.user.uid);
       return res.json(snapshot);
@@ -1006,11 +1179,23 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     }
   });
 
-  app.post('/api/billing/cancel', async (req, res) => {
+  app.post('/api/billing/cancel', reconcileCancelLimiter, async (req, res) => {
     try {
       const auth = await verifyBearerFirebaseAccount(req, fetchFn);
       if (auth.ok === false) {
+        logSecurityAudit('billing_auth_failed', { path: req.path, code: auth.code });
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      if (
+        !(await enforceDistributedLimit(
+          'billing_cancel',
+          auth.user.uid,
+          options.apiRateLimitMax ?? 10,
+          10 * 60 * 1000,
+          res
+        ))
+      ) {
+        return;
       }
       const input = (req.body || {}) as CancelSubscriptionInput;
       const result = await billingService.cancelUserSubscription(auth.user.uid, input);
