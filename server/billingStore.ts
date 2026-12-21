@@ -1,7 +1,21 @@
+import crypto from 'node:crypto';
 import { cert, getApp, getApps, initializeApp, applicationDefault } from 'firebase-admin/app';
 import { type Firestore, getFirestore } from 'firebase-admin/firestore';
 import { firebaseConfig, isFirebaseConfigured } from '../src/lib/firebaseConfig.js';
-import type { BillingPaymentRecord, SubscriptionRecord } from '../src/types/index.js';
+import type {
+  BillingPaymentRecord,
+  BillingPlanId,
+  CouponBillingCycle,
+  CouponDurationType,
+  CouponRecord,
+  CouponRedemptionRecord,
+  CouponReservationRecord,
+  SubscriptionRecord,
+} from '../src/types/index.js';
+import {
+  DEFAULT_CHECKOUT_RESERVATION_TTL_MS,
+  normalizeCouponCode,
+} from './couponService.js';
 
 export interface WebhookEventAuditRecord {
   eventId: string;
@@ -11,6 +25,39 @@ export interface WebhookEventAuditRecord {
   userId?: string | null;
   processedAt: string;
 }
+
+export interface CouponUsageCounts {
+  totalConfirmed: number;
+  totalActiveReservations: number;
+  userConfirmed: number;
+  userActiveReservations: number;
+}
+
+export interface ReserveCouponInput {
+  couponCode: string;
+  userId: string;
+  planId: BillingPlanId;
+  billingCycle: CouponBillingCycle;
+  originalAmount: number;
+  discountAmount: number;
+  finalAmount: number;
+  durationType: CouponDurationType;
+  durationCycles: number | null;
+  ttlMs?: number;
+  now?: Date;
+}
+
+export type ReserveCouponOutcome =
+  | { ok: true; reservation: CouponReservationRecord }
+  | {
+      ok: false;
+      code:
+        | 'COUPON_NOT_FOUND'
+        | 'COUPON_INACTIVE'
+        | 'COUPON_TOTAL_LIMIT_REACHED'
+        | 'COUPON_USER_LIMIT_REACHED';
+      message: string;
+    };
 
 export interface BillingStore {
   readonly mode: 'firestore_admin' | 'memory_fallback';
@@ -27,6 +74,40 @@ export interface BillingStore {
   markWebhookEventProcessed(record: WebhookEventAuditRecord): Promise<boolean>;
   unmarkWebhookEvent(eventId: string): Promise<void>;
   deleteUserBillingData(uid: string): Promise<number>;
+  getCouponByCode(code: string): Promise<CouponRecord | null>;
+  saveCoupon(coupon: CouponRecord): Promise<void>;
+  getCouponUsageCounts(couponCode: string, userId: string, now?: Date): Promise<CouponUsageCounts>;
+  listUserCouponRedemptions(userId: string): Promise<CouponRedemptionRecord[]>;
+  listCouponReservations(couponCode: string): Promise<CouponReservationRecord[]>;
+  listCouponRedemptions(couponCode: string): Promise<CouponRedemptionRecord[]>;
+  reserveCouponAtomically(input: ReserveCouponInput): Promise<ReserveCouponOutcome>;
+  attachAsaasToCouponReservation(
+    reservationId: string,
+    params: { asaasSubscriptionId: string; asaasPaymentId?: string | null; expiresAt?: string }
+  ): Promise<CouponReservationRecord | null>;
+  confirmCouponReservationAtomically(params: {
+    reservationId: string;
+    asaasSubscriptionId: string;
+    asaasPaymentId: string;
+    now?: Date;
+  }): Promise<{
+    confirmed: boolean;
+    alreadyConfirmed: boolean;
+    redemption: CouponRedemptionRecord | null;
+  }>;
+  releaseCouponReservationAtomically(
+    reservationId: string,
+    reason: string,
+    now?: Date
+  ): Promise<boolean>;
+  markCouponRedemptionRetained(params: {
+    redemptionId?: string | null;
+    reservationId?: string | null;
+    asaasSubscriptionId?: string | null;
+    retentionStatus: 'canceled_retained' | 'refunded_retained';
+    now?: Date;
+  }): Promise<CouponRedemptionRecord | null>;
+  expireStaleCouponReservations(now?: Date): Promise<number>;
 }
 
 /**
@@ -58,6 +139,9 @@ export class InMemoryBillingStore implements BillingStore {
   private readonly customerMap = new Map<string, string>();
   private readonly subscriptionMap = new Map<string, string>();
   private readonly webhookEvents = new Map<string, WebhookEventAuditRecord>();
+  private readonly coupons = new Map<string, CouponRecord>();
+  private readonly couponReservations = new Map<string, CouponReservationRecord>();
+  private readonly couponRedemptions = new Map<string, CouponRedemptionRecord>();
 
   constructor(initError: string | null = null) {
     this.initError = initError;
@@ -136,6 +220,338 @@ export class InMemoryBillingStore implements BillingStore {
       this.payments.delete(uid);
     }
     return removed;
+  }
+
+  private expireStaleReservationsInMemory(now: Date): number {
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+    let expiredCount = 0;
+    for (const [id, res] of this.couponReservations.entries()) {
+      if (res.status === 'reserved' && Date.parse(res.expiresAt) <= nowMs) {
+        this.couponReservations.set(id, {
+          ...res,
+          status: 'expired',
+          releasedAt: nowIso,
+          releaseReason: 'reservation_expired',
+          updatedAt: nowIso,
+        });
+        expiredCount += 1;
+      }
+    }
+    return expiredCount;
+  }
+
+  async getCouponByCode(code: string): Promise<CouponRecord | null> {
+    const normalized = normalizeCouponCode(code);
+    if (!normalized) return null;
+    const found = this.coupons.get(normalized);
+    return found ? structuredClone(found) : null;
+  }
+
+  async saveCoupon(coupon: CouponRecord): Promise<void> {
+    const normalized = normalizeCouponCode(coupon.code || coupon.id);
+    const clean = sanitizeForFirestore({
+      ...coupon,
+      id: normalized,
+      code: normalized,
+    });
+    this.coupons.set(normalized, structuredClone(clean));
+  }
+
+  private computeCouponUsageCountsSync(
+    couponCode: string,
+    userId: string,
+    now: Date = new Date()
+  ): CouponUsageCounts {
+    const normalized = normalizeCouponCode(couponCode);
+    this.expireStaleReservationsInMemory(now);
+
+    let totalConfirmed = 0;
+    let userConfirmed = 0;
+    for (const red of this.couponRedemptions.values()) {
+      if (red.couponId === normalized) {
+        totalConfirmed += 1;
+        if (red.userId === userId) {
+          userConfirmed += 1;
+        }
+      }
+    }
+
+    let totalActiveReservations = 0;
+    let userActiveReservations = 0;
+    for (const res of this.couponReservations.values()) {
+      if (res.couponId === normalized && res.status === 'reserved') {
+        totalActiveReservations += 1;
+        if (res.userId === userId) {
+          userActiveReservations += 1;
+        }
+      }
+    }
+
+    return {
+      totalConfirmed,
+      totalActiveReservations,
+      userConfirmed,
+      userActiveReservations,
+    };
+  }
+
+  async getCouponUsageCounts(
+    couponCode: string,
+    userId: string,
+    now: Date = new Date()
+  ): Promise<CouponUsageCounts> {
+    return this.computeCouponUsageCountsSync(couponCode, userId, now);
+  }
+
+  async listUserCouponRedemptions(userId: string): Promise<CouponRedemptionRecord[]> {
+    return Array.from(this.couponRedemptions.values())
+      .filter((r) => r.userId === userId)
+      .map((r) => structuredClone(r));
+  }
+
+  async listCouponReservations(couponCode: string): Promise<CouponReservationRecord[]> {
+    const normalized = normalizeCouponCode(couponCode);
+    return Array.from(this.couponReservations.values())
+      .filter((r) => r.couponId === normalized)
+      .map((r) => structuredClone(r));
+  }
+
+  async listCouponRedemptions(couponCode: string): Promise<CouponRedemptionRecord[]> {
+    const normalized = normalizeCouponCode(couponCode);
+    return Array.from(this.couponRedemptions.values())
+      .filter((r) => r.couponId === normalized)
+      .map((r) => structuredClone(r));
+  }
+
+  async reserveCouponAtomically(input: ReserveCouponInput): Promise<ReserveCouponOutcome> {
+    const now = input.now ?? new Date();
+    const nowIso = now.toISOString();
+    const normalized = normalizeCouponCode(input.couponCode);
+    const coupon = this.coupons.get(normalized);
+
+    if (!coupon) {
+      return {
+        ok: false,
+        code: 'COUPON_NOT_FOUND',
+        message: 'Cupom não encontrado.',
+      };
+    }
+    if (!coupon.active) {
+      return {
+        ok: false,
+        code: 'COUPON_INACTIVE',
+        message: 'Este cupom está inativo e não pode ser utilizado.',
+      };
+    }
+
+    // Execução estritamente síncrona entre leitura de cota e escrita para garantir atomicidade real
+    const counts = this.computeCouponUsageCountsSync(normalized, input.userId, now);
+    const totalUsedOrReserved = counts.totalConfirmed + counts.totalActiveReservations;
+    const userUsedOrReserved = counts.userConfirmed + counts.userActiveReservations;
+
+    if (
+      typeof coupon.maxTotalUses === 'number' &&
+      coupon.maxTotalUses >= 0 &&
+      totalUsedOrReserved >= coupon.maxTotalUses
+    ) {
+      return {
+        ok: false,
+        code: 'COUPON_TOTAL_LIMIT_REACHED',
+        message: 'Este cupom atingiu o limite máximo de utilizações disponíveis.',
+      };
+    }
+
+    if (
+      typeof coupon.maxUsesPerUser === 'number' &&
+      coupon.maxUsesPerUser >= 0 &&
+      userUsedOrReserved >= coupon.maxUsesPerUser
+    ) {
+      return {
+        ok: false,
+        code: 'COUPON_USER_LIMIT_REACHED',
+        message: 'Você já atingiu o limite de utilizações permitido para este cupom.',
+      };
+    }
+
+    const ttlMs = input.ttlMs ?? DEFAULT_CHECKOUT_RESERVATION_TTL_MS;
+    const reservationId = `res_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    const reservation: CouponReservationRecord = sanitizeForFirestore({
+      id: reservationId,
+      couponId: normalized,
+      couponCode: normalized,
+      userId: input.userId,
+      planId: input.planId,
+      billingCycle: input.billingCycle,
+      status: 'reserved',
+      asaasSubscriptionId: null,
+      asaasPaymentId: null,
+      originalAmount: input.originalAmount,
+      discountAmount: input.discountAmount,
+      finalAmount: input.finalAmount,
+      durationType: input.durationType,
+      durationCycles: input.durationCycles,
+      expiresAt: new Date(now.getTime() + ttlMs).toISOString(),
+      confirmedAt: null,
+      releasedAt: null,
+      releaseReason: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    this.couponReservations.set(reservationId, structuredClone(reservation));
+    return { ok: true, reservation };
+  }
+
+  async attachAsaasToCouponReservation(
+    reservationId: string,
+    params: { asaasSubscriptionId: string; asaasPaymentId?: string | null; expiresAt?: string }
+  ): Promise<CouponReservationRecord | null> {
+    const existing = this.couponReservations.get(reservationId);
+    if (!existing) return null;
+    const updated: CouponReservationRecord = sanitizeForFirestore({
+      ...existing,
+      asaasSubscriptionId: params.asaasSubscriptionId,
+      asaasPaymentId: params.asaasPaymentId ?? existing.asaasPaymentId ?? null,
+      expiresAt: params.expiresAt ?? existing.expiresAt,
+      updatedAt: new Date().toISOString(),
+    });
+    this.couponReservations.set(reservationId, structuredClone(updated));
+    return structuredClone(updated);
+  }
+
+  async confirmCouponReservationAtomically(params: {
+    reservationId: string;
+    asaasSubscriptionId: string;
+    asaasPaymentId: string;
+    now?: Date;
+  }): Promise<{
+    confirmed: boolean;
+    alreadyConfirmed: boolean;
+    redemption: CouponRedemptionRecord | null;
+  }> {
+    const nowIso = (params.now ?? new Date()).toISOString();
+    const redemptionId = `red_${params.reservationId}`;
+    const existingRedemption = this.couponRedemptions.get(redemptionId);
+    if (existingRedemption) {
+      return {
+        confirmed: true,
+        alreadyConfirmed: true,
+        redemption: structuredClone(existingRedemption),
+      };
+    }
+
+    const reservation = this.couponReservations.get(params.reservationId);
+    if (!reservation) {
+      return { confirmed: false, alreadyConfirmed: false, redemption: null };
+    }
+
+    const coupon = this.coupons.get(reservation.couponId);
+    const redemption: CouponRedemptionRecord = sanitizeForFirestore({
+      id: redemptionId,
+      couponId: reservation.couponId,
+      couponCode: reservation.couponCode,
+      userId: reservation.userId,
+      reservationId: reservation.id,
+      asaasSubscriptionId: params.asaasSubscriptionId,
+      asaasPaymentId: params.asaasPaymentId,
+      planId: reservation.planId,
+      billingCycle: reservation.billingCycle,
+      discountType: coupon?.discountType ?? 'FIXED_AMOUNT',
+      discountValue: coupon?.discountValue ?? reservation.discountAmount,
+      durationType: reservation.durationType,
+      durationCycles: reservation.durationCycles ?? null,
+      originalAmount: reservation.originalAmount,
+      discountAmount: reservation.discountAmount,
+      finalAmount: reservation.finalAmount,
+      status: 'confirmed',
+      confirmedAt: nowIso,
+      canceledAt: null,
+      refundedAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    this.couponRedemptions.set(redemptionId, structuredClone(redemption));
+    this.couponReservations.set(reservation.id, {
+      ...reservation,
+      status: 'confirmed',
+      asaasSubscriptionId: params.asaasSubscriptionId,
+      asaasPaymentId: params.asaasPaymentId,
+      confirmedAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    if (coupon) {
+      this.coupons.set(coupon.id, {
+        ...coupon,
+        totalConfirmedUses: (coupon.totalConfirmedUses ?? 0) + 1,
+        updatedAt: nowIso,
+      });
+    }
+
+    return { confirmed: true, alreadyConfirmed: false, redemption };
+  }
+
+  async releaseCouponReservationAtomically(
+    reservationId: string,
+    reason: string,
+    now: Date = new Date()
+  ): Promise<boolean> {
+    const existing = this.couponReservations.get(reservationId);
+    if (!existing || existing.status !== 'reserved') {
+      return false;
+    }
+    const nowIso = now.toISOString();
+    this.couponReservations.set(reservationId, {
+      ...existing,
+      status: 'released',
+      releasedAt: nowIso,
+      releaseReason: reason,
+      updatedAt: nowIso,
+    });
+    return true;
+  }
+
+  async markCouponRedemptionRetained(params: {
+    redemptionId?: string | null;
+    reservationId?: string | null;
+    asaasSubscriptionId?: string | null;
+    retentionStatus: 'canceled_retained' | 'refunded_retained';
+    now?: Date;
+  }): Promise<CouponRedemptionRecord | null> {
+    const nowIso = (params.now ?? new Date()).toISOString();
+    let target: CouponRedemptionRecord | undefined;
+
+    if (params.redemptionId) {
+      target = this.couponRedemptions.get(params.redemptionId);
+    }
+    if (!target && params.reservationId) {
+      target = this.couponRedemptions.get(`red_${params.reservationId}`);
+    }
+    if (!target && params.asaasSubscriptionId) {
+      target = Array.from(this.couponRedemptions.values()).find(
+        (r) => r.asaasSubscriptionId === params.asaasSubscriptionId
+      );
+    }
+    if (!target) return null;
+
+    const updated: CouponRedemptionRecord = sanitizeForFirestore({
+      ...target,
+      status: params.retentionStatus,
+      canceledAt:
+        params.retentionStatus === 'canceled_retained' ? target.canceledAt || nowIso : target.canceledAt || null,
+      refundedAt:
+        params.retentionStatus === 'refunded_retained' ? target.refundedAt || nowIso : target.refundedAt || null,
+      updatedAt: nowIso,
+    });
+
+    this.couponRedemptions.set(updated.id, structuredClone(updated));
+    return structuredClone(updated);
+  }
+
+  async expireStaleCouponReservations(now: Date = new Date()): Promise<number> {
+    return this.expireStaleReservationsInMemory(now);
   }
 }
 
@@ -379,6 +795,465 @@ export class FirestoreAdminBillingStore implements BillingStore {
         return deleted;
       },
       (mem) => mem.deleteUserBillingData(uid)
+    );
+  }
+
+  async getCouponByCode(code: string): Promise<CouponRecord | null> {
+    const normalized = normalizeCouponCode(code);
+    if (!normalized) return null;
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db.doc(`coupons/${normalized}`).get();
+        if (!snap.exists) return null;
+        return snap.data() as CouponRecord;
+      },
+      (mem) => mem.getCouponByCode(normalized)
+    );
+  }
+
+  async saveCoupon(coupon: CouponRecord): Promise<void> {
+    const normalized = normalizeCouponCode(coupon.code || coupon.id);
+    const clean = sanitizeForFirestore({
+      ...coupon,
+      id: normalized,
+      code: normalized,
+    });
+    return this.runWithFallback(
+      async () => {
+        await this.db.doc(`coupons/${normalized}`).set(clean, { merge: false });
+      },
+      (mem) => mem.saveCoupon(clean)
+    );
+  }
+
+  async getCouponUsageCounts(
+    couponCode: string,
+    userId: string,
+    now: Date = new Date()
+  ): Promise<CouponUsageCounts> {
+    const normalized = normalizeCouponCode(couponCode);
+    const nowMs = now.getTime();
+    return this.runWithFallback(
+      async () => {
+        const [redSnap, resSnap] = await Promise.all([
+          this.db.collection('couponRedemptions').where('couponId', '==', normalized).get(),
+          this.db
+            .collection('couponReservations')
+            .where('couponId', '==', normalized)
+            .where('status', '==', 'reserved')
+            .get(),
+        ]);
+
+        let totalConfirmed = 0;
+        let userConfirmed = 0;
+        for (const doc of redSnap.docs) {
+          const data = doc.data() as CouponRedemptionRecord;
+          totalConfirmed += 1;
+          if (data.userId === userId) {
+            userConfirmed += 1;
+          }
+        }
+
+        let totalActiveReservations = 0;
+        let userActiveReservations = 0;
+        for (const doc of resSnap.docs) {
+          const data = doc.data() as CouponReservationRecord;
+          if (Date.parse(data.expiresAt) > nowMs) {
+            totalActiveReservations += 1;
+            if (data.userId === userId) {
+              userActiveReservations += 1;
+            }
+          }
+        }
+
+        return {
+          totalConfirmed,
+          totalActiveReservations,
+          userConfirmed,
+          userActiveReservations,
+        };
+      },
+      (mem) => mem.getCouponUsageCounts(normalized, userId, now)
+    );
+  }
+
+  async listUserCouponRedemptions(userId: string): Promise<CouponRedemptionRecord[]> {
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db
+          .collection('couponRedemptions')
+          .where('userId', '==', userId)
+          .limit(100)
+          .get();
+        return snap.docs.map((d) => d.data() as CouponRedemptionRecord);
+      },
+      (mem) => mem.listUserCouponRedemptions(userId)
+    );
+  }
+
+  async listCouponReservations(couponCode: string): Promise<CouponReservationRecord[]> {
+    const normalized = normalizeCouponCode(couponCode);
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db
+          .collection('couponReservations')
+          .where('couponId', '==', normalized)
+          .limit(200)
+          .get();
+        return snap.docs.map((d) => d.data() as CouponReservationRecord);
+      },
+      (mem) => mem.listCouponReservations(normalized)
+    );
+  }
+
+  async listCouponRedemptions(couponCode: string): Promise<CouponRedemptionRecord[]> {
+    const normalized = normalizeCouponCode(couponCode);
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db
+          .collection('couponRedemptions')
+          .where('couponId', '==', normalized)
+          .limit(200)
+          .get();
+        return snap.docs.map((d) => d.data() as CouponRedemptionRecord);
+      },
+      (mem) => mem.listCouponRedemptions(normalized)
+    );
+  }
+
+  async reserveCouponAtomically(input: ReserveCouponInput): Promise<ReserveCouponOutcome> {
+    const now = input.now ?? new Date();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+    const normalized = normalizeCouponCode(input.couponCode);
+    const ttlMs = input.ttlMs ?? DEFAULT_CHECKOUT_RESERVATION_TTL_MS;
+
+    return this.runWithFallback(
+      async () => {
+        return this.db.runTransaction(async (tx) => {
+          const couponRef = this.db.doc(`coupons/${normalized}`);
+          const couponSnap = await tx.get(couponRef);
+          if (!couponSnap.exists) {
+            return {
+              ok: false as const,
+              code: 'COUPON_NOT_FOUND' as const,
+              message: 'Cupom não encontrado.',
+            };
+          }
+
+          const coupon = couponSnap.data() as CouponRecord;
+          if (!coupon.active) {
+            return {
+              ok: false as const,
+              code: 'COUPON_INACTIVE' as const,
+              message: 'Este cupom está inativo e não pode ser utilizado.',
+            };
+          }
+
+          const redQuery = this.db.collection('couponRedemptions').where('couponId', '==', normalized);
+          const resQuery = this.db
+            .collection('couponReservations')
+            .where('couponId', '==', normalized)
+            .where('status', '==', 'reserved');
+
+          const [redSnap, resSnap] = await Promise.all([tx.get(redQuery), tx.get(resQuery)]);
+
+          let totalConfirmed = 0;
+          let userConfirmed = 0;
+          for (const doc of redSnap.docs) {
+            const data = doc.data() as CouponRedemptionRecord;
+            totalConfirmed += 1;
+            if (data.userId === input.userId) {
+              userConfirmed += 1;
+            }
+          }
+
+          let totalActiveReservations = 0;
+          let userActiveReservations = 0;
+          for (const doc of resSnap.docs) {
+            const data = doc.data() as CouponReservationRecord;
+            if (Date.parse(data.expiresAt) <= nowMs) {
+              tx.update(doc.ref, {
+                status: 'expired',
+                releasedAt: nowIso,
+                releaseReason: 'reservation_expired',
+                updatedAt: nowIso,
+              });
+            } else {
+              totalActiveReservations += 1;
+              if (data.userId === input.userId) {
+                userActiveReservations += 1;
+              }
+            }
+          }
+
+          if (
+            typeof coupon.maxTotalUses === 'number' &&
+            coupon.maxTotalUses >= 0 &&
+            totalConfirmed + totalActiveReservations >= coupon.maxTotalUses
+          ) {
+            return {
+              ok: false as const,
+              code: 'COUPON_TOTAL_LIMIT_REACHED' as const,
+              message: 'Este cupom atingiu o limite máximo de utilizações disponíveis.',
+            };
+          }
+
+          if (
+            typeof coupon.maxUsesPerUser === 'number' &&
+            coupon.maxUsesPerUser >= 0 &&
+            userConfirmed + userActiveReservations >= coupon.maxUsesPerUser
+          ) {
+            return {
+              ok: false as const,
+              code: 'COUPON_USER_LIMIT_REACHED' as const,
+              message: 'Você já atingiu o limite de utilizações permitido para este cupom.',
+            };
+          }
+
+          const reservationId = `res_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+          const reservation: CouponReservationRecord = sanitizeForFirestore({
+            id: reservationId,
+            couponId: normalized,
+            couponCode: normalized,
+            userId: input.userId,
+            planId: input.planId,
+            billingCycle: input.billingCycle,
+            status: 'reserved',
+            asaasSubscriptionId: null,
+            asaasPaymentId: null,
+            originalAmount: input.originalAmount,
+            discountAmount: input.discountAmount,
+            finalAmount: input.finalAmount,
+            durationType: input.durationType,
+            durationCycles: input.durationCycles,
+            expiresAt: new Date(nowMs + ttlMs).toISOString(),
+            confirmedAt: null,
+            releasedAt: null,
+            releaseReason: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+
+          tx.create(this.db.doc(`couponReservations/${reservationId}`), reservation);
+          return { ok: true as const, reservation };
+        });
+      },
+      (mem) => mem.reserveCouponAtomically(input)
+    );
+  }
+
+  async attachAsaasToCouponReservation(
+    reservationId: string,
+    params: { asaasSubscriptionId: string; asaasPaymentId?: string | null; expiresAt?: string }
+  ): Promise<CouponReservationRecord | null> {
+    return this.runWithFallback(
+      async () => {
+        const ref = this.db.doc(`couponReservations/${reservationId}`);
+        const snap = await ref.get();
+        if (!snap.exists) return null;
+        const existing = snap.data() as CouponReservationRecord;
+        const updated: CouponReservationRecord = sanitizeForFirestore({
+          ...existing,
+          asaasSubscriptionId: params.asaasSubscriptionId,
+          asaasPaymentId: params.asaasPaymentId ?? existing.asaasPaymentId ?? null,
+          expiresAt: params.expiresAt ?? existing.expiresAt,
+          updatedAt: new Date().toISOString(),
+        });
+        await ref.set(updated, { merge: false });
+        return updated;
+      },
+      (mem) => mem.attachAsaasToCouponReservation(reservationId, params)
+    );
+  }
+
+  async confirmCouponReservationAtomically(params: {
+    reservationId: string;
+    asaasSubscriptionId: string;
+    asaasPaymentId: string;
+    now?: Date;
+  }): Promise<{
+    confirmed: boolean;
+    alreadyConfirmed: boolean;
+    redemption: CouponRedemptionRecord | null;
+  }> {
+    const nowIso = (params.now ?? new Date()).toISOString();
+    const redemptionId = `red_${params.reservationId}`;
+
+    return this.runWithFallback(
+      async () => {
+        return this.db.runTransaction(async (tx) => {
+          const redRef = this.db.doc(`couponRedemptions/${redemptionId}`);
+          const resRef = this.db.doc(`couponReservations/${params.reservationId}`);
+
+          const [redSnap, resSnap] = await Promise.all([tx.get(redRef), tx.get(resRef)]);
+          if (redSnap.exists) {
+            return {
+              confirmed: true,
+              alreadyConfirmed: true,
+              redemption: redSnap.data() as CouponRedemptionRecord,
+            };
+          }
+          if (!resSnap.exists) {
+            return { confirmed: false, alreadyConfirmed: false, redemption: null };
+          }
+
+          const reservation = resSnap.data() as CouponReservationRecord;
+          const couponRef = this.db.doc(`coupons/${reservation.couponId}`);
+          const couponSnap = await tx.get(couponRef);
+          const coupon = couponSnap.exists ? (couponSnap.data() as CouponRecord) : null;
+
+          const redemption: CouponRedemptionRecord = sanitizeForFirestore({
+            id: redemptionId,
+            couponId: reservation.couponId,
+            couponCode: reservation.couponCode,
+            userId: reservation.userId,
+            reservationId: reservation.id,
+            asaasSubscriptionId: params.asaasSubscriptionId,
+            asaasPaymentId: params.asaasPaymentId,
+            planId: reservation.planId,
+            billingCycle: reservation.billingCycle,
+            discountType: coupon?.discountType ?? 'FIXED_AMOUNT',
+            discountValue: coupon?.discountValue ?? reservation.discountAmount,
+            durationType: reservation.durationType,
+            durationCycles: reservation.durationCycles ?? null,
+            originalAmount: reservation.originalAmount,
+            discountAmount: reservation.discountAmount,
+            finalAmount: reservation.finalAmount,
+            status: 'confirmed',
+            confirmedAt: nowIso,
+            canceledAt: null,
+            refundedAt: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+
+          tx.create(redRef, redemption);
+          tx.update(resRef, {
+            status: 'confirmed',
+            asaasSubscriptionId: params.asaasSubscriptionId,
+            asaasPaymentId: params.asaasPaymentId,
+            confirmedAt: nowIso,
+            updatedAt: nowIso,
+          });
+
+          if (coupon) {
+            tx.update(couponRef, {
+              totalConfirmedUses: (coupon.totalConfirmedUses ?? 0) + 1,
+              updatedAt: nowIso,
+            });
+          }
+
+          return { confirmed: true, alreadyConfirmed: false, redemption };
+        });
+      },
+      (mem) => mem.confirmCouponReservationAtomically(params)
+    );
+  }
+
+  async releaseCouponReservationAtomically(
+    reservationId: string,
+    reason: string,
+    now: Date = new Date()
+  ): Promise<boolean> {
+    const nowIso = now.toISOString();
+    return this.runWithFallback(
+      async () => {
+        return this.db.runTransaction(async (tx) => {
+          const ref = this.db.doc(`couponReservations/${reservationId}`);
+          const snap = await tx.get(ref);
+          if (!snap.exists) return false;
+          const data = snap.data() as CouponReservationRecord;
+          if (data.status !== 'reserved') return false;
+          tx.update(ref, {
+            status: 'released',
+            releasedAt: nowIso,
+            releaseReason: reason,
+            updatedAt: nowIso,
+          });
+          return true;
+        });
+      },
+      (mem) => mem.releaseCouponReservationAtomically(reservationId, reason, now)
+    );
+  }
+
+  async markCouponRedemptionRetained(params: {
+    redemptionId?: string | null;
+    reservationId?: string | null;
+    asaasSubscriptionId?: string | null;
+    retentionStatus: 'canceled_retained' | 'refunded_retained';
+    now?: Date;
+  }): Promise<CouponRedemptionRecord | null> {
+    const nowIso = (params.now ?? new Date()).toISOString();
+    return this.runWithFallback(
+      async () => {
+        let targetRef =
+          params.redemptionId
+            ? this.db.doc(`couponRedemptions/${params.redemptionId}`)
+            : params.reservationId
+              ? this.db.doc(`couponRedemptions/red_${params.reservationId}`)
+              : null;
+
+        let targetSnap = targetRef ? await targetRef.get() : null;
+        if ((!targetSnap || !targetSnap.exists) && params.asaasSubscriptionId) {
+          const qSnap = await this.db
+            .collection('couponRedemptions')
+            .where('asaasSubscriptionId', '==', params.asaasSubscriptionId)
+            .limit(1)
+            .get();
+          if (!qSnap.empty) {
+            targetSnap = qSnap.docs[0];
+            targetRef = targetSnap.ref;
+          }
+        }
+
+        if (!targetSnap || !targetSnap.exists || !targetRef) return null;
+        const target = targetSnap.data() as CouponRedemptionRecord;
+        const updated: CouponRedemptionRecord = sanitizeForFirestore({
+          ...target,
+          status: params.retentionStatus,
+          canceledAt:
+            params.retentionStatus === 'canceled_retained'
+              ? target.canceledAt || nowIso
+              : target.canceledAt || null,
+          refundedAt:
+            params.retentionStatus === 'refunded_retained'
+              ? target.refundedAt || nowIso
+              : target.refundedAt || null,
+          updatedAt: nowIso,
+        });
+        await targetRef.set(updated, { merge: false });
+        return updated;
+      },
+      (mem) => mem.markCouponRedemptionRetained(params)
+    );
+  }
+
+  async expireStaleCouponReservations(now: Date = new Date()): Promise<number> {
+    const nowIso = now.toISOString();
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db
+          .collection('couponReservations')
+          .where('status', '==', 'reserved')
+          .where('expiresAt', '<=', nowIso)
+          .limit(200)
+          .get();
+        if (snap.empty) return 0;
+        const batch = this.db.batch();
+        snap.docs.forEach((doc) => {
+          batch.update(doc.ref, {
+            status: 'expired',
+            releasedAt: nowIso,
+            releaseReason: 'reservation_expired',
+            updatedAt: nowIso,
+          });
+        });
+        await batch.commit();
+        return snap.size;
+      },
+      (mem) => mem.expireStaleCouponReservations(now)
     );
   }
 }

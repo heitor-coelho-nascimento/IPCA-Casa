@@ -988,7 +988,7 @@ service cloud.firestore {
       }
     }
 
-    // 5. Server-Only Asaas Mappings & Webhook Idempotency
+    // 5. Server-Only Asaas Mappings, Webhook Idempotency & Discount Coupons
     match /asaasCustomers/{customerId} {
       allow read, write: if false;
     }
@@ -998,6 +998,18 @@ service cloud.firestore {
     }
 
     match /asaasWebhookEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /coupons/{couponId} {
+      allow read, write: if false;
+    }
+
+    match /couponReservations/{reservationId} {
+      allow read, write: if false;
+    }
+
+    match /couponRedemptions/{redemptionId} {
       allow read, write: if false;
     }
   }

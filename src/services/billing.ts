@@ -1,4 +1,10 @@
-import type { BillingPaymentMethod, BillingPlanId, BillingSnapshot } from '../types';
+import type {
+  BillingPaymentMethod,
+  BillingPlanId,
+  BillingSnapshot,
+  CouponBillingCycle,
+  CouponValidationResponse,
+} from '../types';
 import { getFreshFirebaseIdToken } from '../lib/firebaseAuthOnly';
 
 const PENDING_CHECKOUT_PLAN_KEY = 'ipca_casa_pending_checkout_plan_v1';
@@ -22,6 +28,7 @@ export interface SubscribeRequestPayload {
   planId: BillingPlanId;
   billingType: BillingPaymentMethod;
   acceptedContractTerms: boolean;
+  couponCode?: string;
   customer: {
     name: string;
     email: string;
@@ -130,6 +137,17 @@ export async function fetchBillingHealth(): Promise<BillingHealthInfo> {
 export async function fetchMyBillingSnapshot(): Promise<BillingSnapshot> {
   return authorizedBillingRequest<BillingSnapshot>('/api/billing/me', {
     method: 'GET',
+  });
+}
+
+export async function validateBillingCoupon(payload: {
+  code: string;
+  planId: BillingPlanId;
+  billingCycle?: CouponBillingCycle;
+}): Promise<CouponValidationResponse> {
+  return authorizedBillingRequest<CouponValidationResponse>('/api/billing/coupons/validate', {
+    method: 'POST',
+    body: payload,
   });
 }
 

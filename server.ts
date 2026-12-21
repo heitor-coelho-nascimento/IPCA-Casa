@@ -897,6 +897,29 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     }
   });
 
+  app.post('/api/billing/coupons/validate', checkoutLimiter, async (req, res) => {
+    try {
+      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      if (auth.ok === false) {
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      const body = (req.body || {}) as {
+        code?: unknown;
+        planId?: unknown;
+        billingCycle?: unknown;
+      };
+      const result = await billingService.validateCouponForUser(auth.user.uid, {
+        code: body.code,
+        planId: body.planId,
+        billingCycle: body.billingCycle,
+      });
+      return res.status(200).json(result);
+    } catch (err) {
+      const mapped = mapAsaasErrorToHttp(err);
+      return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
+    }
+  });
+
   app.post('/api/billing/subscribe', checkoutLimiter, async (req, res) => {
     try {
       const auth = await verifyBearerFirebaseAccount(req, fetchFn);

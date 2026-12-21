@@ -274,6 +274,39 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
             </div>
           </div>
 
+          {/* Condição promocional / Cupom contratado */}
+          {subscription.couponContract && (
+            <div className="p-4 rounded-xl bg-[#86f2e4]/15 border border-[#006a61]/25 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-col gap-0.5">
+                <span className="font-mono font-bold text-[#006a61]">
+                  🎟️ Cupom {subscription.couponContract.code} vinculado ao contrato
+                </span>
+                <span className="text-[11px] text-[#45464d]">
+                  {subscription.couponContract.durationLabel} • De{' '}
+                  <span className="line-through">
+                    {formatBRL(subscription.couponContract.originalMonthlyValue)}
+                  </span>{' '}
+                  por{' '}
+                  <strong className="font-mono text-[#0b1c30]">
+                    {formatBRL(subscription.couponContract.discountedMonthlyValue)}/mês
+                  </strong>{' '}
+                  (-{formatBRL(subscription.couponContract.discountAmountPerCycle)})
+                </span>
+              </div>
+              <span className="px-2.5 py-1 rounded bg-[#ffffff] border border-[#006a61]/20 font-mono text-[11px] font-semibold text-[#0b1c30]">
+                {subscription.couponContract.regularPriceRestoredInAsaas
+                  ? 'Valor regular restaurado nos próximos ciclos'
+                  : subscription.couponContract.durationType === 'FOREVER'
+                    ? 'Desconto recorrente ativo'
+                    : `Ciclos com desconto: ${subscription.couponContract.appliedCyclesCount}${
+                        subscription.couponContract.durationCycles
+                          ? `/${subscription.couponContract.durationCycles}`
+                          : ''
+                      }`}
+              </span>
+            </div>
+          )}
+
           {/* Barra de progresso do compromisso anual de 12 meses */}
           {subscription.planId === 'annual' && subscription.maxPayments && (
             <div className="p-4 rounded-xl bg-[#eff4ff]/50 border border-[#dce9ff] flex flex-col gap-2">
@@ -391,7 +424,12 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                       {PAYMENT_METHOD_LABELS[pay.billingType]}
                     </td>
                     <td className="py-2.5 px-3 font-mono font-semibold text-[#0b1c30] tabular-nums">
-                      {formatBRL(pay.value)}
+                      <div>{formatBRL(pay.value)}</div>
+                      {pay.couponCode && typeof pay.discountAmount === 'number' && pay.discountAmount > 0 && (
+                        <div className="text-[10px] font-normal text-[#006a61]">
+                          Cupom {pay.couponCode} (-{formatBRL(pay.discountAmount)})
+                        </div>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 font-mono text-[11px]">
                       <span

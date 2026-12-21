@@ -508,6 +508,28 @@ export class AsaasClient {
     );
   }
 
+  public async updateSubscription(
+    subscriptionId: string,
+    params: {
+      value: number;
+      updatePendingPayments?: boolean;
+      description?: string;
+    }
+  ): Promise<AsaasSubscriptionResponse> {
+    const body: Record<string, unknown> = {
+      value: params.value,
+      updatePendingPayments: params.updatePendingPayments ?? false,
+    };
+    if (params.description) {
+      body.description = params.description;
+    }
+    return this.request<AsaasSubscriptionResponse>(
+      'PUT',
+      `/subscriptions/${encodeURIComponent(subscriptionId)}`,
+      body
+    );
+  }
+
   public async cancelSubscription(subscriptionId: string): Promise<{ deleted?: boolean; id?: string }> {
     return this.request<{ deleted?: boolean; id?: string }>(
       'DELETE',

@@ -12,12 +12,14 @@ import {
   createBillingSubscription,
   fetchMyBillingSnapshot,
   reconcileMySubscription,
+  validateBillingCoupon,
 } from '../services/billing';
 import type {
   BillingPaymentMethod,
   BillingPaymentRecord,
   BillingPlanId,
   BillingSnapshot,
+  CouponValidationResponse,
   UserAccount,
 } from '../types';
 import {
@@ -88,6 +90,12 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [showNewAttemptForm, setShowNewAttemptForm] = useState(false);
 
+  // Estado do cupom de desconto (100% validado e calculado pelo backend)
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<CouponValidationResponse | null>(null);
+  const [validatingCoupon, setValidatingCoupon] = useState(false);
+  const [couponError, setCouponError] = useState<string | null>(null);
+
   // Ajusta método de pagamento automaticamente se trocar para plano que não permite Boleto
   useEffect(() => {
     if (!isPaymentMethodAllowedForPlan(selectedPlanId, billingType)) {
@@ -95,6 +103,44 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     }
     setFormError(null);
   }, [selectedPlanId, billingType]);
+
+  // Revalida automaticamente o cupom aplicado no backend caso o usuário alterne o plano no checkout
+  useEffect(() => {
+    if (!appliedCoupon || appliedCoupon.planId === selectedPlanId) {
+      return;
+    }
+    let cancelled = false;
+    const revalidate = async () => {
+      setValidatingCoupon(true);
+      setCouponError(null);
+      try {
+        const result = await validateBillingCoupon({
+          code: appliedCoupon.code,
+          planId: selectedPlanId,
+        });
+        if (!cancelled) {
+          setAppliedCoupon(result);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAppliedCoupon(null);
+          const msg =
+            err instanceof BillingApiError
+              ? err.message
+              : 'O cupom aplicado não é válido para o plano selecionado e foi removido.';
+          setCouponError(msg);
+        }
+      } finally {
+        if (!cancelled) {
+          setValidatingCoupon(false);
+        }
+      }
+    };
+    void revalidate();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPlanId, appliedCoupon]);
 
   // Limpa campos sensíveis do cartão ao desmontar o checkout
   useEffect(() => {
@@ -168,6 +214,44 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     } catch {
       onNotify?.('error', 'Não foi possível copiar automaticamente. Selecione e copie o código.');
     }
+  };
+
+  const handleApplyCoupon = async () => {
+    const normalized = couponInput.trim().toUpperCase();
+    setCouponError(null);
+
+    if (!normalized) {
+      setCouponError('Digite o código do cupom para validar.');
+      return;
+    }
+
+    setValidatingCoupon(true);
+    try {
+      const validated = await validateBillingCoupon({
+        code: normalized,
+        planId: selectedPlanId,
+      });
+      setAppliedCoupon(validated);
+      setCouponInput(validated.code);
+      setCouponError(null);
+      onNotify?.('success', validated.message);
+    } catch (err) {
+      setAppliedCoupon(null);
+      const msg =
+        err instanceof BillingApiError
+          ? err.message
+          : 'Não foi possível validar este cupom no momento.';
+      setCouponError(msg);
+    } finally {
+      setValidatingCoupon(false);
+    }
+  };
+
+  const handleRemoveCoupon = () => {
+    setAppliedCoupon(null);
+    setCouponInput('');
+    setCouponError(null);
+    onNotify?.('info', 'Cupom removido do resumo da contratação.');
   };
 
   const handleReconcile = async () => {
@@ -263,6 +347,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         planId: selectedPlanId,
         billingType,
         acceptedContractTerms: true,
+        couponCode: appliedCoupon?.code,
         customer: {
           name: holderName.trim(),
           email: currentUser.email,
@@ -282,10 +367,13 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             : undefined,
       });
 
-      // Limpa imediatamente os campos do cartão após envio
+      // Limpa imediatamente os campos do cartão e o cupom temporário após envio
       setCardNumber('');
       setCardCvv('');
       setCardExpiry('');
+      setAppliedCoupon(null);
+      setCouponInput('');
+      setCouponError(null);
 
       setShowNewAttemptForm(false);
       onSnapshotUpdated(snapshot);
@@ -468,10 +556,17 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                   <strong className="text-[#0b1c30]">{currentSubscription?.planName}</strong>
                 </div>
                 <div>
-                  <span className="text-[#76777d] block">Valor da Mensalidade</span>
+                  <span className="text-[#76777d] block">Valor da Cobrança</span>
                   <strong className="font-mono text-[#0b1c30] tabular-nums">
                     {formatBRL(latestPendingPayment.value)}
                   </strong>
+                  {typeof latestPendingPayment.originalValue === 'number' &&
+                    typeof latestPendingPayment.discountAmount === 'number' &&
+                    latestPendingPayment.discountAmount > 0 && (
+                      <span className="block text-[11px] text-[#006a61] font-mono">
+                        De {formatBRL(latestPendingPayment.originalValue)} (-{formatBRL(latestPendingPayment.discountAmount)})
+                      </span>
+                    )}
                 </div>
                 <div>
                   <span className="text-[#76777d] block">Vencimento</span>
@@ -479,6 +574,16 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                     {formatIsoDateBR(latestPendingPayment.dueDate)}
                   </strong>
                 </div>
+                {currentSubscription?.couponContract && (
+                  <div className="sm:col-span-3 pt-2 border-t border-[#dce9ff] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-mono font-semibold text-[#006a61]">
+                      🎟️ Cupom aplicado: {currentSubscription.couponContract.code}
+                    </span>
+                    <span className="text-[#45464d]">
+                      {currentSubscription.couponContract.durationLabel}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {latestPendingPayment.billingType === 'PIX' && (
@@ -956,13 +1061,15 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
 
               <button
                 type="submit"
-                disabled={submitting || isAlreadySubscribed}
+                disabled={submitting || isAlreadySubscribed || validatingCoupon}
                 className="h-12 px-6 rounded-xl bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-sm font-mono font-bold transition-all shadow-md cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
               >
                 <span>
                   {submitting
                     ? 'Processando com o Asaas...'
-                    : `Contratar ${plan.name} • ${formatBRL(plan.monthlyPrice)}/mês`}
+                    : `Contratar ${plan.name} • ${formatBRL(
+                        appliedCoupon ? appliedCoupon.finalAmount : plan.monthlyPrice
+                      )}/mês`}
                 </span>
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                   lock
@@ -972,7 +1079,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
           )}
         </section>
 
-        {/* Coluna Direita: Resumo Comercial Transparente */}
+        {/* Coluna Direita: Resumo Comercial Transparente + Cupom de Desconto */}
         <aside className="lg:col-span-5 bg-[#ffffff] rounded-3xl p-6 sm:p-7 border border-[#eff4ff] shadow-sm flex flex-col gap-5">
           <div className="pb-4 border-b border-[#eff4ff]">
             <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#006a61]">
@@ -982,13 +1089,146 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             <p className="text-xs text-[#45464d] mt-1">{plan.tagline}</p>
           </div>
 
-          <div className="flex flex-col gap-2.5 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-[#76777d]">Valor mensal</span>
-              <span className="font-mono text-lg font-extrabold text-[#0b1c30] tabular-nums">
-                {formatBRL(plan.monthlyPrice)}/mês
-              </span>
+          {/* Campo de Cupom de Desconto (validação exclusiva no backend) */}
+          {!alreadyHasAccess && !showPendingPaymentStep && (
+            <div className="p-4 rounded-2xl bg-[#f8f9ff] border border-[#dce9ff] flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="checkout-coupon-code"
+                  className="text-xs font-mono font-bold uppercase tracking-wider text-[#0b1c30]"
+                >
+                  🎟️ Cupom de desconto
+                </label>
+                {appliedCoupon && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveCoupon}
+                    disabled={submitting}
+                    className="text-[11px] font-mono font-semibold text-[#ba1a1a] hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    Remover cupom
+                  </button>
+                )}
+              </div>
+
+              {!appliedCoupon ? (
+                <div className="flex gap-2">
+                  <input
+                    id="checkout-coupon-code"
+                    type="text"
+                    maxLength={40}
+                    value={couponInput}
+                    disabled={validatingCoupon || submitting || isAlreadySubscribed}
+                    onChange={(e) => {
+                      setCouponInput(e.target.value.toUpperCase());
+                      if (couponError) setCouponError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleApplyCoupon();
+                      }
+                    }}
+                    placeholder="Digite seu código"
+                    aria-label="Código do cupom de desconto"
+                    className="flex-1 h-10 px-3 rounded-lg border border-[#c6c6cd] bg-[#ffffff] font-mono text-xs uppercase text-[#0b1c30] focus:outline-none focus:border-[#000000] disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleApplyCoupon()}
+                    disabled={validatingCoupon || submitting || isAlreadySubscribed}
+                    className="h-10 px-4 rounded-lg bg-[#0b1c30] hover:bg-[#213145] text-[#ffffff] font-mono text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    {validatingCoupon ? 'Validando...' : 'Aplicar'}
+                  </button>
+                </div>
+              ) : (
+                <div
+                  role="status"
+                  className="p-3 rounded-xl bg-[#86f2e4]/25 border border-[#006a61]/30 flex flex-col gap-1 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="font-mono text-[#006a61]">
+                      Cupom {appliedCoupon.code} aplicado
+                    </strong>
+                    <span className="font-mono font-bold text-[#006a61] tabular-nums">
+                      -{formatBRL(appliedCoupon.discountAmount)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#0b1c30] leading-relaxed">
+                    {appliedCoupon.durationLabel}
+                  </p>
+                </div>
+              )}
+
+              {couponError && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-lg bg-[#ffdad6]/50 border border-[#ba1a1a]/30 text-[11px] font-mono text-[#ba1a1a] leading-relaxed"
+                >
+                  {couponError}
+                </div>
+              )}
             </div>
+          )}
+
+          <div className="flex flex-col gap-2.5 text-xs">
+            {appliedCoupon ? (
+              <>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#76777d]">Preço original</span>
+                  <span className="font-mono text-sm text-[#76777d] line-through tabular-nums">
+                    {formatBRL(appliedCoupon.originalAmount)}/mês
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between text-[#006a61] font-semibold">
+                  <span>Desconto ({appliedCoupon.code})</span>
+                  <span className="font-mono tabular-nums">
+                    - {formatBRL(appliedCoupon.discountAmount)}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-[#eff4ff]">
+                  <span className="font-semibold text-[#0b1c30]">Valor final atualizado</span>
+                  <span className="font-mono text-lg font-extrabold text-[#006a61] tabular-nums">
+                    {formatBRL(appliedCoupon.finalAmount)}/mês
+                  </span>
+                </div>
+
+                <div className="flex items-start justify-between gap-2 text-[11px] text-[#45464d]">
+                  <span className="text-[#76777d] shrink-0">Duração do desconto</span>
+                  <span className="text-right font-semibold text-[#0b1c30]">
+                    {appliedCoupon.durationLabel}
+                  </span>
+                </div>
+
+                {appliedCoupon.durationType !== 'FOREVER' && (
+                  <div className="flex items-center justify-between text-[11px] text-[#45464d]">
+                    <span className="text-[#76777d]">Após o período promocional</span>
+                    <span className="font-mono tabular-nums text-[#0b1c30]">
+                      {formatBRL(appliedCoupon.regularRenewalAmount)}/mês
+                    </span>
+                  </div>
+                )}
+
+                {plan.id === 'annual' && appliedCoupon.totalCommitmentWithCoupon !== null && (
+                  <div className="flex items-center justify-between text-[11px] text-[#45464d]">
+                    <span className="text-[#76777d]">Total estimado (12 meses)</span>
+                    <span className="font-mono font-semibold text-[#0b1c30] tabular-nums">
+                      {formatBRL(appliedCoupon.totalCommitmentWithCoupon)}
+                    </span>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="flex items-center justify-between">
+                <span className="text-[#76777d]">Valor mensal</span>
+                <span className="font-mono text-lg font-extrabold text-[#0b1c30] tabular-nums">
+                  {formatBRL(plan.monthlyPrice)}/mês
+                </span>
+              </div>
+            )}
 
             <div className="flex items-center justify-between">
               <span className="text-[#76777d]">Ciclo de cobrança</span>
@@ -1004,7 +1244,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
 
             {plan.id === 'annual' && (
               <div className="flex items-center justify-between text-[#006a61] font-semibold">
-                <span>Economia em 12 meses</span>
+                <span>Economia do plano anual (12 meses)</span>
                 <span className="font-mono tabular-nums">+ {formatBRL(plan.annualSavingsVsMonthly)}</span>
               </div>
             )}

@@ -1012,6 +1012,121 @@ export interface SubscriptionHistoryEntry {
   detail: string;
 }
 
+export type CouponDiscountType = 'PERCENTAGE' | 'FIXED_AMOUNT';
+export type CouponDurationType = 'FIRST_CYCLE' | 'FOREVER' | 'LIMITED_CYCLES';
+export type CouponBillingCycle = 'MONTHLY' | 'ANNUAL';
+export type CouponCustomerEligibility = 'ALL' | 'NEW_CUSTOMERS_ONLY' | 'EXISTING_CUSTOMERS_ONLY';
+export type CouponReservationStatus = 'reserved' | 'confirmed' | 'released' | 'expired';
+export type CouponRedemptionStatus = 'confirmed' | 'canceled_retained' | 'refunded_retained';
+
+export interface CouponRecord {
+  id: string;
+  code: string;
+  description?: string | null;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  startsAt?: string | null;
+  expiresAt?: string | null;
+  active: boolean;
+  maxTotalUses?: number | null;
+  maxUsesPerUser?: number | null;
+  applicablePlanIds: BillingPlanId[];
+  eligibleCycles: CouponBillingCycle[];
+  customerEligibility: CouponCustomerEligibility;
+  combinableWithPromotions: boolean;
+  durationType: CouponDurationType;
+  durationCycles?: number | null;
+  totalConfirmedUses?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CouponReservationRecord {
+  id: string;
+  couponId: string;
+  couponCode: string;
+  userId: string;
+  planId: BillingPlanId;
+  billingCycle: CouponBillingCycle;
+  status: CouponReservationStatus;
+  asaasSubscriptionId?: string | null;
+  asaasPaymentId?: string | null;
+  originalAmount: number;
+  discountAmount: number;
+  finalAmount: number;
+  durationType: CouponDurationType;
+  durationCycles?: number | null;
+  expiresAt: string;
+  confirmedAt?: string | null;
+  releasedAt?: string | null;
+  releaseReason?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CouponRedemptionRecord {
+  id: string;
+  couponId: string;
+  couponCode: string;
+  userId: string;
+  reservationId: string;
+  asaasSubscriptionId: string;
+  asaasPaymentId: string;
+  planId: BillingPlanId;
+  billingCycle: CouponBillingCycle;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  durationType: CouponDurationType;
+  durationCycles?: number | null;
+  originalAmount: number;
+  discountAmount: number;
+  finalAmount: number;
+  status: CouponRedemptionStatus;
+  confirmedAt: string;
+  canceledAt?: string | null;
+  refundedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AppliedCouponContract {
+  couponId: string;
+  code: string;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  durationType: CouponDurationType;
+  durationCycles?: number | null;
+  durationLabel: string;
+  originalMonthlyValue: number;
+  discountedMonthlyValue: number;
+  discountAmountPerCycle: number;
+  appliedCyclesCount: number;
+  regularPriceRestoredInAsaas: boolean;
+  regularPriceRestoredAt?: string | null;
+  reservationId: string;
+  redemptionId?: string | null;
+  redemptionStatus: 'reserved' | 'confirmed' | 'released' | 'canceled_retained' | 'refunded_retained';
+  contractedAt: string;
+}
+
+export interface CouponValidationResponse {
+  valid: boolean;
+  code: string;
+  planId: BillingPlanId;
+  billingCycle: CouponBillingCycle;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  durationType: CouponDurationType;
+  durationCycles: number | null;
+  durationLabel: string;
+  originalAmount: number;
+  discountAmount: number;
+  finalAmount: number;
+  regularRenewalAmount: number;
+  totalCommitmentWithCoupon: number | null;
+  message: string;
+}
+
 export interface BillingPaymentRecord {
   id: string;
   userId: string;
@@ -1020,6 +1135,9 @@ export interface BillingPaymentRecord {
   planId: BillingPlanId;
   cycleNumber?: number | null;
   value: number;
+  originalValue?: number | null;
+  discountAmount?: number | null;
+  couponCode?: string | null;
   billingType: BillingPaymentMethod;
   status: BillingPaymentStatus;
   dueDate: string;
@@ -1043,6 +1161,7 @@ export interface SubscriptionRecord {
   planId: BillingPlanId;
   planName: string;
   monthlyValue: number;
+  originalMonthlyValue?: number | null;
   totalCommitment?: number | null;
   billingType: BillingPaymentMethod;
   cycle: 'MONTHLY';
@@ -1061,6 +1180,7 @@ export interface SubscriptionRecord {
   termsAcceptedAt: string;
   cardBrand?: string | null;
   cardLast4?: string | null;
+  couponContract?: AppliedCouponContract | null;
   history: SubscriptionHistoryEntry[];
   createdAt: string;
   updatedAt: string;
@@ -1082,5 +1202,6 @@ export interface BillingSnapshot {
   environment: BillingEnvironment;
   asaasConfigured: boolean;
 }
+
 
 

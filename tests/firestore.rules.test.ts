@@ -52,6 +52,12 @@ describe('Segurança Firestore, Blueprint e Guardrails Anti-Dirty-Dozen (IPCA-Ca
     expect(RULES_TEXT).toContain('match /asaasCustomers/{customerId}');
     expect(RULES_TEXT).toContain('match /asaasSubscriptions/{subscriptionId}');
     expect(RULES_TEXT).toContain('match /asaasWebhookEvents/{eventId}');
+    expect(RULES_TEXT).toContain('match /coupons/{couponId}');
+    expect(RULES_TEXT).toContain('match /couponReservations/{reservationId}');
+    expect(RULES_TEXT).toContain('match /couponRedemptions/{redemptionId}');
+    expect(BLUEPRINT_JSON.firestore['/coupons/{couponId}']).toBeDefined();
+    expect(BLUEPRINT_JSON.firestore['/couponReservations/{reservationId}']).toBeDefined();
+    expect(BLUEPRINT_JSON.firestore['/couponRedemptions/{redemptionId}']).toBeDefined();
     expect(SECURITY_SPEC).toContain('Dirty Dozen');
   });
 
@@ -491,5 +497,15 @@ describe('Segurança Firestore, Blueprint e Guardrails Anti-Dirty-Dozen (IPCA-Ca
     expect(asaasSubIdx).toBeGreaterThan(asaasCustIdx);
     expect(asaasHookIdx).toBeGreaterThan(asaasSubIdx);
     expect(serverOnlySection).toContain('allow read, write: if false;');
+
+    const couponsIdx = RULES_TEXT.indexOf('match /coupons/{couponId}');
+    const reservationsIdx = RULES_TEXT.indexOf('match /couponReservations/{reservationId}');
+    const redemptionsIdx = RULES_TEXT.indexOf('match /couponRedemptions/{redemptionId}');
+    expect(couponsIdx).toBeGreaterThan(asaasHookIdx);
+    expect(reservationsIdx).toBeGreaterThan(couponsIdx);
+    expect(redemptionsIdx).toBeGreaterThan(reservationsIdx);
+    expect(RULES_TEXT.slice(couponsIdx, reservationsIdx)).toContain('allow read, write: if false;');
+    expect(RULES_TEXT.slice(reservationsIdx, redemptionsIdx)).toContain('allow read, write: if false;');
+    expect(RULES_TEXT.slice(redemptionsIdx)).toContain('allow read, write: if false;');
   });
 });

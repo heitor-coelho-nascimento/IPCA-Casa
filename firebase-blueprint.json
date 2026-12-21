@@ -439,6 +439,7 @@
         "planId": { "type": "string", "enum": ["monthly", "annual"] },
         "planName": { "type": "string", "maxLength": 120 },
         "monthlyValue": { "type": "number" },
+        "originalMonthlyValue": { "type": "number" },
         "totalCommitment": { "type": ["number", "null"] },
         "billingType": { "type": "string", "enum": ["PIX", "CREDIT_CARD", "BOLETO"] },
         "cycle": { "type": "string", "enum": ["MONTHLY"] },
@@ -454,6 +455,28 @@
         "endDate": { "type": ["string", "null"] },
         "canceledAt": { "type": ["string", "null"] },
         "cancelAtPeriodEnd": { "type": "boolean" },
+        "couponContract": {
+          "type": ["object", "null"],
+          "properties": {
+            "couponId": { "type": "string", "maxLength": 128 },
+            "code": { "type": "string", "maxLength": 40 },
+            "reservationId": { "type": "string", "maxLength": 128 },
+            "redemptionId": { "type": ["string", "null"], "maxLength": 128 },
+            "discountType": { "type": "string", "enum": ["PERCENTAGE", "FIXED_AMOUNT"] },
+            "discountValue": { "type": "number" },
+            "originalMonthlyValue": { "type": "number" },
+            "discountAmountPerCycle": { "type": "number" },
+            "discountedMonthlyValue": { "type": "number" },
+            "durationType": { "type": "string", "enum": ["FIRST_CYCLE", "FOREVER", "LIMITED_CYCLES"] },
+            "durationCycles": { "type": ["integer", "null"] },
+            "durationLabel": { "type": "string", "maxLength": 120 },
+            "appliedCyclesCount": { "type": "integer" },
+            "regularPriceRestoredInAsaas": { "type": "boolean" },
+            "regularPriceRestoredAt": { "type": ["string", "null"], "maxLength": 40 },
+            "redemptionStatus": { "type": "string", "enum": ["reserved", "confirmed", "released", "canceled_retained", "refunded_retained"] },
+            "contractedAt": { "type": "string", "maxLength": 40 }
+          }
+        },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "planId", "monthlyValue", "billingType", "status", "paidCyclesCount", "updatedAt"]
@@ -469,6 +492,9 @@
         "asaasSubscriptionId": { "type": "string", "maxLength": 128 },
         "planId": { "type": "string", "enum": ["monthly", "annual"] },
         "value": { "type": "number" },
+        "originalValue": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "couponCode": { "type": ["string", "null"], "maxLength": 40 },
         "billingType": { "type": "string", "enum": ["PIX", "CREDIT_CARD", "BOLETO"] },
         "status": { "type": "string", "maxLength": 60 },
         "dueDate": { "type": "string", "maxLength": 32 },
@@ -508,6 +534,135 @@
         "processedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["eventId", "eventType", "processedAt"]
+    },
+    "Coupon": {
+      "title": "Cupom de Desconto",
+      "description": "Configuração de cupom promocional validada e gerenciada exclusivamente pelo backend (Admin SDK).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "description": { "type": ["string", "null"], "maxLength": 300 },
+        "discountType": { "type": "string", "enum": ["PERCENTAGE", "FIXED_AMOUNT"] },
+        "discountValue": { "type": "number" },
+        "active": { "type": "boolean" },
+        "startsAt": { "type": ["string", "null"], "maxLength": 40 },
+        "expiresAt": { "type": ["string", "null"], "maxLength": 40 },
+        "maxTotalUses": { "type": ["integer", "null"] },
+        "maxUsesPerUser": { "type": ["integer", "null"] },
+        "applicablePlanIds": { "type": "array", "items": { "type": "string", "enum": ["monthly", "annual"] } },
+        "eligibleCycles": { "type": "array", "items": { "type": "string", "enum": ["MONTHLY", "ANNUAL"] } },
+        "customerEligibility": { "type": "string", "enum": ["ALL", "NEW_CUSTOMERS_ONLY", "EXISTING_CUSTOMERS_ONLY"] },
+        "combinableWithPromotions": { "type": "boolean" },
+        "durationType": { "type": "string", "enum": ["FIRST_CYCLE", "FOREVER", "LIMITED_CYCLES"] },
+        "durationCycles": { "type": ["integer", "null"] },
+        "totalConfirmedUses": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "code",
+        "discountType",
+        "discountValue",
+        "active",
+        "applicablePlanIds",
+        "eligibleCycles",
+        "customerEligibility",
+        "combinableWithPromotions",
+        "durationType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CouponReservation": {
+      "title": "Reserva Temporária de Cupom",
+      "description": "Bloqueio atômico temporário de vaga de cupom durante checkout e pagamento pendente, gerenciado exclusivamente pelo backend.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "couponId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "couponCode": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "planId": { "type": "string", "enum": ["monthly", "annual"] },
+        "billingCycle": { "type": "string", "enum": ["MONTHLY", "ANNUAL"] },
+        "status": { "type": "string", "enum": ["reserved", "confirmed", "released", "expired"] },
+        "originalAmount": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "finalAmount": { "type": "number" },
+        "durationType": { "type": "string", "enum": ["FIRST_CYCLE", "FOREVER", "LIMITED_CYCLES"] },
+        "durationCycles": { "type": ["integer", "null"] },
+        "asaasSubscriptionId": { "type": ["string", "null"], "maxLength": 128 },
+        "asaasPaymentId": { "type": ["string", "null"], "maxLength": 128 },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "confirmedAt": { "type": ["string", "null"], "maxLength": 40 },
+        "releasedAt": { "type": ["string", "null"], "maxLength": 40 },
+        "releaseReason": { "type": ["string", "null"], "maxLength": 250 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "couponId",
+        "couponCode",
+        "userId",
+        "planId",
+        "billingCycle",
+        "status",
+        "originalAmount",
+        "discountAmount",
+        "finalAmount",
+        "durationType",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CouponRedemption": {
+      "title": "Uso Confirmado de Cupom",
+      "description": "Trilha auditável e idempotente de uso efetivamente confirmado de cupom após compensação no Asaas (acesso exclusivo do backend).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "couponId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "couponCode": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "reservationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "planId": { "type": "string", "enum": ["monthly", "annual"] },
+        "billingCycle": { "type": "string", "enum": ["MONTHLY", "ANNUAL"] },
+        "asaasSubscriptionId": { "type": "string", "maxLength": 128 },
+        "asaasPaymentId": { "type": "string", "maxLength": 128 },
+        "originalAmount": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "finalAmount": { "type": "number" },
+        "discountType": { "type": "string", "enum": ["PERCENTAGE", "FIXED_AMOUNT"] },
+        "discountValue": { "type": "number" },
+        "durationType": { "type": "string", "enum": ["FIRST_CYCLE", "FOREVER", "LIMITED_CYCLES"] },
+        "durationCycles": { "type": ["integer", "null"] },
+        "status": { "type": "string", "enum": ["confirmed", "canceled_retained", "refunded_retained"] },
+        "confirmedAt": { "type": "string", "maxLength": 40 },
+        "canceledAt": { "type": ["string", "null"], "maxLength": 40 },
+        "refundedAt": { "type": ["string", "null"], "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "couponId",
+        "couponCode",
+        "reservationId",
+        "userId",
+        "planId",
+        "billingCycle",
+        "originalAmount",
+        "discountAmount",
+        "finalAmount",
+        "durationType",
+        "status",
+        "confirmedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -578,6 +733,18 @@
     "/asaasWebhookEvents/{eventId}": {
       "schema": { "$ref": "#/entities/AsaasWebhookEvent" },
       "description": "Trilha de idempotência de webhooks Asaas (acesso bloqueado ao cliente)."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Cadastro administrativo de cupons de desconto (leitura e escrita bloqueadas ao cliente; acesso exclusivo via backend Admin SDK)."
+    },
+    "/couponReservations/{reservationId}": {
+      "schema": { "$ref": "#/entities/CouponReservation" },
+      "description": "Reservas temporárias atômicas de cupom durante checkout e pagamento pendente (acesso bloqueado ao cliente)."
+    },
+    "/couponRedemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/CouponRedemption" },
+      "description": "Histórico auditável de usos confirmados e retidos de cupons (acesso bloqueado ao cliente)."
     }
   }
 }
