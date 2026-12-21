@@ -972,6 +972,33 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(requestId) && userExists(userId);
       }
+
+      // Billing Subscription (Written exclusively by Backend Admin SDK, Owner read-only)
+      match /billing/{docId} {
+        allow get: if isOwner(userId) && docId == 'subscription' && userExists(userId);
+        allow list: if false;
+        allow create, update, delete: if false;
+      }
+
+      // Billing Payments (Written exclusively by Backend Admin SDK, Owner read-only)
+      match /payments/{paymentId} {
+        allow get: if isOwner(userId) && isValidId(paymentId) && userExists(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+        allow create, update, delete: if false;
+      }
+    }
+
+    // 5. Server-Only Asaas Mappings & Webhook Idempotency
+    match /asaasCustomers/{customerId} {
+      allow read, write: if false;
+    }
+
+    match /asaasSubscriptions/{subscriptionId} {
+      allow read, write: if false;
+    }
+
+    match /asaasWebhookEvents/{eventId} {
+      allow read, write: if false;
     }
   }
 }

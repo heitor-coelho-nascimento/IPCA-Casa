@@ -1,0 +1,1224 @@
+import crypto from 'node:crypto';
+import {
+  COMMERCIAL_PLANS,
+  OVERDUE_GRACE_PERIOD_DAYS,
+  isPaymentMethodAllowedForPlan,
+  isValidBillingPlanId,
+} from '../src/config/billing';
+import type {
+  BillingAccessEvaluation,
+  BillingPaymentMethod,
+  BillingPaymentRecord,
+  BillingPaymentStatus,
+  BillingPlanId,
+  BillingSnapshot,
+  SubscriptionHistoryEntry,
+  SubscriptionRecord,
+  SubscriptionStatus,
+} from '../src/types';
+import {
+  isCardExpiryValid,
+  isValidCep,
+  isValidCpfCnpj,
+  isValidCvv,
+  isValidLuhnCardNumber,
+  isValidPhone,
+  parseCardExpiry,
+} from '../src/utils/billingValidation';
+import {
+  AsaasApiError,
+  AsaasClient,
+  AsaasPaymentResponse,
+  resolveAsaasConfig,
+} from './asaasClient';
+import type { BillingStore } from './billingStore';
+
+export interface SubscribeCheckoutInput {
+  planId: BillingPlanId;
+  billingType: BillingPaymentMethod;
+  acceptedContractTerms: boolean;
+  customer: {
+    name: string;
+    email: string;
+    cpfCnpj: string;
+    mobilePhone: string;
+    postalCode?: string;
+    addressNumber?: string;
+  };
+  card?: {
+    holderName: string;
+    number: string;
+    expiry: string;
+    ccv: string;
+  };
+}
+
+export interface CancelSubscriptionInput {
+  mode: 'end_of_term' | 'immediate_or_early';
+  confirmEarlyPenalty?: boolean;
+  reason?: string;
+}
+
+export class BillingDomainError extends Error {
+  public readonly statusCode: number;
+  public readonly code: string;
+
+  constructor(code: string, message: string, statusCode = 400) {
+    super(message);
+    this.name = 'BillingDomainError';
+    this.code = code;
+    this.statusCode = statusCode;
+  }
+}
+
+export function addCalendarDaysIso(isoDateOnly: string, days: number): string {
+  const base = new Date(`${isoDateOnly.slice(0, 10)}T23:59:59.999Z`);
+  if (Number.isNaN(base.getTime())) {
+    const fallback = new Date(Date.now() + days * 86_400_000);
+    return fallback.toISOString();
+  }
+  base.setUTCDate(base.getUTCDate() + days);
+  return base.toISOString();
+}
+
+export function addOneMonthIso(isoDateOnly: string): string {
+  const base = new Date(`${isoDateOnly.slice(0, 10)}T23:59:59.999Z`);
+  if (Number.isNaN(base.getTime())) {
+    return new Date(Date.now() + 30 * 86_400_000).toISOString();
+  }
+  base.setUTCMonth(base.getUTCMonth() + 1);
+  return base.toISOString();
+}
+
+export function getTodayDateOnlySaoPaulo(now: Date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+
+export function normalizeAsaasPaymentStatus(rawStatus: string): BillingPaymentStatus {
+  switch (rawStatus) {
+    case 'CONFIRMED':
+      return 'CONFIRMED';
+    case 'RECEIVED':
+    case 'RECEIVED_IN_CASH':
+    case 'DUNNING_RECEIVED':
+    case 'PARTIALLY_REFUNDED':
+      return 'RECEIVED';
+    case 'OVERDUE':
+    case 'DUNNING_REQUESTED':
+      return 'OVERDUE';
+    case 'REFUNDED':
+    case 'REFUND_REQUESTED':
+    case 'REFUND_IN_PROGRESS':
+    case 'CHARGEBACK_REQUESTED':
+    case 'CHARGEBACK_DISPUTE':
+    case 'AWAITING_CHARGEBACK_REVERSAL':
+      return 'REFUNDED';
+    case 'DELETED':
+      return 'DELETED';
+    case 'AWAITING_RISK_ANALYSIS':
+      return 'AWAITING_RISK_ANALYSIS';
+    case 'REPROVED_BY_RISK_ANALYSIS':
+      return 'REPROVED';
+    case 'CREDIT_CARD_CAPTURE_REFUSED':
+      return 'REFUSED';
+    default:
+      return 'PENDING';
+  }
+}
+
+export function isPaidPaymentStatus(status: BillingPaymentStatus): boolean {
+  return status === 'CONFIRMED' || status === 'RECEIVED';
+}
+
+export function evaluatePremiumAccess(
+  subscription: SubscriptionRecord | null,
+  _payments: BillingPaymentRecord[],
+  now: Date = new Date()
+): BillingAccessEvaluation {
+  if (!subscription) {
+    return {
+      hasPremiumAccess: false,
+      status: 'none',
+      inGracePeriod: false,
+      daysRemainingInGrace: null,
+      graceUntil: null,
+      reason: 'Nenhuma assinatura contratada até o momento.',
+    };
+  }
+
+  const nowMs = now.getTime();
+
+  if (subscription.status === 'active') {
+    if (subscription.accessUntil) {
+      const accessMs = Date.parse(subscription.accessUntil);
+      const hardLimitMs = accessMs + OVERDUE_GRACE_PERIOD_DAYS * 86_400_000;
+      if (Number.isFinite(accessMs) && nowMs > hardLimitMs) {
+        return {
+          hasPremiumAccess: false,
+          status: 'suspended',
+          inGracePeriod: false,
+          daysRemainingInGrace: 0,
+          graceUntil: new Date(hardLimitMs).toISOString(),
+          reason:
+            'Ciclo pago encerrado sem confirmação de renovação dentro do prazo de tolerância. Sincronize com o Asaas ou regularize a cobrança.',
+        };
+      }
+    }
+    return {
+      hasPremiumAccess: true,
+      status: 'active',
+      inGracePeriod: false,
+      daysRemainingInGrace: null,
+      graceUntil: null,
+      reason: 'Assinatura ativa e confirmada.',
+    };
+  }
+
+  if (subscription.status === 'past_due_grace') {
+    const graceIso = subscription.graceUntil || null;
+    if (graceIso) {
+      const graceMs = Date.parse(graceIso);
+      if (Number.isFinite(graceMs) && nowMs <= graceMs) {
+        const daysRemaining = Math.max(1, Math.ceil((graceMs - nowMs) / 86_400_000));
+        return {
+          hasPremiumAccess: true,
+          status: 'past_due_grace',
+          inGracePeriod: true,
+          daysRemainingInGrace: daysRemaining,
+          graceUntil: graceIso,
+          reason: `Fatura vencida em período de tolerância (${daysRemaining} dia(s) restante(s) dos ${OVERDUE_GRACE_PERIOD_DAYS} dias corridos).`,
+        };
+      }
+    }
+    return {
+      hasPremiumAccess: false,
+      status: 'suspended',
+      inGracePeriod: false,
+      daysRemainingInGrace: 0,
+      graceUntil: graceIso,
+      reason: `Prazo de tolerância de ${OVERDUE_GRACE_PERIOD_DAYS} dias corridos após o vencimento encerrado.`,
+    };
+  }
+
+  if (subscription.status === 'completed_annual') {
+    const endMs = subscription.accessUntil ? Date.parse(subscription.accessUntil) : 0;
+    if (endMs && nowMs <= endMs) {
+      return {
+        hasPremiumAccess: true,
+        status: 'completed_annual',
+        inGracePeriod: false,
+        daysRemainingInGrace: null,
+        graceUntil: null,
+        reason: 'Ciclo de 12 meses concluído; acesso vigente até o término do último período pago.',
+      };
+    }
+    return {
+      hasPremiumAccess: false,
+      status: 'completed_annual',
+      inGracePeriod: false,
+      daysRemainingInGrace: null,
+      graceUntil: null,
+      reason: 'Compromisso anual de 12 meses finalizado. Escolha um plano para continuar.',
+    };
+  }
+
+  if (subscription.status === 'canceled') {
+    const accessMs = subscription.accessUntil ? Date.parse(subscription.accessUntil) : 0;
+    if (accessMs && nowMs <= accessMs) {
+      return {
+        hasPremiumAccess: true,
+        status: 'canceled',
+        inGracePeriod: false,
+        daysRemainingInGrace: null,
+        graceUntil: null,
+        reason: 'Assinatura cancelada sem novas cobranças; acesso mantido até o fim do ciclo pago.',
+      };
+    }
+    return {
+      hasPremiumAccess: false,
+      status: 'canceled',
+      inGracePeriod: false,
+      daysRemainingInGrace: null,
+      graceUntil: null,
+      reason: 'Assinatura cancelada e período pago encerrado.',
+    };
+  }
+
+  if (subscription.status === 'pending_payment') {
+    return {
+      hasPremiumAccess: false,
+      status: 'pending_payment',
+      inGracePeriod: false,
+      daysRemainingInGrace: null,
+      graceUntil: null,
+      reason: 'Aguardando confirmação oficial do pagamento pelo Asaas.',
+    };
+  }
+
+  if (subscription.status === 'refunded') {
+    return {
+      hasPremiumAccess: false,
+      status: 'refunded',
+      inGracePeriod: false,
+      daysRemainingInGrace: null,
+      graceUntil: null,
+      reason: 'Pagamento estornado; acesso suspenso.',
+    };
+  }
+
+  return {
+    hasPremiumAccess: false,
+    status: 'suspended',
+    inGracePeriod: false,
+    daysRemainingInGrace: null,
+    graceUntil: subscription.graceUntil || null,
+    reason: 'Assinatura suspensa por inadimplência ou pagamento recusado.',
+  };
+}
+
+export function resolveAnnualEarlyCancellationFeePercent(
+  env: NodeJS.ProcessEnv = process.env
+): number | null {
+  const raw = env.ANNUAL_EARLY_CANCELLATION_FEE_PERCENT?.trim();
+  if (!raw) return null;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) return null;
+  return parsed;
+}
+
+export function verifyWebhookTokenTimingSafe(
+  providedToken: string | undefined,
+  expectedToken: string
+): boolean {
+  if (!providedToken || !expectedToken) return false;
+  const providedBuf = Buffer.from(providedToken.trim(), 'utf8');
+  const expectedBuf = Buffer.from(expectedToken.trim(), 'utf8');
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
+
+export class BillingService {
+  private readonly store: BillingStore;
+  private readonly asaas: AsaasClient;
+  private readonly env: NodeJS.ProcessEnv;
+
+  constructor(
+    store: BillingStore,
+    asaas: AsaasClient = new AsaasClient(),
+    env: NodeJS.ProcessEnv = process.env
+  ) {
+    this.store = store;
+    this.asaas = asaas;
+    this.env = env;
+  }
+
+  private pushHistory(
+    sub: SubscriptionRecord,
+    event: string,
+    statusAfter: SubscriptionStatus,
+    detail: string
+  ): SubscriptionRecord {
+    const entry: SubscriptionHistoryEntry = {
+      id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      at: new Date().toISOString(),
+      event,
+      statusBefore: sub.status,
+      statusAfter,
+      detail,
+    };
+    return {
+      ...sub,
+      status: statusAfter,
+      history: [entry, ...sub.history].slice(0, 40),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  private async enrichPaymentInstructions(
+    payment: AsaasPaymentResponse,
+    existing: BillingPaymentRecord | undefined,
+    planId: BillingPlanId,
+    uid: string,
+    cycleNumber: number | null
+  ): Promise<BillingPaymentRecord> {
+    const nowIso = new Date().toISOString();
+    const normalizedStatus = normalizeAsaasPaymentStatus(payment.status);
+
+    let pixPayload = existing?.pixPayload ?? null;
+    let pixEncodedImage = existing?.pixEncodedImage ?? null;
+    let pixExpirationDate = existing?.pixExpirationDate ?? null;
+    let boletoIdentificationField = existing?.boletoIdentificationField ?? null;
+    let boletoBarCode = existing?.boletoBarCode ?? null;
+
+    if (
+      payment.billingType === 'PIX' &&
+      normalizedStatus === 'PENDING' &&
+      (!pixPayload || !pixEncodedImage) &&
+      this.asaas.isConfigured()
+    ) {
+      try {
+        const qr = await this.asaas.getPaymentPixQrCode(payment.id);
+        pixPayload = qr.payload || null;
+        pixEncodedImage = qr.encodedImage || null;
+        pixExpirationDate = qr.expirationDate || null;
+      } catch {
+        // Asaas pode ainda estar finalizando a geração; reconciliação buscará depois
+      }
+    }
+
+    if (
+      payment.billingType === 'BOLETO' &&
+      normalizedStatus === 'PENDING' &&
+      !boletoIdentificationField &&
+      this.asaas.isConfigured()
+    ) {
+      try {
+        const boleto = await this.asaas.getPaymentBoletoIdentificationField(payment.id);
+        boletoIdentificationField = boleto.identificationField || null;
+        boletoBarCode = boleto.barCode || null;
+      } catch {
+        // fallback para bankSlipUrl se ainda não indexado
+      }
+    }
+
+    return {
+      id: payment.id,
+      userId: uid,
+      asaasPaymentId: payment.id,
+      asaasSubscriptionId: payment.subscription ?? existing?.asaasSubscriptionId ?? undefined,
+      planId,
+      cycleNumber,
+      value: Number(payment.value),
+      billingType: payment.billingType,
+      status: normalizedStatus,
+      dueDate: payment.dueDate,
+      confirmedDate: payment.confirmedDate || payment.paymentDate || existing?.confirmedDate || null,
+      invoiceUrl: payment.invoiceUrl || existing?.invoiceUrl || null,
+      bankSlipUrl: payment.bankSlipUrl || existing?.bankSlipUrl || null,
+      boletoIdentificationField,
+      boletoBarCode,
+      pixPayload,
+      pixEncodedImage,
+      pixExpirationDate,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+  }
+
+  private recomputeSubscriptionFromPayments(
+    sub: SubscriptionRecord,
+    payments: BillingPaymentRecord[],
+    now: Date = new Date()
+  ): SubscriptionRecord {
+    // Isola estritamente as cobranças pertencentes à assinatura atual para evitar contaminação por assinaturas antigas
+    const scopedPayments = sub.asaasSubscriptionId
+      ? payments.filter(
+          (p) => !p.asaasSubscriptionId || p.asaasSubscriptionId === sub.asaasSubscriptionId
+        )
+      : payments;
+
+    const sortedAsc = [...scopedPayments].sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    const paidPayments = sortedAsc.filter((p) => isPaidPaymentStatus(p.status));
+    const overduePayments = sortedAsc.filter((p) => p.status === 'OVERDUE');
+    const pendingPayments = sortedAsc.filter(
+      (p) => p.status === 'PENDING' || p.status === 'AWAITING_RISK_ANALYSIS'
+    );
+    const refusedPayments = sortedAsc.filter((p) => p.status === 'REFUSED' || p.status === 'REPROVED');
+    const refundedPayments = sortedAsc.filter((p) => p.status === 'REFUNDED');
+    const settledPayments = sortedAsc.filter(
+      (p) =>
+        p.status !== 'PENDING' &&
+        p.status !== 'AWAITING_RISK_ANALYSIS' &&
+        p.status !== 'DELETED'
+    );
+
+    const paidCyclesCount = paidPayments.length;
+    const latestPaid = paidPayments[paidPayments.length - 1];
+    const nextPendingOrOverdue = overduePayments[0] || pendingPayments[0];
+
+    let nextDueDate = sub.nextDueDate || null;
+    if (nextPendingOrOverdue) {
+      nextDueDate = nextPendingOrOverdue.dueDate;
+    } else if (latestPaid) {
+      nextDueDate = addOneMonthIso(latestPaid.dueDate).slice(0, 10);
+    }
+
+    let accessUntil = sub.accessUntil || null;
+    if (latestPaid) {
+      accessUntil = addOneMonthIso(latestPaid.dueDate);
+    }
+
+    let nextStatus: SubscriptionStatus = sub.status;
+    let graceUntil: string | null = sub.graceUntil || null;
+
+    const latestSettled = settledPayments[settledPayments.length - 1];
+    const isLatestRefunded =
+      latestSettled?.status === 'REFUNDED' ||
+      (refundedPayments.length > 0 && paidPayments.length === 0);
+
+    if (isLatestRefunded) {
+      // Estorno ou chargeback revoga imediatamente o acesso Premium, inclusive se havia cancelamento prévio
+      nextStatus = 'refunded';
+      graceUntil = null;
+      accessUntil = null;
+    } else if (sub.status === 'canceled') {
+      nextStatus = 'canceled';
+    } else if (sub.planId === 'annual' && paidCyclesCount >= 12) {
+      nextStatus = 'completed_annual';
+      graceUntil = null;
+    } else if (overduePayments.length > 0) {
+      const oldestOverdue = overduePayments[0];
+      const computedGraceUntil = addCalendarDaysIso(oldestOverdue.dueDate, OVERDUE_GRACE_PERIOD_DAYS);
+      graceUntil = computedGraceUntil;
+      if (now.getTime() <= Date.parse(computedGraceUntil)) {
+        nextStatus = 'past_due_grace';
+      } else {
+        nextStatus = 'suspended';
+      }
+    } else if (paidPayments.length > 0 && pendingPayments.length === 0 && refusedPayments.length > 0) {
+      // Última cobrança efetivada foi recusada sem nova pendente
+      if (latestSettled && (latestSettled.status === 'REFUSED' || latestSettled.status === 'REPROVED')) {
+        const computedGraceUntil = addCalendarDaysIso(
+          latestSettled.dueDate,
+          OVERDUE_GRACE_PERIOD_DAYS
+        );
+        graceUntil = computedGraceUntil;
+        nextStatus = now.getTime() <= Date.parse(computedGraceUntil) ? 'past_due_grace' : 'suspended';
+      } else {
+        nextStatus = 'active';
+        graceUntil = null;
+      }
+    } else if (paidPayments.length > 0) {
+      nextStatus = 'active';
+      graceUntil = null;
+    } else if (refusedPayments.length > 0 && pendingPayments.length === 0) {
+      nextStatus = 'suspended';
+      graceUntil = null;
+    } else {
+      nextStatus = 'pending_payment';
+    }
+
+    const updated: SubscriptionRecord = {
+      ...sub,
+      paidCyclesCount,
+      nextDueDate,
+      accessUntil,
+      graceUntil,
+      endDate:
+        sub.planId === 'annual' && latestPaid && paidCyclesCount >= 12
+          ? addOneMonthIso(latestPaid.dueDate)
+          : sub.endDate || null,
+      updatedAt: now.toISOString(),
+    };
+
+    if (nextStatus !== sub.status) {
+      return this.pushHistory(
+        updated,
+        'STATUS_EVALUATION',
+        nextStatus,
+        `Status atualizado automaticamente para ${nextStatus} após avaliação das cobranças.`
+      );
+    }
+
+    return updated;
+  }
+
+  public async getBillingSnapshot(uid: string): Promise<BillingSnapshot> {
+    const config = resolveAsaasConfig(this.env);
+    let subscription = await this.store.getUserSubscription(uid);
+    const payments = await this.store.listUserPayments(uid);
+
+    if (subscription) {
+      const evaluated = this.recomputeSubscriptionFromPayments(subscription, payments);
+      if (evaluated.status !== subscription.status || evaluated.paidCyclesCount !== subscription.paidCyclesCount) {
+        await this.store.saveUserSubscription(uid, evaluated);
+        subscription = evaluated;
+      }
+    }
+
+    const access = evaluatePremiumAccess(subscription, payments);
+    return {
+      subscription,
+      payments,
+      access,
+      environment: config.environment,
+      asaasConfigured: Boolean(config.apiKey),
+    };
+  }
+
+  public async createSubscriptionCheckout(
+    uid: string,
+    authEmail: string,
+    authDisplayName: string,
+    input: SubscribeCheckoutInput,
+    remoteIp: string
+  ): Promise<BillingSnapshot> {
+    if (!this.asaas.isConfigured()) {
+      throw new BillingDomainError(
+        'ASAAS_NOT_CONFIGURED',
+        this.asaas.getConfigurationError() ||
+          'Gateway Asaas não configurado neste servidor (ASAAS_API_KEY ausente). Nenhuma cobrança ou liberação foi realizada.',
+        503
+      );
+    }
+    if (!isValidBillingPlanId(input.planId)) {
+      throw new BillingDomainError('INVALID_PLAN', 'Plano comercial selecionado inválido.', 400);
+    }
+    const plan = COMMERCIAL_PLANS[input.planId];
+
+    if (!isPaymentMethodAllowedForPlan(plan.id, input.billingType)) {
+      throw new BillingDomainError(
+        'PAYMENT_METHOD_NOT_ALLOWED',
+        `O método ${input.billingType} não é compatível com o ${plan.name}.`,
+        400
+      );
+    }
+
+    if (input.acceptedContractTerms !== true) {
+      throw new BillingDomainError(
+        'TERMS_NOT_ACCEPTED',
+        'É obrigatório aceitar as condições contratuais e de renovação antes de contratar.',
+        400
+      );
+    }
+
+    const customerName = (input.customer?.name || authDisplayName || '').trim();
+    const customerEmail = (authEmail || input.customer?.email || '').trim().toLowerCase();
+    const cpfCnpj = (input.customer?.cpfCnpj || '').trim();
+    const mobilePhone = (input.customer?.mobilePhone || '').trim();
+    const postalCode = (input.customer?.postalCode || '').trim();
+    const addressNumber = (input.customer?.addressNumber || '').trim();
+
+    if (customerName.length < 2) {
+      throw new BillingDomainError('INVALID_NAME', 'Informe o nome completo para faturamento.', 400);
+    }
+    if (!isValidCpfCnpj(cpfCnpj)) {
+      throw new BillingDomainError('INVALID_CPF_CNPJ', 'CPF ou CNPJ inválido para emissão da cobrança.', 400);
+    }
+    if (!isValidPhone(mobilePhone)) {
+      throw new BillingDomainError('INVALID_PHONE', 'Informe um celular válido com DDD.', 400);
+    }
+
+    if (input.billingType === 'CREDIT_CARD' || input.billingType === 'BOLETO') {
+      if (!isValidCep(postalCode) || !addressNumber) {
+        throw new BillingDomainError(
+          'INVALID_ADDRESS',
+          'Informe CEP válido e número do endereço para cobrança via cartão ou boleto.',
+          400
+        );
+      }
+    }
+
+    let parsedCard:
+      | {
+          holderName: string;
+          number: string;
+          expiryMonth: string;
+          expiryYear: string;
+          ccv: string;
+        }
+      | undefined;
+
+    if (input.billingType === 'CREDIT_CARD') {
+      const card = input.card;
+      if (!card || card.holderName.trim().length < 2) {
+        throw new BillingDomainError('INVALID_CARD_HOLDER', 'Informe o nome impresso no cartão.', 400);
+      }
+      if (!isValidLuhnCardNumber(card.number)) {
+        throw new BillingDomainError('INVALID_CARD_NUMBER', 'Número do cartão inválido.', 400);
+      }
+      if (!isCardExpiryValid(card.expiry)) {
+        throw new BillingDomainError('INVALID_CARD_EXPIRY', 'Validade do cartão expirada ou inválida.', 400);
+      }
+      if (!isValidCvv(card.ccv)) {
+        throw new BillingDomainError('INVALID_CARD_CVV', 'Código de segurança (CVV) inválido.', 400);
+      }
+      const exp = parseCardExpiry(card.expiry)!;
+      parsedCard = {
+        holderName: card.holderName.trim(),
+        number: card.number.replace(/\D/g, ''),
+        expiryMonth: exp.month,
+        expiryYear: exp.year,
+        ccv: card.ccv.replace(/\D/g, ''),
+      };
+    }
+
+    // Impede duplicação de assinatura já ativa ou em cobrança em andamento
+    const existingSub = await this.store.getUserSubscription(uid);
+    if (
+      existingSub &&
+      (existingSub.status === 'active' || existingSub.status === 'past_due_grace')
+    ) {
+      throw new BillingDomainError(
+        'ALREADY_SUBSCRIBED',
+        'Sua conta já possui uma assinatura ativa ou em regularização. Gerencie-a na Área do Assinante.',
+        409
+      );
+    }
+
+    // Se havia tentativa pendente ou suspensa anterior no Asaas, encerra a antiga antes de criar nova assinatura
+    if (
+      (existingSub?.status === 'pending_payment' || existingSub?.status === 'suspended') &&
+      existingSub.asaasSubscriptionId &&
+      this.asaas.isConfigured()
+    ) {
+      await this.asaas.cancelSubscription(existingSub.asaasSubscriptionId).catch(() => undefined);
+    }
+
+    const externalRef = `ipcacasa_uid_${uid}`;
+    const asaasCustomer = await this.asaas.findOrCreateCustomer({
+      name: customerName,
+      email: customerEmail,
+      cpfCnpj,
+      mobilePhone,
+      phone: mobilePhone,
+      postalCode: postalCode || undefined,
+      addressNumber: addressNumber || undefined,
+      externalReference: externalRef,
+    });
+    await this.store.mapCustomerToUid(asaasCustomer.id, uid);
+
+    let creditCardToken: string | undefined;
+    let cardBrand: string | null = null;
+    let cardLast4: string | null = null;
+
+    if (input.billingType === 'CREDIT_CARD' && parsedCard) {
+      const tokenized = await this.asaas.tokenizeCreditCard({
+        customer: asaasCustomer.id,
+        creditCard: parsedCard,
+        creditCardHolderInfo: {
+          name: parsedCard.holderName,
+          email: customerEmail,
+          cpfCnpj,
+          postalCode,
+          addressNumber,
+          phone: mobilePhone,
+          mobilePhone,
+        },
+        remoteIp,
+      });
+      creditCardToken = tokenized.creditCardToken;
+      cardBrand = tokenized.creditCardBrand || null;
+      cardLast4 = tokenized.creditCardNumber?.slice(-4) || null;
+      // Limpa dados sensíveis da referência em memória imediatamente após tokenização
+      parsedCard.number = '';
+      parsedCard.ccv = '';
+    }
+
+    const nextDueDate = getTodayDateOnlySaoPaulo();
+    const subDescription =
+      plan.id === 'annual'
+        ? 'IPCA-Casa — Plano Anual (12 mensalidades recorrentes de R$ 29,90)'
+        : 'IPCA-Casa — Plano Mensal (R$ 39,90/mês)';
+
+    const asaasSub = await this.asaas.createSubscription({
+      customer: asaasCustomer.id,
+      billingType: input.billingType,
+      value: plan.monthlyPrice, // Preço imutável resolvido exclusivamente no servidor
+      nextDueDate,
+      cycle: 'MONTHLY',
+      maxPayments: plan.maxPayments, // null no mensal; 12 no anual
+      description: subDescription,
+      externalReference: `${externalRef}_plan_${plan.id}`,
+      creditCardToken,
+      creditCardHolderInfo:
+        input.billingType === 'CREDIT_CARD'
+          ? {
+              name: input.card!.holderName.trim(),
+              email: customerEmail,
+              cpfCnpj,
+              postalCode,
+              addressNumber,
+              phone: mobilePhone,
+              mobilePhone,
+            }
+          : undefined,
+      remoteIp,
+    });
+    await this.store.mapSubscriptionToUid(asaasSub.id, uid);
+
+    const nowIso = new Date().toISOString();
+    let subscriptionRecord: SubscriptionRecord = {
+      id: 'subscription',
+      userId: uid,
+      asaasCustomerId: asaasCustomer.id,
+      asaasSubscriptionId: asaasSub.id,
+      planId: plan.id,
+      planName: plan.name,
+      monthlyValue: plan.monthlyPrice,
+      totalCommitment: plan.totalCommitment,
+      billingType: input.billingType,
+      cycle: 'MONTHLY',
+      maxPayments: plan.maxPayments,
+      paidCyclesCount: 0,
+      status: 'pending_payment',
+      contractedAt: nowIso,
+      nextDueDate: asaasSub.nextDueDate || nextDueDate,
+      accessUntil: null,
+      graceUntil: null,
+      endDate: asaasSub.endDate || null,
+      canceledAt: null,
+      cancelAtPeriodEnd: false,
+      earlyCancellationRequestedAt: null,
+      earlyCancellationFeePercentConfigured: resolveAnnualEarlyCancellationFeePercent(this.env),
+      termsAcceptedAt: nowIso,
+      cardBrand,
+      cardLast4,
+      history: [
+        {
+          id: `hist_${Date.now()}`,
+          at: nowIso,
+          event: 'SUBSCRIPTION_CREATED',
+          statusAfter: 'pending_payment',
+          detail: `${plan.name} contratado via ${input.billingType}. Aguardando confirmação do Asaas.`,
+        },
+      ],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const existingPayments = await this.store.listUserPayments(uid);
+    const existingById = new Map(existingPayments.map((p) => [p.id, p]));
+
+    const subPaymentsResp = await this.asaas.listSubscriptionPayments(asaasSub.id);
+    const syncedPayments: BillingPaymentRecord[] = [...existingPayments];
+
+    for (let idx = 0; idx < (subPaymentsResp.data || []).length; idx++) {
+      const p = subPaymentsResp.data[idx];
+      const enriched = await this.enrichPaymentInstructions(
+        p,
+        existingById.get(p.id),
+        plan.id,
+        uid,
+        idx + 1
+      );
+      await this.store.upsertUserPayment(uid, enriched);
+      const replaceIdx = syncedPayments.findIndex((item) => item.id === enriched.id);
+      if (replaceIdx >= 0) {
+        syncedPayments[replaceIdx] = enriched;
+      } else {
+        syncedPayments.unshift(enriched);
+      }
+    }
+
+    subscriptionRecord = this.recomputeSubscriptionFromPayments(subscriptionRecord, syncedPayments);
+    await this.store.saveUserSubscription(uid, subscriptionRecord);
+
+    return this.getBillingSnapshot(uid);
+  }
+
+  public async reconcileUserSubscription(uid: string): Promise<BillingSnapshot> {
+    const subscription = await this.store.getUserSubscription(uid);
+    if (!subscription || !subscription.asaasSubscriptionId || !this.asaas.isConfigured()) {
+      return this.getBillingSnapshot(uid);
+    }
+
+    const asaasSub = await this.asaas.getSubscription(subscription.asaasSubscriptionId);
+    const subPaymentsResp = await this.asaas.listSubscriptionPayments(subscription.asaasSubscriptionId);
+
+    const existingPayments = await this.store.listUserPayments(uid);
+    const existingById = new Map(existingPayments.map((p) => [p.id, p]));
+    const updatedMap = new Map(existingById);
+
+    const sortedAsaas = [...(subPaymentsResp.data || [])].sort((a, b) =>
+      a.dueDate.localeCompare(b.dueDate)
+    );
+
+    for (let idx = 0; idx < sortedAsaas.length; idx++) {
+      const p = sortedAsaas[idx];
+      const enriched = await this.enrichPaymentInstructions(
+        p,
+        existingById.get(p.id),
+        subscription.planId,
+        uid,
+        idx + 1
+      );
+      await this.store.upsertUserPayment(uid, enriched);
+      updatedMap.set(enriched.id, enriched);
+    }
+
+    let nextSub: SubscriptionRecord = {
+      ...subscription,
+      nextDueDate: asaasSub.nextDueDate || subscription.nextDueDate,
+      endDate: asaasSub.endDate || subscription.endDate,
+    };
+
+    if (asaasSub.status === 'INACTIVE' && nextSub.status !== 'canceled' && nextSub.status !== 'completed_annual') {
+      nextSub = this.pushHistory(
+        nextSub,
+        'RECONCILE_INACTIVE',
+        'canceled',
+        'Assinatura identificada como inativa na reconciliação com o Asaas.'
+      );
+    }
+
+    nextSub = this.recomputeSubscriptionFromPayments(nextSub, Array.from(updatedMap.values()));
+    await this.store.saveUserSubscription(uid, nextSub);
+
+    return this.getBillingSnapshot(uid);
+  }
+
+  public async cancelUserSubscription(
+    uid: string,
+    input: CancelSubscriptionInput
+  ): Promise<{ snapshot: BillingSnapshot; message: string }> {
+    const subscription = await this.store.getUserSubscription(uid);
+    if (!subscription) {
+      throw new BillingDomainError('SUBSCRIPTION_NOT_FOUND', 'Nenhuma assinatura encontrada para cancelar.', 404);
+    }
+
+    if (subscription.status === 'canceled') {
+      return {
+        snapshot: await this.getBillingSnapshot(uid),
+        message: 'Esta assinatura já se encontra cancelada.',
+      };
+    }
+
+    if (subscription.planId === 'monthly') {
+      if (subscription.asaasSubscriptionId && this.asaas.isConfigured()) {
+        await this.asaas.cancelSubscription(subscription.asaasSubscriptionId);
+      }
+      const canceled = this.pushHistory(
+        {
+          ...subscription,
+          canceledAt: new Date().toISOString(),
+          cancelAtPeriodEnd: true,
+        },
+        'USER_CANCELED_MONTHLY',
+        'canceled',
+        'Cancelamento solicitado pelo assinante no Plano Mensal (sem fidelidade). Futuras cobranças interrompidas.'
+      );
+      await this.store.saveUserSubscription(uid, canceled);
+      return {
+        snapshot: await this.getBillingSnapshot(uid),
+        message:
+          'Assinatura mensal cancelada. Nenhuma nova cobrança será gerada e seu acesso permanece até o fim do ciclo já pago.',
+      };
+    }
+
+    // Plano Anual (12 meses)
+    if (input.mode === 'end_of_term') {
+      const updated = this.pushHistory(
+        {
+          ...subscription,
+          cancelAtPeriodEnd: true,
+        },
+        'ANNUAL_END_OF_TERM_OPT_OUT',
+        subscription.status,
+        'Assinante optou por encerrar ao fim dos 12 ciclos contratuais, sem nova renovação.'
+      );
+      await this.store.saveUserSubscription(uid, updated);
+      return {
+        snapshot: await this.getBillingSnapshot(uid),
+        message:
+          'Confirmado: sua assinatura anual seguirá pelos 12 meses contratados e não será renovada ao término do compromisso.',
+      };
+    }
+
+    // Rescisão antecipada do Plano Anual com multa contratual
+    const feePercent = resolveAnnualEarlyCancellationFeePercent(this.env);
+    if (feePercent === null) {
+      const requested = this.pushHistory(
+        {
+          ...subscription,
+          earlyCancellationRequestedAt: new Date().toISOString(),
+        },
+        'ANNUAL_EARLY_CANCELLATION_REQUESTED',
+        subscription.status,
+        'Solicitação de cancelamento antecipado registrada aguardando validação do percentual contratual da multa.'
+      );
+      await this.store.saveUserSubscription(uid, requested);
+      throw new BillingDomainError(
+        'EARLY_CANCELLATION_POLICY_PENDING',
+        'O cancelamento antecipado do Plano Anual prevê multa contratual, mas o percentual oficial ainda não está parametrizado neste servidor (ANNUAL_EARLY_CANCELLATION_FEE_PERCENT). Sua solicitação foi registrada sem cobrança arbitrária.',
+        409
+      );
+    }
+
+    const remainingCycles = Math.max(0, (subscription.maxPayments || 12) - subscription.paidCyclesCount);
+    const remainingCommitment = Number((remainingCycles * subscription.monthlyValue).toFixed(2));
+    const calculatedPenalty = Number(((remainingCommitment * feePercent) / 100).toFixed(2));
+
+    if (input.confirmEarlyPenalty !== true) {
+      throw new BillingDomainError(
+        'EARLY_CANCELLATION_CONFIRMATION_REQUIRED',
+        `Rescisão antecipada do Plano Anual possui multa contratual de ${feePercent}% sobre ${remainingCycles} parcela(s) restante(s) (estimada em R$ ${calculatedPenalty.toFixed(2).replace('.', ',')}). Confirme explicitamente para prosseguir.`,
+        400
+      );
+    }
+
+    if (subscription.asaasSubscriptionId && this.asaas.isConfigured()) {
+      await this.asaas.cancelSubscription(subscription.asaasSubscriptionId);
+    }
+
+    const canceledAnnual = this.pushHistory(
+      {
+        ...subscription,
+        canceledAt: new Date().toISOString(),
+        earlyCancellationRequestedAt: new Date().toISOString(),
+        earlyCancellationFeePercentConfigured: feePercent,
+      },
+      'ANNUAL_EARLY_CANCELED_WITH_POLICY',
+      'canceled',
+      `Cancelamento antecipado confirmado pelo assinante sob multa contratual de ${feePercent}% (valor calculado de R$ ${calculatedPenalty.toFixed(2)} sobre saldo restante de ${remainingCycles} meses).`
+    );
+    await this.store.saveUserSubscription(uid, canceledAnnual);
+
+    return {
+      snapshot: await this.getBillingSnapshot(uid),
+      message: `Cancelamento antecipado registrado conforme cláusula contratual (${feePercent}%). Futuras mensalidades recorrentes foram interrompidas no Asaas.`,
+    };
+  }
+
+  public async processWebhookEvent(params: {
+    providedToken: string | undefined;
+    payload: {
+      id?: string;
+      event?: string;
+      payment?: AsaasPaymentResponse;
+      subscription?: {
+        id?: string;
+        customer?: string;
+        status?: string;
+        nextDueDate?: string;
+        endDate?: string;
+        externalReference?: string;
+      };
+    };
+  }): Promise<{ ok: boolean; duplicate?: boolean; ignored?: boolean; eventType?: string }> {
+    const config = resolveAsaasConfig(this.env);
+    if (!config.webhookToken) {
+      throw new BillingDomainError(
+        'WEBHOOK_TOKEN_MISSING',
+        'ASAAS_WEBHOOK_TOKEN não configurado no servidor.',
+        503
+      );
+    }
+
+    if (!verifyWebhookTokenTimingSafe(params.providedToken, config.webhookToken)) {
+      throw new BillingDomainError('WEBHOOK_UNAUTHORIZED', 'Token de webhook Asaas inválido.', 401);
+    }
+
+    if (!params.payload || typeof params.payload !== 'object') {
+      throw new BillingDomainError('INVALID_WEBHOOK_PAYLOAD', 'Payload de webhook inválido.', 400);
+    }
+
+    const eventType = String(params.payload?.event || '').trim();
+    const paymentObj = params.payload?.payment;
+    const subscriptionObj = params.payload?.subscription;
+
+    const eventIdRaw =
+      params.payload?.id ||
+      `${eventType}_${paymentObj?.id || subscriptionObj?.id || Date.now()}`;
+    const eventId = eventIdRaw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+
+    if (!eventType) {
+      throw new BillingDomainError('INVALID_WEBHOOK_PAYLOAD', 'Evento Asaas ausente no payload.', 400);
+    }
+
+    const alreadyProcessed = await this.store.hasProcessedWebhookEvent(eventId);
+    if (alreadyProcessed) {
+      return { ok: true, duplicate: true, eventType };
+    }
+
+    const subscriptionId = paymentObj?.subscription || subscriptionObj?.id || null;
+    const customerId = paymentObj?.customer || subscriptionObj?.customer || null;
+    const externalRef = paymentObj?.externalReference || subscriptionObj?.externalReference || '';
+
+    let uid: string | null = null;
+    if (subscriptionId) {
+      uid = await this.store.resolveUidBySubscription(subscriptionId);
+    }
+    if (!uid && customerId) {
+      uid = await this.store.resolveUidByCustomer(customerId);
+    }
+    if (!uid && externalRef.startsWith('ipcacasa_uid_')) {
+      const rest = externalRef.slice('ipcacasa_uid_'.length);
+      uid = rest.split('_plan_')[0] || null;
+    }
+
+    if (!uid) {
+      await this.store.markWebhookEventProcessed({
+        eventId,
+        eventType,
+        paymentId: paymentObj?.id || null,
+        subscriptionId,
+        userId: null,
+        processedAt: new Date().toISOString(),
+      });
+      return { ok: true, ignored: true, eventType };
+    }
+
+    const subscription = await this.store.getUserSubscription(uid);
+    if (!subscription) {
+      await this.store.markWebhookEventProcessed({
+        eventId,
+        eventType,
+        paymentId: paymentObj?.id || null,
+        subscriptionId,
+        userId: uid,
+        processedAt: new Date().toISOString(),
+      });
+      return { ok: true, ignored: true, eventType };
+    }
+
+    // Marca evento antes de aplicar mutações idempotentes (evita corrida concorrente);
+    // se qualquer gravação falhar, o marcador é revertido para que o retry oficial do Asaas tenha sucesso.
+    const marked = await this.store.markWebhookEventProcessed({
+      eventId,
+      eventType,
+      paymentId: paymentObj?.id || null,
+      subscriptionId,
+      userId: uid,
+      processedAt: new Date().toISOString(),
+    });
+    if (!marked) {
+      return { ok: true, duplicate: true, eventType };
+    }
+
+    try {
+      const payments = await this.store.listUserPayments(uid);
+      const paymentsMap = new Map(payments.map((p) => [p.id, p]));
+
+      if (paymentObj?.id) {
+        const existingPayment = paymentsMap.get(paymentObj.id);
+        const scopedCount = subscription.asaasSubscriptionId
+          ? payments.filter(
+              (p) =>
+                !p.asaasSubscriptionId || p.asaasSubscriptionId === subscription.asaasSubscriptionId
+            ).length
+          : payments.length;
+
+        const nextPayment = await this.enrichPaymentInstructions(
+          paymentObj,
+          existingPayment,
+          subscription.planId,
+          uid,
+          existingPayment?.cycleNumber ?? scopedCount + 1
+        );
+
+        // Mapeamento explícito dos identificadores oficiais de eventos de pagamento do Asaas v3
+        switch (eventType) {
+          case 'PAYMENT_CONFIRMED':
+            nextPayment.status = 'CONFIRMED';
+            break;
+          case 'PAYMENT_RECEIVED':
+          case 'PAYMENT_DUNNING_RECEIVED':
+            nextPayment.status = 'RECEIVED';
+            break;
+          case 'PAYMENT_OVERDUE':
+          case 'PAYMENT_DUNNING_REQUESTED':
+            nextPayment.status = 'OVERDUE';
+            break;
+          case 'PAYMENT_REFUNDED':
+          case 'PAYMENT_REFUND_IN_PROGRESS':
+          case 'PAYMENT_CHARGEBACK_REQUESTED':
+          case 'PAYMENT_CHARGEBACK_DISPUTE':
+          case 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL':
+            nextPayment.status = 'REFUNDED';
+            break;
+          case 'PAYMENT_DELETED':
+            nextPayment.status = 'DELETED';
+            break;
+          case 'PAYMENT_REPROVED_BY_RISK_ANALYSIS':
+            nextPayment.status = 'REPROVED';
+            break;
+          case 'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED':
+            nextPayment.status = 'REFUSED';
+            break;
+          case 'PAYMENT_AWAITING_RISK_ANALYSIS':
+            nextPayment.status = 'AWAITING_RISK_ANALYSIS';
+            break;
+          case 'PAYMENT_RESTORED':
+          case 'PAYMENT_RECEIVED_IN_CASH_UNDONE':
+          case 'PAYMENT_CREATED':
+          case 'PAYMENT_UPDATED':
+          case 'PAYMENT_APPROVED_BY_RISK_ANALYSIS':
+          case 'PAYMENT_PARTIALLY_REFUNDED':
+            // Usa o status normalizado enviado pelo Asaas (nunca libera acesso sem CONFIRMED/RECEIVED)
+            nextPayment.status = normalizeAsaasPaymentStatus(paymentObj.status);
+            break;
+          default:
+            break;
+        }
+
+        await this.store.upsertUserPayment(uid, nextPayment);
+        paymentsMap.set(nextPayment.id, nextPayment);
+      }
+
+      let updatedSub: SubscriptionRecord = { ...subscription };
+      if (subscriptionObj?.nextDueDate) {
+        updatedSub.nextDueDate = subscriptionObj.nextDueDate;
+      }
+      if (subscriptionObj?.endDate) {
+        updatedSub.endDate = subscriptionObj.endDate;
+      }
+
+      if (
+        eventType === 'SUBSCRIPTION_DELETED' ||
+        eventType === 'SUBSCRIPTION_INACTIVATED' ||
+        (eventType === 'SUBSCRIPTION_UPDATED' && subscriptionObj?.status === 'INACTIVE')
+      ) {
+        updatedSub = this.pushHistory(
+          {
+            ...updatedSub,
+            canceledAt: updatedSub.canceledAt || new Date().toISOString(),
+          },
+          eventType,
+          'canceled',
+          `Evento ${eventType} recebido do Asaas.`
+        );
+      } else {
+        updatedSub = this.recomputeSubscriptionFromPayments(
+          updatedSub,
+          Array.from(paymentsMap.values())
+        );
+        if (
+          eventType === 'SUBSCRIPTION_UPDATED' ||
+          eventType === 'SUBSCRIPTION_CREATED' ||
+          eventType === 'PAYMENT_PARTIALLY_REFUNDED'
+        ) {
+          updatedSub = this.pushHistory(
+            updatedSub,
+            eventType,
+            updatedSub.status,
+            `Evento ${eventType} sincronizado com sucesso a partir do Asaas.`
+          );
+        }
+      }
+
+      await this.store.saveUserSubscription(uid, updatedSub);
+      return { ok: true, eventType };
+    } catch (err) {
+      await this.store.unmarkWebhookEvent(eventId).catch(() => undefined);
+      throw err;
+    }
+  }
+}
+
+export function mapAsaasErrorToHttp(err: unknown): { status: number; code: string; message: string } {
+  if (err instanceof BillingDomainError) {
+    return { status: err.statusCode, code: err.code, message: err.message };
+  }
+  if (err instanceof AsaasApiError) {
+    return {
+      status: err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 502,
+      code: 'ASAAS_API_ERROR',
+      message: err.message,
+    };
+  }
+  return {
+    status: 500,
+    code: 'INTERNAL_BILLING_ERROR',
+    message: 'Falha ao processar operação financeira. Nenhuma liberação indevida foi realizada.',
+  };
+}

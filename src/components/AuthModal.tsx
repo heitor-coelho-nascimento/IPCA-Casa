@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import { COMMERCIAL_PLANS, formatBRL } from '../config/billing';
 import { POLICY_VERSION, TERMS_VERSION } from '../config/privacy';
 import { AuthService } from '../services/auth';
 import { savePendingTermsAcceptance } from '../services/consent';
-import { UserAccount } from '../types';
+import { BillingPlanId, UserAccount } from '../types';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface AuthModalProps {
@@ -10,6 +11,7 @@ interface AuthModalProps {
   initialMode?: 'login' | 'register' | 'recover' | 'verify-email' | 'terms';
   initialError?: string | null;
   pendingVerificationEmail?: string | null;
+  pendingPlanId?: BillingPlanId | null;
   onClose: () => void;
   onSuccess: (user: UserAccount, isNewUser?: boolean) => void;
   onEnterDemo: () => void;
@@ -20,6 +22,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   initialMode = 'login',
   initialError = null,
   pendingVerificationEmail = null,
+  pendingPlanId = null,
   onClose,
   onSuccess,
   onEnterDemo,
@@ -275,6 +278,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             ✕
           </button>
         </div>
+
+        {pendingPlanId && (mode === 'login' || mode === 'register' || mode === 'verify-email') && (
+          <div className="p-3 rounded-xl bg-[#86f2e4]/20 border border-[#006a61]/30 text-xs text-[#0b1c30] flex items-start gap-2">
+            <span className="material-symbols-outlined text-[16px] text-[#006a61] shrink-0 mt-0.5">
+              workspace_premium
+            </span>
+            <span className="leading-relaxed">
+              Plano selecionado:{' '}
+              <strong>
+                {COMMERCIAL_PLANS[pendingPlanId].name} ({formatBRL(COMMERCIAL_PLANS[pendingPlanId].monthlyPrice)}/mês)
+              </strong>
+              . Após entrar ou confirmar sua conta, você seguirá direto para o checkout.
+            </span>
+          </div>
+        )}
 
         {(mode === 'login' || mode === 'register') && (
           <div className="flex items-center p-1 bg-[#eff4ff] rounded-xl">

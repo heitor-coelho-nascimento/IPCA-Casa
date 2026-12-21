@@ -978,3 +978,109 @@ export interface UserPrivacyExportBundle {
   privacyRequests: PrivacyRequestRecord[];
 }
 
+export type BillingPlanId = 'monthly' | 'annual';
+export type BillingPaymentMethod = 'PIX' | 'CREDIT_CARD' | 'BOLETO';
+export type BillingEnvironment = 'sandbox' | 'production';
+
+export type SubscriptionStatus =
+  | 'none'
+  | 'pending_payment'
+  | 'active'
+  | 'past_due_grace'
+  | 'suspended'
+  | 'canceled'
+  | 'completed_annual'
+  | 'refunded';
+
+export type BillingPaymentStatus =
+  | 'PENDING'
+  | 'CONFIRMED'
+  | 'RECEIVED'
+  | 'OVERDUE'
+  | 'REFUNDED'
+  | 'DELETED'
+  | 'AWAITING_RISK_ANALYSIS'
+  | 'REPROVED'
+  | 'REFUSED';
+
+export interface SubscriptionHistoryEntry {
+  id: string;
+  at: string;
+  event: string;
+  statusBefore?: SubscriptionStatus;
+  statusAfter: SubscriptionStatus;
+  detail: string;
+}
+
+export interface BillingPaymentRecord {
+  id: string;
+  userId: string;
+  asaasPaymentId: string;
+  asaasSubscriptionId?: string;
+  planId: BillingPlanId;
+  cycleNumber?: number | null;
+  value: number;
+  billingType: BillingPaymentMethod;
+  status: BillingPaymentStatus;
+  dueDate: string;
+  confirmedDate?: string | null;
+  invoiceUrl?: string | null;
+  bankSlipUrl?: string | null;
+  boletoIdentificationField?: string | null;
+  boletoBarCode?: string | null;
+  pixPayload?: string | null;
+  pixEncodedImage?: string | null;
+  pixExpirationDate?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubscriptionRecord {
+  id: string;
+  userId: string;
+  asaasCustomerId: string;
+  asaasSubscriptionId?: string | null;
+  planId: BillingPlanId;
+  planName: string;
+  monthlyValue: number;
+  totalCommitment?: number | null;
+  billingType: BillingPaymentMethod;
+  cycle: 'MONTHLY';
+  maxPayments?: number | null;
+  paidCyclesCount: number;
+  status: SubscriptionStatus;
+  contractedAt: string;
+  nextDueDate?: string | null;
+  accessUntil?: string | null;
+  graceUntil?: string | null;
+  endDate?: string | null;
+  canceledAt?: string | null;
+  cancelAtPeriodEnd?: boolean;
+  earlyCancellationRequestedAt?: string | null;
+  earlyCancellationFeePercentConfigured?: number | null;
+  termsAcceptedAt: string;
+  cardBrand?: string | null;
+  cardLast4?: string | null;
+  history: SubscriptionHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BillingAccessEvaluation {
+  hasPremiumAccess: boolean;
+  status: SubscriptionStatus;
+  inGracePeriod: boolean;
+  daysRemainingInGrace: number | null;
+  graceUntil: string | null;
+  reason: string;
+}
+
+export interface BillingSnapshot {
+  subscription: SubscriptionRecord | null;
+  payments: BillingPaymentRecord[];
+  access: BillingAccessEvaluation;
+  environment: BillingEnvironment;
+  asaasConfigured: boolean;
+}
+
+

@@ -7,6 +7,9 @@ export interface PublicNavigationHandlers {
   onOpenRegister: () => void;
   onEnterDemo: () => void;
   onOpenTerms?: () => void;
+  onOpenPlans?: () => void;
+  currentUserDisplayName?: string | null;
+  onGoToPanel?: () => void;
 }
 
 interface PublicLayoutProps extends PublicNavigationHandlers {
@@ -19,6 +22,7 @@ const NAV_LINKS = [
   { path: '/como-funciona', label: 'Como Funciona' },
   { path: '/metodologia', label: 'Metodologia' },
   { path: '/ipca-oficial', label: 'IPCA Oficial' },
+  { path: '/planos', label: 'Planos' },
   { path: '/privacidade', label: 'Privacidade' },
 ];
 
@@ -26,9 +30,11 @@ export const PublicLayout: React.FC<PublicLayoutProps> = ({
   currentPath,
   onNavigate,
   onOpenLogin,
-  onOpenRegister,
   onEnterDemo,
   onOpenTerms,
+  onOpenPlans,
+  currentUserDisplayName,
+  onGoToPanel,
   children,
 }) => {
   const handleLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {
@@ -93,23 +99,39 @@ export const PublicLayout: React.FC<PublicLayoutProps> = ({
             <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
               science
             </span>
-            <span>Testar Demonstração</span>
+            <span>Explorar Demonstração</span>
           </button>
+
+          {currentUserDisplayName && onGoToPanel ? (
+            <button
+              type="button"
+              onClick={onGoToPanel}
+              className="px-3 sm:px-4 py-2 rounded-lg text-xs font-semibold text-[#0b1c30] bg-[#eff4ff] hover:bg-[#dce9ff] transition-colors cursor-pointer"
+            >
+              Painel ({currentUserDisplayName.split(' ')[0]})
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenLogin}
+              className="px-3 sm:px-4 py-2 rounded-lg text-xs font-semibold text-[#0b1c30] hover:bg-[#eff4ff] transition-colors cursor-pointer"
+            >
+              Entrar
+            </button>
+          )}
 
           <button
             type="button"
-            onClick={onOpenLogin}
-            className="px-3 sm:px-4 py-2 rounded-lg text-xs font-semibold text-[#0b1c30] hover:bg-[#eff4ff] transition-colors cursor-pointer"
-          >
-            Entrar
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenRegister}
+            onClick={() => {
+              if (onOpenPlans) {
+                onOpenPlans();
+              } else {
+                onNavigate('/planos');
+              }
+            }}
             className="px-4 sm:px-5 py-2.5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all shadow-sm cursor-pointer"
           >
-            Criar Conta Gratuita
+            Quero Assinar
           </button>
         </div>
 

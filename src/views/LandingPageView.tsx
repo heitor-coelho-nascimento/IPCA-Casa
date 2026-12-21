@@ -1,24 +1,24 @@
 import React, { useState } from 'react';
-import { GoogleSignInButton } from '../components/GoogleSignInButton';
+import { PlansShowcaseSection } from '../components/PlansShowcaseSection';
 import { LANDING_FAQS } from '../config/seo';
 import { trackCalculateImpact } from '../services/analytics';
+import { BillingPlanId } from '../types';
 
 interface LandingPageViewProps {
-  onOpenRegister: () => void;
-  onGoogleLogin: () => void;
-  googleLoading?: boolean;
+  onSelectPlan: (planId: BillingPlanId) => void;
+  onOpenLogin: () => void;
   onEnterDemo: () => void;
   onNavigate: (path: string) => void;
+  activePlanId?: BillingPlanId | null;
 }
 
 export const LandingPageView: React.FC<LandingPageViewProps> = ({
-  onOpenRegister,
-  onGoogleLogin,
-  googleLoading = false,
+  onSelectPlan,
+  onOpenLogin,
   onEnterDemo,
   onNavigate,
+  activePlanId = null,
 }) => {
-  // Mini simulador interativo na hero
   const [simSpend, setSimSpend] = useState<number>(4500);
   const [simInflation, setSimInflation] = useState<number>(5.8);
 
@@ -31,43 +31,45 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     onNavigate(path);
   };
 
+  const scrollToPlans = () => {
+    const el = document.getElementById('planos');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth' });
+    } else {
+      onNavigate('/planos');
+    }
+  };
+
   return (
     <main className="flex-1 flex flex-col items-center justify-center px-6 lg:px-16 py-12 max-w-[1340px] mx-auto w-full gap-16">
       {/* Hero Section */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center w-full">
-        {/* Left Column: Headlines & Call to Actions */}
         <div className="lg:col-span-7 flex flex-col gap-6 text-left">
           <div className="inline-flex items-center gap-2 self-start text-[#006a61] font-mono text-xs font-bold uppercase tracking-wider">
             <span className="w-2 h-2 rounded-full bg-[#006a61]" aria-hidden="true" />
-            <span>O Verdadeiro Impacto da Inflação no seu Bolso</span>
+            <span>Para Famílias, Pequenos Negócios e Estudantes</span>
           </div>
 
           <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-[#0b1c30] tracking-tight leading-[1.1]">
-            Descubra quanto a inflação drena do seu salário em{' '}
+            Descubra quanto a inflação pesa no seu orçamento em{' '}
             <span className="underline decoration-[#497cff] decoration-4 underline-offset-8">
               Reais (R$)
             </span>
-            , não só em percentuais.
+            , no que você realmente compra.
           </h1>
 
           <p className="text-base text-[#45464d] leading-relaxed max-w-xl">
-            O IPCA oficial calcula uma média nacional abstrata. O <strong>IPCA-Casa</strong> calcula o impacto exato nos seus gastos cotidianos, na sua cesta de compras e no seu poder de compra salarial real.
+            O índice divulgado nos jornais mede uma média nacional que raramente reflete suas contas. O{' '}
+            <strong>IPCA-Casa</strong> registra os itens e insumos que você paga no dia a dia, compara a variação dos preços ao longo dos meses com o IPCA oficial do IBGE e traduz tudo em impacto real no seu bolso.
           </p>
 
           <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3 pt-2">
-            <GoogleSignInButton
-              onClick={onGoogleLogin}
-              loading={googleLoading}
-              label="Entrar com Google"
-              className="h-12 px-6 text-sm shadow-sm"
-            />
-
             <button
               type="button"
-              onClick={onOpenRegister}
+              onClick={scrollToPlans}
               className="h-12 px-7 rounded-xl bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-sm font-mono font-semibold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
             >
-              <span>Criar Minha Conta</span>
+              <span>Quero Assinar</span>
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 arrow_forward
               </span>
@@ -76,12 +78,23 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             <button
               type="button"
               onClick={onEnterDemo}
-              className="h-12 px-6 rounded-xl bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer border border-[#e5eeff]"
+              className="h-12 px-6 rounded-xl bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer border border-[#dce9ff]"
             >
               <span className="material-symbols-outlined text-[18px] text-[#006a61]" aria-hidden="true">
-                play_circle
+                science
               </span>
-              <span>Explorar Modo Demonstração</span>
+              <span>Explorar Demonstração</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenLogin}
+              className="h-12 px-5 rounded-xl bg-[#ffffff] hover:bg-[#eff4ff] text-[#0b1c30] text-xs font-mono font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer border border-[#c6c6cd]"
+            >
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                login
+              </span>
+              <span>Já sou Assinante</span>
             </button>
           </div>
 
@@ -90,19 +103,19 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               <span className="material-symbols-outlined text-[16px] text-[#006a61]" aria-hidden="true">
                 check_circle
               </span>
-              Sem CPF ou dados bancários
+              Sem senha bancária ou open finance
             </span>
             <span className="flex items-center gap-1.5">
               <span className="material-symbols-outlined text-[16px] text-[#006a61]" aria-hidden="true">
                 check_circle
               </span>
-              Integração oficial IBGE / SIDRA
+              Dados oficiais IBGE / SIDRA ao vivo
             </span>
             <span className="flex items-center gap-1.5">
               <span className="material-symbols-outlined text-[16px] text-[#006a61]" aria-hidden="true">
                 check_circle
               </span>
-              Isolamento total dos dados
+              Checkout seguro via Asaas
             </span>
           </div>
         </div>
@@ -129,7 +142,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 <label htmlFor="hero-sim-spend" className="font-semibold text-[#0b1c30]">
                   Seus Gastos Mensais:
                 </label>
-                <span className="font-mono font-bold text-sm text-[#0b1c30]">
+                <span className="font-mono font-bold text-sm text-[#0b1c30] tabular-nums">
                   R$ {simSpend.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                 </span>
               </div>
@@ -158,7 +171,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 <label htmlFor="hero-sim-inflation" className="font-semibold text-[#0b1c30]">
                   Taxa de Inflação Simulada:
                 </label>
-                <span className="font-mono font-bold text-sm text-[#ba1a1a]">
+                <span className="font-mono font-bold text-sm text-[#ba1a1a] tabular-nums">
                   +{simInflation.toFixed(1)}%
                 </span>
               </div>
@@ -183,11 +196,10 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             </div>
           </div>
 
-          {/* Calculated Result Card */}
           <div className="p-4 bg-[#eff4ff] rounded-2xl flex flex-col gap-3 border border-[#e5eeff]">
             <div className="flex items-center justify-between">
               <span className="text-xs text-[#45464d] font-medium">Impacto Mensal no Bolso:</span>
-              <span className="text-2xl font-bold font-mono text-[#ba1a1a]">
+              <span className="text-2xl font-bold font-mono text-[#ba1a1a] tabular-nums">
                 -R$ {monthlyLoss.toFixed(2).replace('.', ',')}
                 <span className="text-xs font-normal text-[#76777d]">/mês</span>
               </span>
@@ -195,22 +207,31 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
 
             <div className="flex items-center justify-between pt-2 border-t border-[#e5eeff] text-xs">
               <span className="text-[#45464d] font-medium">Corrosão em 12 Meses:</span>
-              <span className="font-bold font-mono text-[#0b1c30]">
+              <span className="font-bold font-mono text-[#0b1c30] tabular-nums">
                 -R$ {annualLoss.toFixed(2).replace('.', ',')}
               </span>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenRegister}
-            className="w-full h-11 rounded-xl bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all shadow-sm cursor-pointer flex items-center justify-center gap-1.5"
-          >
-            <span>Calcular com Meus Dados Reais</span>
-            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-              arrow_forward
-            </span>
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={onEnterDemo}
+              className="h-11 rounded-xl bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-mono font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5"
+            >
+              <span>Ver Exemplo em /demo</span>
+            </button>
+            <button
+              type="button"
+              onClick={scrollToPlans}
+              className="h-11 rounded-xl bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all shadow-sm cursor-pointer flex items-center justify-center gap-1.5"
+            >
+              <span>Ver Planos</span>
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                arrow_downward
+              </span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -219,10 +240,10 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
           <div>
             <h2 id="pilares-titulo" className="text-2xl font-bold text-[#0b1c30]">
-              Por que acompanhar a inflação pessoal da sua casa?
+              Como o IPCA-Casa organiza seus gastos e protege seu poder de compra
             </h2>
             <p className="text-sm text-[#45464d] mt-1">
-              Três frentes para enxergar o efeito real dos preços no orçamento familiar.
+              Perfis dedicados para famílias, pequenos negócios e estudantes com a mesma base matemática.
             </p>
           </div>
           <a
@@ -242,10 +263,10 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               </span>
             </div>
             <h3 className="text-base font-bold text-[#0b1c30]">
-              1. Impacto no seu Bolso (R$)
+              1. Impacto Real em Reais (R$)
             </h3>
             <p className="text-xs text-[#45464d] leading-relaxed">
-              Descubra quanto dinheiro a inflação realmente consome por mês e quanto seu salário precisa aumentar para recuperar o equilíbrio financeiro.
+              Mostra quantos Reais a mais sua rotina está custando por mês e quanto sua renda ou faturamento precisa crescer para não perder poder de compra.
             </p>
           </article>
 
@@ -256,10 +277,10 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               </span>
             </div>
             <h3 className="text-base font-bold text-[#0b1c30]">
-              2. Sua Cesta Pessoal Ponderada
+              2. Sua Cesta e Histórico de Preços
             </h3>
             <p className="text-xs text-[#45464d] leading-relaxed">
-              Cálculo baseado na fórmula matemática de Laspeyres. Cada item tem o peso exato do seu hábito de consumo e não de uma média estatística.
+              Registre mercados, insumos e contas recorrentes. O cálculo pondera exatamente o peso do que você compra, identificando os maiores vilões de aumento.
             </p>
           </article>
 
@@ -270,14 +291,21 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               </span>
             </div>
             <h3 className="text-base font-bold text-[#0b1c30]">
-              3. Dados Oficiais do IBGE
+              3. Comparação ao Vivo com o IBGE
             </h3>
             <p className="text-xs text-[#45464d] leading-relaxed">
-              Conexão direta com a API pública do SIDRA (Tabelas 1737 e 7060) para comparar a inflação da sua casa com os índices oficiais nacionais e regionais.
+              Integração direta com as séries oficiais do IBGE/SIDRA (Tabelas 1737 e 7060) para confrontar sua inflação real com a média nacional e regional.
             </p>
           </article>
         </div>
       </section>
+
+      {/* Seção Comercial: Planos Mensal (R$ 39,90) e Anual (12 × R$ 29,90) */}
+      <PlansShowcaseSection
+        onSelectPlan={onSelectPlan}
+        onEnterDemo={onEnterDemo}
+        activePlanId={activePlanId}
+      />
 
       {/* Comparative Visual + Internal Educational Cross-links */}
       <section
@@ -292,7 +320,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             IPCA Oficial do IBGE vs. Inflação Percebida pela Família
           </h2>
           <p className="text-sm text-[#45464d] leading-relaxed">
-            A média divulgada mensalmente pelo IBGE considera pesos fixos nacionais da Pesquisa de Orçamentos Familiares (POF). Já o IPCA-Casa pondera exatamente os itens que pesam na sua casa e mostra o reflexo direto no seu poder de compra.
+            A média divulgada mensalmente pelo IBGE considera pesos fixos nacionais da Pesquisa de Orçamentos Familiares (POF). Já o IPCA-Casa pondera exatamente os itens que pesam no seu orçamento e mostra o reflexo direto no seu poder de compra.
           </p>
           <div className="flex flex-wrap gap-3 pt-1">
             <a
@@ -305,7 +333,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             <a
               href="/metodologia"
               onClick={(e) => handleLinkClick(e, '/metodologia')}
-              className="px-4 py-2.5 rounded-xl bg-[#eff4ff] text-[#0b1c30] hover:bg-[#e5eeff] text-xs font-semibold transition-colors"
+              className="px-4 py-2.5 rounded-xl bg-[#eff4ff] text-[#0b1c30] hover:bg-[#dce9ff] text-xs font-semibold transition-colors"
             >
               Conhecer Fórmulas (Laspeyres)
             </a>
@@ -314,7 +342,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               onClick={(e) => handleLinkClick(e, '/privacidade')}
               className="px-4 py-2.5 rounded-xl bg-[#f8f9ff] text-[#45464d] hover:bg-[#eff4ff] text-xs font-semibold transition-colors"
             >
-              Privacidade & Isolamento
+              Privacidade & LGPD
             </a>
           </div>
         </div>
@@ -338,10 +366,10 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       <section aria-labelledby="faq-titulo" className="w-full flex flex-col gap-6 pt-4">
         <div>
           <h2 id="faq-titulo" className="text-2xl font-bold text-[#0b1c30]">
-            Perguntas Frequentes sobre Inflação Pessoal e IPCA-Casa
+            Perguntas Frequentes sobre Inflação Pessoal, Planos e IPCA-Casa
           </h2>
           <p className="text-sm text-[#45464d] mt-1">
-            Esclarecimentos diretos sobre fontes oficiais do IBGE, cálculos e proteção de dados.
+            Esclarecimentos diretos sobre fontes oficiais do IBGE, cálculos, cobranças e proteção de dados.
           </p>
         </div>
 
@@ -360,4 +388,3 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     </main>
   );
 };
-

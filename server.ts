@@ -1,4 +1,6 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+dotenv.config({ path: '.env.local', override: false });
+dotenv.config({ path: '.env', override: false });
 import express, { NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
@@ -7,14 +9,13 @@ import fsSync from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
-  PUBLIC_ROUTES,
   getRouteSeoMetadata,
   isCustomDomainConfigured,
   isLocalHostname,
-  isPrivateOrAuthPath,
   normalizeRoutePath,
   resolveConfiguredSiteUrl,
 } from './src/config/seo';
+import { isKnownAppRoute } from './src/config/routing';
 import {
   generateLlmsTxt,
   generateRobotsTxt,
@@ -23,6 +24,20 @@ import {
 } from './src/config/seoFiles';
 import { firebaseConfig, isFirebaseConfigured } from './src/lib/firebaseConfig';
 import { fetchOfficialIPCAFromSidra, isValidIBGERegionCode } from './src/services/ibge';
+import {
+  ANNUAL_VS_MONTHLY_COMPARISON,
+  COMMERCIAL_PLANS,
+  OVERDUE_GRACE_PERIOD_DAYS,
+} from './src/config/billing';
+import { AsaasClient, resolveAsaasConfig } from './server/asaasClient';
+import { BillingStore, createDefaultBillingStore } from './server/billingStore';
+import {
+  BillingService,
+  CancelSubscriptionInput,
+  SubscribeCheckoutInput,
+  mapAsaasErrorToHttp,
+  resolveAnnualEarlyCancellationFeePercent,
+} from './server/billingService';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,6 +65,110 @@ export interface ServerAppOptions {
   privacyRateLimitMax?: number;
   allowedOrigins?: string[];
   fetchImpl?: typeof fetch;
+  billingStore?: BillingStore;
+  asaasClient?: AsaasClient;
+  billingEnv?: NodeJS.ProcessEnv;
+  staticDistDir?: string;
+}
+
+interface VerifiedBearerAccount {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+  lastLoginAt?: string;
+}
+
+async function verifyBearerFirebaseAccount(
+  req: Request,
+  fetchFn: typeof fetch
+): Promise<
+  | { ok: true; user: VerifiedBearerAccount; idToken: string }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  if (!isFirebaseConfigured()) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'FIREBASE_NOT_CONFIGURED',
+      error: 'Serviço de autenticação em nuvem não configurado neste ambiente.',
+    };
+  }
+
+  const authHeader = req.get('authorization') || '';
+  const bearerMatch = authHeader.match(/^Bearer\s+([A-Za-z0-9._-]+)$/);
+  const idToken = bearerMatch?.[1];
+  if (!idToken) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'UNAUTHORIZED',
+      error: 'Token de autenticação ausente ou inválido.',
+    };
+  }
+
+  const lookupRes = await fetchFn(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
+      firebaseConfig.apiKey
+    )}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+      signal: AbortSignal.timeout(8000),
+    }
+  );
+
+  if (!lookupRes.ok) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_TOKEN',
+      error: 'Sessão expirada ou inválida. Entre novamente para continuar.',
+    };
+  }
+
+  const lookupJson = (await lookupRes.json()) as {
+    users?: Array<{
+      localId?: string;
+      email?: string;
+      displayName?: string;
+      emailVerified?: boolean;
+      lastLoginAt?: string;
+    }>;
+  };
+
+  const verifiedAccount = lookupJson.users?.[0];
+  const uid = verifiedAccount?.localId;
+  if (!uid || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_ACCOUNT',
+      error: 'Não foi possível validar a titularidade da conta.',
+    };
+  }
+
+  if (!verifiedAccount.emailVerified) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'EMAIL_NOT_VERIFIED',
+      error: 'Confirme seu e-mail antes de acessar esta funcionalidade.',
+    };
+  }
+
+  return {
+    ok: true,
+    idToken,
+    user: {
+      uid,
+      email: verifiedAccount.email || '',
+      displayName: verifiedAccount.displayName || '',
+      emailVerified: true,
+      lastLoginAt: verifiedAccount.lastLoginAt,
+    },
+  };
 }
 
 function extractHostname(rawHostHeader: string | undefined): string {
@@ -167,6 +286,11 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
   const forceCooldownMs = options.forceRefreshCooldownMs ?? 60_000;
   const checkFirestoreHealth = options.checkFirestoreHealth ?? defaultCheckFirestoreHealth;
   const fetchFn = options.fetchImpl ?? fetch;
+  const billingEnv = options.billingEnv ?? process.env;
+  const billingStore = options.billingStore ?? createDefaultBillingStore(billingEnv);
+  const asaasClient =
+    options.asaasClient ?? new AsaasClient(resolveAsaasConfig(billingEnv), fetchFn);
+  const billingService = new BillingService(billingStore, asaasClient, billingEnv);
   const configuredOrigins = buildAllowedOriginSet(options.allowedOrigins);
   const lastForcedIbgeByRegion = new Map<string, number>();
 
@@ -286,6 +410,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     limit: options.apiRateLimitMax ?? 60,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    skip: (req) => req.path === '/webhooks/asaas',
     handler: (_req, res) => {
       res.status(429).json({
         error: 'Muitas requisições à API em um curto intervalo. Aguarde alguns segundos.',
@@ -301,6 +426,30 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     handler: (_req, res) => {
       res.status(429).json({
         error: 'Muitas solicitações de exclusão em um curto intervalo. Aguarde antes de tentar novamente.',
+      });
+    },
+  });
+
+  const checkoutLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    limit: options.apiRateLimitMax ?? 20,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({
+        error: 'Muitas tentativas de cobrança em sequência. Aguarde alguns instantes.',
+      });
+    },
+  });
+
+  const webhookLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 180,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({
+        error: 'Limite temporário de eventos de webhook excedido.',
       });
     },
   });
@@ -594,6 +743,9 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
         throw new Error(`Falha ao excluir private/account (HTTP ${privRes.status}).`);
       }
 
+      // 3.5) Remover registros de assinatura/pagamentos/mapeamentos Asaas no armazenamento administrativo (LGPD)
+      totalDeletedDocs += await billingStore.deleteUserBillingData(uid).catch(() => 0);
+
       // Documento raiz users/{uid} por último (preserva userExists durante subcoleções)
       const rootRes = await fetchFn(`${firestoreBase}/users/${encodeURIComponent(uid)}`, {
         method: 'DELETE',
@@ -649,6 +801,135 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     }
   });
 
+  // ============================================
+  // 4. ASSINATURAS, CHECKOUT PRÓPRIO E WEBHOOKS ASAAS
+  // ============================================
+  app.get('/api/billing/plans', (_req, res) => {
+    return res.json({
+      plans: Object.values(COMMERCIAL_PLANS),
+      comparison: ANNUAL_VS_MONTHLY_COMPARISON,
+      overdueGracePeriodDays: OVERDUE_GRACE_PERIOD_DAYS,
+    });
+  });
+
+  app.get('/api/billing/health', (_req, res) => {
+    const cfg = resolveAsaasConfig(billingEnv);
+    return res.json({
+      configured: Boolean(cfg.apiKey) && !cfg.configurationError,
+      hasApiKey: Boolean(cfg.apiKey),
+      environment: cfg.environment,
+      keyEnvironment: cfg.keyEnvironment,
+      baseUrl: cfg.baseUrl,
+      webhookTokenConfigured: Boolean(cfg.webhookToken),
+      walletIdConfigured: Boolean(cfg.walletId),
+      configurationError: cfg.configurationError,
+      annualEarlyCancellationFeePercentConfigured:
+        resolveAnnualEarlyCancellationFeePercent(billingEnv) !== null,
+      persistenceMode: billingStore.mode,
+      firestoreAdminConfigured: billingStore.mode === 'firestore_admin',
+      persistenceWarning: billingStore.initError || null,
+    });
+  });
+
+  app.get('/api/billing/me', async (req, res) => {
+    try {
+      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      if (auth.ok === false) {
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      const snapshot = await billingService.getBillingSnapshot(auth.user.uid);
+      return res.json(snapshot);
+    } catch (err) {
+      const mapped = mapAsaasErrorToHttp(err);
+      return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
+    }
+  });
+
+  app.post('/api/billing/subscribe', checkoutLimiter, async (req, res) => {
+    try {
+      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      if (auth.ok === false) {
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      const input = (req.body || {}) as SubscribeCheckoutInput;
+      const clientIp =
+        (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
+        req.ip ||
+        '127.0.0.1';
+      const snapshot = await billingService.createSubscriptionCheckout(
+        auth.user.uid,
+        auth.user.email,
+        auth.user.displayName,
+        input,
+        clientIp
+      );
+      return res.status(201).json(snapshot);
+    } catch (err) {
+      const mapped = mapAsaasErrorToHttp(err);
+      return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
+    }
+  });
+
+  app.post('/api/billing/reconcile', async (req, res) => {
+    try {
+      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      if (auth.ok === false) {
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      const snapshot = await billingService.reconcileUserSubscription(auth.user.uid);
+      return res.json(snapshot);
+    } catch (err) {
+      const mapped = mapAsaasErrorToHttp(err);
+      return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
+    }
+  });
+
+  app.post('/api/billing/cancel', async (req, res) => {
+    try {
+      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      if (auth.ok === false) {
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+      const input = (req.body || {}) as CancelSubscriptionInput;
+      const result = await billingService.cancelUserSubscription(auth.user.uid, input);
+      return res.json(result);
+    } catch (err) {
+      const mapped = mapAsaasErrorToHttp(err);
+      return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
+    }
+  });
+
+  app.post('/api/webhooks/asaas', webhookLimiter, async (req, res) => {
+    try {
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        return res.status(400).json({
+          code: 'INVALID_WEBHOOK_PAYLOAD',
+          error: 'Corpo JSON do webhook Asaas inválido.',
+        });
+      }
+      const providedToken = req.get('asaas-access-token') || undefined;
+      const result = await billingService.processWebhookEvent({
+        providedToken,
+        payload: req.body as {
+          id?: string;
+          event?: string;
+        },
+      });
+      return res.status(200).json({ received: true, ...result });
+    } catch (err) {
+      const mapped = mapAsaasErrorToHttp(err);
+      return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
+    }
+  });
+
+  app.all('/api/webhooks/asaas', (_req, res) => {
+    res.setHeader('Allow', 'POST');
+    return res.status(405).json({
+      code: 'METHOD_NOT_ALLOWED',
+      error: 'Método não permitido. O endpoint de webhook Asaas aceita apenas requisições POST.',
+    });
+  });
+
   // Fallback explícito para rotas /api inexistentes
   app.use('/api', (_req, res) => {
     return res.status(404).json({ error: 'Endpoint da API não encontrado.' });
@@ -694,9 +975,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
   const applyHtmlHeaders = (reqPath: string, res: Response): number => {
     const cleanPath = normalizeRoutePath(reqPath);
     const routeMeta = getRouteSeoMetadata(cleanPath);
-    const isKnownValidRoute =
-      Boolean(PUBLIC_ROUTES[cleanPath]) || isPrivateOrAuthPath(cleanPath);
-    const statusCode = isKnownValidRoute ? 200 : 404;
+    const statusCode = isKnownAppRoute(cleanPath) ? 200 : 404;
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Vary', 'Host, X-Forwarded-Proto');
@@ -716,8 +995,9 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     return statusCode;
   };
 
-  const shouldUseVite = options.enableVite ?? (!isProd && !isTest);
-  const shouldUseDist = options.enableStaticDist ?? (isProd && !isTest);
+  const isServerlessRuntime = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+  const shouldUseVite = options.enableVite ?? (!isProd && !isTest && !isServerlessRuntime);
+  const shouldUseDist = options.enableStaticDist ?? (isProd && !isTest && !isServerlessRuntime);
 
   if (shouldUseVite) {
     const { createServer: createViteServer } = await import('vite');
@@ -732,6 +1012,11 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
         if (path.extname(req.path) && !req.path.endsWith('.html')) {
           return res.status(404).end();
         }
+        if (!isKnownAppRoute(req.path)) {
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+          res.setHeader('Cache-Control', 'private, no-store');
+          return res.redirect(302, '/');
+        }
         const rawTemplate = await fs.readFile(path.resolve(__dirname, 'index.html'), 'utf-8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
         const siteUrl = resolveConfiguredSiteUrl(resolveRequestOrigin(req));
@@ -744,9 +1029,11 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       }
     });
   } else if (shouldUseDist) {
-    const distDir = fsSync.existsSync(path.join(__dirname, 'index.html'))
-      ? __dirname
-      : path.join(__dirname, 'dist');
+    const distDir =
+      options.staticDistDir ||
+      (fsSync.existsSync(path.join(__dirname, 'index.html'))
+        ? __dirname
+        : path.join(__dirname, 'dist'));
     app.use(
       '/assets',
       express.static(path.join(distDir, 'assets'), {
@@ -769,6 +1056,11 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     app.get('*', (req, res) => {
       if (path.extname(req.path) && !req.path.endsWith('.html')) {
         return res.status(404).end();
+      }
+      if (!isKnownAppRoute(req.path)) {
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.redirect(302, '/');
       }
       const siteUrl = resolveConfiguredSiteUrl(resolveRequestOrigin(req));
       const html = injectRouteSeoHtml(distHtml, req.path, siteUrl);
@@ -843,7 +1135,8 @@ export async function startServer() {
 }
 
 const isTestProcess = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
-if (!isTestProcess) {
+const isServerlessProcess = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+if (!isTestProcess && !isServerlessProcess) {
   startServer().catch((err) => {
     console.error('Falha ao iniciar o servidor:', err);
   });

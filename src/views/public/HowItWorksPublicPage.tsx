@@ -147,7 +147,7 @@ export const HowItWorksPublicPage: React.FC<HowItWorksPublicPageProps> = ({
         <div className="flex flex-col gap-2 max-w-xl">
           <h2 className="text-2xl font-bold">Pronto para calcular o impacto no seu orçamento?</h2>
           <p className="text-sm text-[#dae2fd]">
-            Experimente agora o modo demonstração com dados educativos ou crie sua conta gratuita com isolamento completo de dados.
+            Experimente o modo demonstração com dados educativos em /demo ou conheça os planos Mensal e Anual para acompanhar o orçamento real da sua casa.
           </p>
         </div>
         <div className="flex flex-wrap gap-3 shrink-0">
@@ -163,7 +163,7 @@ export const HowItWorksPublicPage: React.FC<HowItWorksPublicPageProps> = ({
             onClick={onOpenRegister}
             className="px-5 py-3 rounded-xl bg-[#86f2e4] hover:bg-[#6bd8cb] text-[#005049] text-xs font-mono font-bold cursor-pointer transition-colors"
           >
-            Criar Conta Gratuita
+            Ver Planos e Assinar
           </button>
         </div>
       </section>

@@ -426,6 +426,88 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "BillingSubscription": {
+      "title": "Assinatura Recorrente IPCA-Casa (Asaas)",
+      "description": "Estado oficial da assinatura gerenciado exclusivamente pelo backend via API Asaas e webhooks validados.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "asaasCustomerId": { "type": "string", "maxLength": 128 },
+        "asaasSubscriptionId": { "type": "string", "maxLength": 128 },
+        "planId": { "type": "string", "enum": ["monthly", "annual"] },
+        "planName": { "type": "string", "maxLength": 120 },
+        "monthlyValue": { "type": "number" },
+        "totalCommitment": { "type": ["number", "null"] },
+        "billingType": { "type": "string", "enum": ["PIX", "CREDIT_CARD", "BOLETO"] },
+        "cycle": { "type": "string", "enum": ["MONTHLY"] },
+        "maxPayments": { "type": ["integer", "null"] },
+        "paidCyclesCount": { "type": "integer" },
+        "status": {
+          "type": "string",
+          "enum": ["none", "pending_payment", "active", "past_due_grace", "suspended", "canceled", "refunded", "completed_annual"]
+        },
+        "nextDueDate": { "type": ["string", "null"] },
+        "accessUntil": { "type": ["string", "null"] },
+        "graceUntil": { "type": ["string", "null"] },
+        "endDate": { "type": ["string", "null"] },
+        "canceledAt": { "type": ["string", "null"] },
+        "cancelAtPeriodEnd": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "planId", "monthlyValue", "billingType", "status", "paidCyclesCount", "updatedAt"]
+    },
+    "BillingPayment": {
+      "title": "Cobrança de Assinatura (Asaas)",
+      "description": "Fatura individual vinculada a uma assinatura recorrente, sincronizada apenas pelo backend.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "asaasPaymentId": { "type": "string", "maxLength": 128 },
+        "asaasSubscriptionId": { "type": "string", "maxLength": 128 },
+        "planId": { "type": "string", "enum": ["monthly", "annual"] },
+        "value": { "type": "number" },
+        "billingType": { "type": "string", "enum": ["PIX", "CREDIT_CARD", "BOLETO"] },
+        "status": { "type": "string", "maxLength": 60 },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "asaasPaymentId", "planId", "value", "billingType", "status", "dueDate", "updatedAt"]
+    },
+    "AsaasCustomerMapping": {
+      "title": "Mapeamento Cliente Asaas -> Titular",
+      "description": "Índice reverso restrito ao backend para correlação de eventos Asaas.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "userId", "updatedAt"]
+    },
+    "AsaasSubscriptionMapping": {
+      "title": "Mapeamento Assinatura Asaas -> Titular",
+      "description": "Índice reverso restrito ao backend para correlação de webhooks.",
+      "type": "object",
+      "properties": {
+        "subscriptionId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["subscriptionId", "userId", "updatedAt"]
+    },
+    "AsaasWebhookEvent": {
+      "title": "Auditoria e Idempotência de Webhook Asaas",
+      "description": "Registro exclusivo do backend para evitar reprocessamento duplicado de webhooks.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 128 },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "processedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "eventType", "processedAt"]
     }
   },
   "firestore": {
@@ -476,6 +558,26 @@
     "/users/{userId}/privacyRequests/{requestId}": {
       "schema": { "$ref": "#/entities/PrivacyRequest" },
       "description": "Solicitações formais de exercício dos direitos previstos no art. 18 da LGPD."
+    },
+    "/users/{userId}/billing/{docId}": {
+      "schema": { "$ref": "#/entities/BillingSubscription" },
+      "description": "Assinatura Asaas gerenciada exclusivamente pelo backend (leitura restrita ao titular)."
+    },
+    "/users/{userId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/BillingPayment" },
+      "description": "Histórico de cobranças Asaas gerenciado exclusivamente pelo backend (leitura restrita ao titular)."
+    },
+    "/asaasCustomers/{customerId}": {
+      "schema": { "$ref": "#/entities/AsaasCustomerMapping" },
+      "description": "Correlação interna cliente Asaas <-> UID (acesso bloqueado ao cliente)."
+    },
+    "/asaasSubscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/AsaasSubscriptionMapping" },
+      "description": "Correlação interna assinatura Asaas <-> UID (acesso bloqueado ao cliente)."
+    },
+    "/asaasWebhookEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/AsaasWebhookEvent" },
+      "description": "Trilha de idempotência de webhooks Asaas (acesso bloqueado ao cliente)."
     }
   }
 }

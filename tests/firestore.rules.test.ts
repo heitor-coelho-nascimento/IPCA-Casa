@@ -47,6 +47,11 @@ describe('Segurança Firestore, Blueprint e Guardrails Anti-Dirty-Dozen (IPCA-Ca
     expect(RULES_TEXT).toContain('match /consentRecords/{recordId}');
     expect(RULES_TEXT).toContain('match /termsAcceptances/{acceptanceId}');
     expect(RULES_TEXT).toContain('match /privacyRequests/{requestId}');
+    expect(RULES_TEXT).toContain('match /billing/{docId}');
+    expect(RULES_TEXT).toContain('match /payments/{paymentId}');
+    expect(RULES_TEXT).toContain('match /asaasCustomers/{customerId}');
+    expect(RULES_TEXT).toContain('match /asaasSubscriptions/{subscriptionId}');
+    expect(RULES_TEXT).toContain('match /asaasWebhookEvents/{eventId}');
     expect(SECURITY_SPEC).toContain('Dirty Dozen');
   });
 
@@ -71,7 +76,7 @@ describe('Segurança Firestore, Blueprint e Guardrails Anti-Dirty-Dozen (IPCA-Ca
 
   it('Impõe Query Enforcer (sem get/exists em allow list) e integridade referencial nas subcoleções', () => {
     const listRules = RULES_TEXT.match(/allow list:[^\n]+/g) || [];
-    expect(listRules.length).toBe(12);
+    expect(listRules.length).toBe(14);
     for (const rule of listRules) {
       if (!rule.includes('if false;')) {
         expect(rule).toContain('isOwner(userId)');
@@ -463,5 +468,28 @@ describe('Segurança Firestore, Blueprint e Guardrails Anti-Dirty-Dozen (IPCA-Ca
     expect(requestsSection).toContain("existing().status in ['registrada', 'em_analise']");
     expect(requestsSection).toContain("incoming().status == 'cancelada'");
     expect(requestsSection).toContain("affectedKeys().hasOnly(['status', 'updatedAt'])");
+  });
+
+  it('Bloqueia escrita direta do cliente em billing/payments e leitura/escrita em coleções internas do Asaas', () => {
+    const billingIdx = RULES_TEXT.indexOf('match /billing/{docId}');
+    const paymentsIdx = RULES_TEXT.indexOf('match /payments/{paymentId}');
+    const asaasCustIdx = RULES_TEXT.indexOf('match /asaasCustomers/{customerId}');
+    const asaasSubIdx = RULES_TEXT.indexOf('match /asaasSubscriptions/{subscriptionId}');
+    const asaasHookIdx = RULES_TEXT.indexOf('match /asaasWebhookEvents/{eventId}');
+
+    const billingSection = RULES_TEXT.slice(billingIdx, paymentsIdx);
+    const paymentsSection = RULES_TEXT.slice(paymentsIdx, asaasCustIdx);
+    const serverOnlySection = RULES_TEXT.slice(asaasCustIdx);
+
+    expect(billingSection).toContain("docId == 'subscription'");
+    expect(billingSection).toContain('allow list: if false;');
+    expect(billingSection).toContain('allow create, update, delete: if false;');
+
+    expect(paymentsSection).toContain('isOwner(userId) && existing().userId == request.auth.uid');
+    expect(paymentsSection).toContain('allow create, update, delete: if false;');
+
+    expect(asaasSubIdx).toBeGreaterThan(asaasCustIdx);
+    expect(asaasHookIdx).toBeGreaterThan(asaasSubIdx);
+    expect(serverOnlySection).toContain('allow read, write: if false;');
   });
 });

@@ -1,10 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { FamilyProfile, MonthlyClosure, ProfileMode, UserAccount } from '../types';
+import {
+  BillingPlanId,
+  BillingSnapshot,
+  FamilyProfile,
+  MonthlyClosure,
+  ProfileMode,
+  UserAccount,
+} from '../types';
 import { StorageService } from '../services/storage';
 import { IBGESeriesMetadata, IBGEService } from '../services/ibge';
 import { trackExportData } from '../services/analytics';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { PrivacyCenterSection } from '../components/PrivacyCenterSection';
+import { SubscriberAreaCard } from '../components/SubscriberAreaCard';
 import { formatIsoDateBR, getTodayIsoDate } from '../utils/dates';
 import { getProfileModeCopy, resolveProfileMode } from '../utils/profileMode';
 
@@ -44,6 +52,16 @@ interface SettingsViewProps {
   };
   onAccountDeleted?: () => void;
   onOpenPrivacyPolicy?: () => void;
+  billingSnapshot?: BillingSnapshot | null;
+  billingLoading?: boolean;
+  onRefreshBilling?: () => Promise<void>;
+  onReconcileBilling?: () => Promise<void>;
+  onGoToCheckout?: (planId: BillingPlanId) => void;
+  onCancelBilling?: (payload: {
+    mode: 'end_of_term' | 'immediate_or_early';
+    confirmEarlyPenalty?: boolean;
+    reason?: string;
+  }) => Promise<void>;
 }
 
 const REGION_OPTIONS = [
@@ -90,6 +108,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   dataCounts,
   onAccountDeleted,
   onOpenPrivacyPolicy,
+  billingSnapshot = null,
+  billingLoading = false,
+  onRefreshBilling,
+  onReconcileBilling,
+  onGoToCheckout,
+  onCancelBilling,
 }) => {
   const [profileName, setProfileName] = useState(activeProfile.name);
   const [region, setRegion] = useState(activeProfile.referenceRegion);
@@ -1050,6 +1074,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Área do Assinante & Faturamento */}
+          {(onRefreshBilling || onGoToCheckout) && (
+            <SubscriberAreaCard
+              snapshot={billingSnapshot}
+              loading={billingLoading}
+              isDemo={isDemo}
+              onRefresh={onRefreshBilling ?? (async () => {})}
+              onReconcile={onReconcileBilling ?? (async () => {})}
+              onGoToCheckout={onGoToCheckout ?? (() => {})}
+              onCancelSubscription={onCancelBilling ?? (async () => {})}
+              onNotify={onNotify}
+            />
+          )}
 
           {/* Central de Direitos LGPD, Cookies, Exportação e Exclusão de Conta */}
           <PrivacyCenterSection

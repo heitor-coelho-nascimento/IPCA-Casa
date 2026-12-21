@@ -12,6 +12,7 @@ export type NavTab =
   | 'renda-e-poder-de-compra'
   | 'estrategias-de-economia'
   | 'relatorios'
+  | 'assinatura'
   | 'configuracoes';
 
 export interface SidebarProps {
@@ -78,6 +79,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'renda-e-poder-de-compra' as NavTab, label: modeCopy.incomeNavLabel, icon: 'price_change' },
     { id: 'estrategias-de-economia' as NavTab, label: 'Estratégias de economia', icon: 'lightbulb' },
     { id: 'relatorios' as NavTab, label: 'Fechamentos e relatórios', icon: 'article' },
+    { id: 'assinatura' as NavTab, label: 'Minha Assinatura', icon: 'credit_card' },
     { id: 'configuracoes' as NavTab, label: 'Configurações', icon: 'tune' },
   ];
 

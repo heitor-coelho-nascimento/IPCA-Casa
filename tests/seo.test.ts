@@ -37,6 +37,7 @@ describe('SEO Técnico, Indexação, Canônicas e Analytics Seguro (IPCA-Casa)',
       '/ipca-oficial',
       '/privacidade',
       '/termos',
+      '/planos',
     ]);
 
     const titles = new Set<string>();
@@ -63,6 +64,7 @@ describe('SEO Técnico, Indexação, Canônicas e Analytics Seguro (IPCA-Casa)',
 
   it('Protege rotas privadas, autenticação, demonstração e 404 com noindex e fora do sitemap', () => {
     const blockedPaths = [
+      '/checkout',
       '/login',
       '/cadastro',
       '/recuperar-senha',

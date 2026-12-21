@@ -46,9 +46,9 @@ export const LANDING_FAQS: RouteFaqItem[] = [
       'Os indicadores oficiais são consultados diretamente da API pública SIDRA do IBGE, utilizando a Tabela 1737 (série histórica nacional mensal, acumulada no ano e em 12 meses) e a Tabela 7060 (variações por grupos de produtos e localidades regionais), com cache e indicação transparente da data de referência.',
   },
   {
-    question: 'Preciso cadastrar CPF, conta bancária ou senhas financeiras?',
+    question: 'Preciso cadastrar senha bancária ou conectar contas via open finance?',
     answer:
-      'Não. O IPCA-Casa nunca solicita CPF, dados bancários ou integração com open finance. Você pode testar livremente o modo demonstração isolado, ou criar uma conta gratuita com e-mail e senha verificados ou login Google para armazenar apenas os itens e rendimentos que escolher acompanhar na nuvem.',
+      'Não. O IPCA-Casa nunca solicita senhas bancárias nem integração com open finance. Você pode explorar livremente o ambiente demonstrativo isolado (/demo) com dados ilustrativos, e na contratação do plano apenas os dados mínimos de faturamento exigidos pelo gateway Asaas (CPF/CNPJ, e-mail e celular) são coletados de forma segura.',
   },
   {
     question: 'Como interpretar o impacto da inflação sobre o salário e poder de compra?',
@@ -197,10 +197,33 @@ export const PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
       'planejamento doméstico',
     ],
   },
+  '/planos': {
+    path: '/planos',
+    title: 'Planos e Assinaturas IPCA-Casa | Mensal e Anual',
+    description:
+      'Conheça os planos Mensal e Anual do IPCA-Casa para acompanhar sua inflação pessoal, impacto em Reais e comparação com o IBGE.',
+    isPublic: true,
+    robots: 'index, follow, max-image-preview:large, max-snippet:-1',
+    includeSearchConsoleTag: true,
+    includeSchema: true,
+    inSitemap: true,
+    changefreq: 'weekly',
+    priority: '0.9',
+    ogType: 'website',
+    imagePath: DEFAULT_OG_IMAGE_PATH,
+    imageAlt: DEFAULT_OG_IMAGE_ALT,
+    keywords: [
+      'planos IPCA-Casa',
+      'assinatura calculadora de inflação',
+      'plano mensal IPCA-Casa',
+      'plano anual IPCA-Casa',
+    ],
+  },
 };
 
 export const PRIVATE_ROUTE_PREFIXES = [
   '/painel',
+  '/checkout',
   '/login',
   '/cadastro',
   '/recuperar-senha',
@@ -470,6 +493,23 @@ export function getRouteSeoMetadata(rawPath: string): RouteSeoMetadata {
     };
   }
 
+  if (path === '/checkout') {
+    return {
+      path,
+      title: 'Checkout de Assinatura | IPCA-Casa',
+      description: 'Contratação segura da assinatura do IPCA-Casa processada via gateway Asaas.',
+      isPublic: false,
+      robots: 'noindex, nofollow',
+      includeSearchConsoleTag: false,
+      includeSchema: false,
+      inSitemap: false,
+      ogType: 'website',
+      imagePath: DEFAULT_OG_IMAGE_PATH,
+      imageAlt: DEFAULT_OG_IMAGE_ALT,
+      keywords: [],
+    };
+  }
+
   if (path === '/painel' || path.startsWith('/painel/')) {
     return {
       path,
@@ -535,7 +575,6 @@ export function buildSchemaOrgJsonLd(
       operatingSystem: 'All',
       browserRequirements: 'Requires JavaScript. Compatible with modern desktop and mobile browsers.',
       inLanguage: 'pt-BR',
-      isAccessibleForFree: true,
       screenshot: imageUrl,
       featureList: [
         'Cálculo da inflação pessoal ponderada pelo Índice de Laspeyres',

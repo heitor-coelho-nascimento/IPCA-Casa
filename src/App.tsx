@@ -9,6 +9,8 @@ import type { OnboardingBundle } from './components/OnboardingModal';
 import { isFirebaseConfigured, sanitizeFirestoreId } from './lib/firebaseConfig';
 import {
   BasketItem,
+  BillingPlanId,
+  BillingSnapshot,
   ConsumptionGroup,
   EfficiencyPlanB,
   FamilyProfile,
@@ -30,6 +32,11 @@ import {
   IBGEService,
 } from './services/ibge';
 import { PUBLIC_ROUTES, normalizeRoutePath } from './config/seo';
+import {
+  isKnownAppRoute,
+  parseValidDashboardTab,
+  resolveSafeRoute,
+} from './config/routing';
 import { POLICY_VERSION, TERMS_VERSION } from './config/privacy';
 import { trackLogin, trackSignUp, trackViewDashboard } from './services/analytics';
 import {
@@ -38,7 +45,17 @@ import {
   readPendingTermsAcceptance,
 } from './services/consent';
 import { runLocalDataRetentionSweep } from './services/retention';
-import { getMonthsAgoIsoDate, getTodayIsoDate } from './utils/dates';
+import {
+  BillingHealthInfo,
+  cancelMySubscription,
+  clearPendingCheckoutPlan,
+  fetchBillingHealth,
+  fetchMyBillingSnapshot,
+  readPendingCheckoutPlan,
+  reconcileMySubscription,
+  savePendingCheckoutPlan,
+} from './services/billing';
+import { formatIsoDateBR, getMonthsAgoIsoDate, getTodayIsoDate } from './utils/dates';
 import { buildDuplicateSignature } from './utils/csvImport';
 import { resolveProfileMode } from './utils/profileMode';
 
@@ -59,6 +76,18 @@ const PrivacyPublicPage = lazy(() =>
 );
 const TermsPublicPage = lazy(() =>
   import('./views/public/TermsPublicPage').then((m) => ({ default: m.TermsPublicPage }))
+);
+const PlansPublicPage = lazy(() =>
+  import('./views/public/PlansPublicPage').then((m) => ({ default: m.PlansPublicPage }))
+);
+const CheckoutView = lazy(() =>
+  import('./views/CheckoutView').then((m) => ({ default: m.CheckoutView }))
+);
+const SubscriberAreaCard = lazy(() =>
+  import('./components/SubscriberAreaCard').then((m) => ({ default: m.SubscriberAreaCard }))
+);
+const PremiumPaywallView = lazy(() =>
+  import('./components/PremiumPaywallView').then((m) => ({ default: m.PremiumPaywallView }))
 );
 
 const Sidebar = lazy(() =>
@@ -119,19 +148,6 @@ const LegacyMigrationModal = lazy(() =>
   import('./components/LegacyMigrationModal').then((m) => ({ default: m.LegacyMigrationModal }))
 );
 
-const VALID_TABS: NavTab[] = [
-  'visao-geral',
-  'impacto-no-bolso',
-  'ipca-oficial',
-  'minha-cesta-familiar',
-  'precos-e-historico',
-  'analise-da-inflacao',
-  'renda-e-poder-de-compra',
-  'estrategias-de-economia',
-  'relatorios',
-  'configuracoes',
-];
-
 const SHELL_FALLBACK_PROFILE: FamilyProfile = {
   id: 'profile-clean-slate',
   name: 'Meu Orçamento Familiar',
@@ -142,16 +158,6 @@ const SHELL_FALLBACK_PROFILE: FamilyProfile = {
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
-
-function parseTabFromPath(path: string): NavTab | null {
-  const clean = normalizeRoutePath(path);
-  if (clean === '/painel') return 'visao-geral';
-  if (clean.startsWith('/painel/')) {
-    const candidate = clean.replace('/painel/', '') as NavTab;
-    return VALID_TABS.includes(candidate) ? candidate : 'visao-geral';
-  }
-  return null;
-}
 
 const PageChunkFallback: React.FC<{ label?: string }> = ({
   label = 'Carregando conteúdo...',
@@ -216,9 +222,10 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
 }
 
 export default function App() {
-  const initialPathname =
+  const rawInitialPathname =
     typeof window !== 'undefined' ? normalizeRoutePath(window.location.pathname) : '/';
-  const initialTabFromUrl = parseTabFromPath(initialPathname);
+  const initialPathname = resolveSafeRoute(rawInitialPathname);
+  const initialTabFromUrl = parseValidDashboardTab(initialPathname);
   const firebaseAvailable = isFirebaseConfigured();
 
   // Autenticação & Sessão (exclusivamente Firebase Authentication para contas reais)
@@ -268,11 +275,23 @@ export default function App() {
       : 'login'
   );
   const [authModalError, setAuthModalError] = useState<string | null>(null);
-  const [googleLandingLoading, setGoogleLandingLoading] = useState(false);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
   const [isOnboardingEditMode, setIsOnboardingEditMode] = useState(false);
   const autoPromptedOnboardingRef = useRef<Set<string>>(new Set());
   const [isConfirmEmptyOpen, setIsConfirmEmptyOpen] = useState(false);
+
+  // Estado de Assinatura / Checkout Asaas
+  const [billingSnapshot, setBillingSnapshot] = useState<BillingSnapshot | null>(null);
+  const [billingLoading, setBillingLoading] = useState<boolean>(false);
+  const [billingLoadedUid, setBillingLoadedUid] = useState<string | null>(null);
+  const [billingHealth, setBillingHealth] = useState<BillingHealthInfo | null>(null);
+  const [selectedCheckoutPlan, setSelectedCheckoutPlan] = useState<BillingPlanId>(() => {
+    const saved = readPendingCheckoutPlan();
+    return saved || 'annual';
+  });
+  const [pendingPlanIntent, setPendingPlanIntent] = useState<BillingPlanId | null>(() =>
+    readPendingCheckoutPlan()
+  );
 
   // Governança LGPD: gate pós-login de aceite de termos e visualizador modal autenticado
   const [needsTermsAcceptanceGate, setNeedsTermsAcceptanceGate] = useState(false);
@@ -332,31 +351,42 @@ export default function App() {
   const isFirebaseMode = Boolean(firebaseUid && currentUser && !isDemo && isFirebaseConfigured());
 
   const navigateUrl = useCallback((nextPath: string, replace = false) => {
-    const clean = normalizeRoutePath(nextPath);
-    if (typeof window !== 'undefined' && window.location.pathname !== clean) {
-      if (replace) {
-        window.history.replaceState({}, '', clean);
+    const requestedClean = normalizeRoutePath(nextPath);
+    const isUnknown = !isKnownAppRoute(requestedClean);
+    const target = isUnknown ? '/' : requestedClean;
+    const shouldReplace = replace || isUnknown;
+
+    if (typeof window !== 'undefined' && window.location.pathname !== target) {
+      if (shouldReplace) {
+        window.history.replaceState({}, '', target);
       } else {
-        window.history.pushState({}, '', clean);
+        window.history.pushState({}, '', target);
       }
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     }
-    setRoutePath(clean);
+    setRoutePath(target);
 
-    if (clean === '/login') {
+    if (isUnknown) {
+      setIsDemo(false);
+      setIsAuthModalOpen(false);
+      setActiveTab('visao-geral');
+      return;
+    }
+
+    if (target === '/login') {
       setAuthModalMode('login');
       setAuthModalError(null);
       setIsAuthModalOpen(true);
-    } else if (clean === '/cadastro') {
+    } else if (target === '/cadastro') {
       setAuthModalMode('register');
       setAuthModalError(null);
       setIsAuthModalOpen(true);
-    } else if (clean === '/recuperar-senha') {
+    } else if (target === '/recuperar-senha') {
       setAuthModalMode('recover');
       setAuthModalError(null);
       setIsAuthModalOpen(true);
     } else {
-      const tabFromPath = parseTabFromPath(clean);
+      const tabFromPath = parseValidDashboardTab(target);
       if (tabFromPath) {
         setActiveTab(tabFromPath);
       }
@@ -404,26 +434,57 @@ export default function App() {
     runLocalDataRetentionSweep();
   }, []);
 
+  // Garantia imediata de redirecionamento para '/' em URLs iniciais inválidas (sem alterar query params de rotas válidas)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const browserPath = normalizeRoutePath(window.location.pathname);
+    if (!isKnownAppRoute(browserPath)) {
+      window.history.replaceState({}, '', '/');
+      setIsDemo(false);
+      setIsAuthModalOpen(false);
+      setActiveTab('visao-geral');
+      setRoutePath('/');
+      return;
+    }
+    if (!isKnownAppRoute(routePath)) {
+      setRoutePath('/');
+    }
+  }, [routePath]);
+
   // Sincronização do botão voltar/avançar do navegador
   useEffect(() => {
     const onPopState = () => {
       const next = normalizeRoutePath(window.location.pathname);
+      if (!isKnownAppRoute(next)) {
+        window.history.replaceState({}, '', '/');
+        setIsDemo(false);
+        setIsAuthModalOpen(false);
+        setActiveTab('visao-geral');
+        setRoutePath('/');
+        return;
+      }
+
       setRoutePath(next);
       if (next === '/demo') {
         setIsDemo(true);
         hydrateLocalState();
-      } else if (next === '/login' || next === '/cadastro' || next === '/recuperar-senha') {
-        setAuthModalMode(
-          next === '/cadastro' ? 'register' : next === '/recuperar-senha' ? 'recover' : 'login'
-        );
-        setIsAuthModalOpen(true);
       } else {
-        const parsedTab = parseTabFromPath(next);
-        if (parsedTab) {
-          setActiveTab(parsedTab);
-          if (!currentUser && !isDemo && !isAuthInitializing) {
-            setAuthModalMode(pendingVerificationEmail ? 'verify-email' : 'login');
-            setIsAuthModalOpen(true);
+        if (isDemo) {
+          setIsDemo(false);
+        }
+        if (next === '/login' || next === '/cadastro' || next === '/recuperar-senha') {
+          setAuthModalMode(
+            next === '/cadastro' ? 'register' : next === '/recuperar-senha' ? 'recover' : 'login'
+          );
+          setIsAuthModalOpen(true);
+        } else {
+          const parsedTab = parseValidDashboardTab(next);
+          if (parsedTab) {
+            setActiveTab(parsedTab);
+            if (!currentUser && !isDemo && !isAuthInitializing) {
+              setAuthModalMode(pendingVerificationEmail ? 'verify-email' : 'login');
+              setIsAuthModalOpen(true);
+            }
           }
         }
       }
@@ -451,6 +512,8 @@ export default function App() {
           if (!firebaseUser || !firebaseUser.email) {
             scannedLegacyUidRef.current = null;
             setFirebaseUid(null);
+            setBillingSnapshot(null);
+            setBillingLoadedUid(null);
             setCloudProfiles([]);
             setCloudItems([]);
             setCloudIncomeHistory([]);
@@ -466,7 +529,7 @@ export default function App() {
             setCurrentUser(null);
             setPendingVerificationEmail(null);
             setIsAuthInitializing(false);
-            if (parseTabFromPath(window.location.pathname)) {
+            if (parseValidDashboardTab(window.location.pathname)) {
               setAuthModalMode('login');
               setIsAuthModalOpen(true);
             }
@@ -487,7 +550,7 @@ export default function App() {
             setCurrentUser(null);
             setPendingVerificationEmail(firebaseUser.email);
             setIsAuthInitializing(false);
-            if (parseTabFromPath(window.location.pathname)) {
+            if (parseValidDashboardTab(window.location.pathname)) {
               setAuthModalMode('verify-email');
               setAuthModalError(
                 'Confirme seu endereço de e-mail através do link enviado pelo Firebase antes de acessar o painel.'
@@ -576,6 +639,108 @@ export default function App() {
     if (!isAuthenticatedDashboard) return;
     trackViewDashboard(activeTab, isDemo ? 'demo' : 'authenticated');
   }, [isAuthenticatedDashboard, activeTab, isDemo]);
+
+  // Carregamento da situação da assinatura verificada no backend
+  const refreshBillingSnapshot = useCallback(async () => {
+    if (!firebaseUid || !isFirebaseConfigured()) {
+      setBillingSnapshot(null);
+      return;
+    }
+    setBillingLoading(true);
+    try {
+      const snap = await fetchMyBillingSnapshot();
+      setBillingSnapshot(snap);
+      setBillingLoadedUid(firebaseUid);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'erro desconhecido';
+      console.warn(`Falha ao consultar assinatura no backend (${msg})`);
+      setBillingLoadedUid(firebaseUid);
+    } finally {
+      setBillingLoading(false);
+    }
+  }, [firebaseUid]);
+
+  useEffect(() => {
+    if (!firebaseUid || !isFirebaseConfigured()) {
+      setBillingSnapshot(null);
+      setBillingLoadedUid(null);
+      return;
+    }
+    void refreshBillingSnapshot();
+  }, [firebaseUid, refreshBillingSnapshot]);
+
+  // Health check do gateway Asaas para checkout e área do assinante
+  useEffect(() => {
+    const clean = normalizeRoutePath(routePath);
+    if (clean !== '/checkout' && clean !== '/planos' && activeTab !== 'assinatura' && activeTab !== 'configuracoes') {
+      return;
+    }
+    if (billingHealth) return;
+    fetchBillingHealth()
+      .then((info) => setBillingHealth(info))
+      .catch(() => {});
+  }, [routePath, activeTab, billingHealth]);
+
+  const handleSilentRefreshBilling = useCallback(async () => {
+    if (!firebaseUid || !isFirebaseConfigured()) return;
+    try {
+      const updated = await fetchMyBillingSnapshot();
+      setBillingSnapshot(updated);
+      setBillingLoadedUid(firebaseUid);
+      if (updated.access.hasPremiumAccess) {
+        addToast('success', 'Pagamento confirmado! Seu acesso ao painel foi liberado.');
+      }
+    } catch {
+      // Silencioso em segundo plano
+    }
+  }, [firebaseUid, addToast]);
+
+  const handleReconcileBilling = useCallback(async () => {
+    const updated = await reconcileMySubscription();
+    setBillingSnapshot(updated);
+    if (firebaseUid) {
+      setBillingLoadedUid(firebaseUid);
+    }
+    if (updated.access.hasPremiumAccess) {
+      addToast('success', 'Status sincronizado: assinatura ativa.');
+    } else {
+      addToast('info', 'Status atualizado a partir do Asaas.');
+    }
+  }, [firebaseUid, addToast]);
+
+  const handleCancelBilling = useCallback(
+    async (payload: {
+      mode: 'end_of_term' | 'immediate_or_early';
+      confirmEarlyPenalty?: boolean;
+      reason?: string;
+    }) => {
+      const res = await cancelMySubscription(payload);
+      setBillingSnapshot(res.snapshot);
+      if (firebaseUid) {
+        setBillingLoadedUid(firebaseUid);
+      }
+      addToast('info', res.message);
+    },
+    [firebaseUid, addToast]
+  );
+
+  const handleSelectPlan = useCallback(
+    (planId: BillingPlanId) => {
+      setSelectedCheckoutPlan(planId);
+      if (currentUser && !isDemo) {
+        clearPendingCheckoutPlan();
+        setPendingPlanIntent(null);
+        navigateUrl('/checkout');
+        return;
+      }
+      savePendingCheckoutPlan(planId);
+      setPendingPlanIntent(planId);
+      setAuthModalMode('register');
+      setAuthModalError(null);
+      setIsAuthModalOpen(true);
+    },
+    [currentUser, isDemo, navigateUrl]
+  );
 
   // Listeners em tempo real do Cloud Firestore para o titular autenticado
   useEffect(() => {
@@ -830,11 +995,16 @@ export default function App() {
   ]);
 
   // Abertura automática do questionário inicial apenas para perfis ainda não iniciados ou em andamento
+  // (e somente após assinatura liberada, nunca bloqueando checkout/paywall)
   useEffect(() => {
+    const cleanRoute = normalizeRoutePath(routePath);
     if (
       !isAuthenticatedDashboard ||
       isDemo ||
       !currentUser ||
+      cleanRoute === '/checkout' ||
+      Boolean(PUBLIC_ROUTES[cleanRoute]) ||
+      !billingSnapshot?.access?.hasPremiumAccess ||
       needsTermsAcceptanceGate ||
       isMigrationModalOpen ||
       isAuthModalOpen ||
@@ -864,9 +1034,11 @@ export default function App() {
       setIsOnboardingOpen(true);
     }
   }, [
+    routePath,
     isAuthenticatedDashboard,
     isDemo,
     currentUser,
+    billingSnapshot?.access?.hasPremiumAccess,
     needsTermsAcceptanceGate,
     isMigrationModalOpen,
     isAuthModalOpen,
@@ -913,33 +1085,18 @@ export default function App() {
 
     runLegacyScanForUser(user.id);
 
-    if (isNewUser) {
-      setIsOnboardingEditMode(false);
-      setIsOnboardingOpen(true);
-    } else {
-      const requestedTab = parseTabFromPath(routePath) || 'visao-geral';
-      setActiveTab(requestedTab);
-      navigateUrl(`/painel/${requestedTab}`, true);
+    const pendingPlan = pendingPlanIntent || readPendingCheckoutPlan();
+    if (pendingPlan) {
+      clearPendingCheckoutPlan();
+      setPendingPlanIntent(null);
+      setSelectedCheckoutPlan(pendingPlan);
+      navigateUrl('/checkout', true);
+      return;
     }
-  };
 
-  // Handler direto de Login com Google na Landing Page (importação sob demanda)
-  const handleLandingGoogleLogin = async () => {
-    setGoogleLandingLoading(true);
-    setAuthModalError(null);
-    try {
-      const { startGoogleOAuthPopup } = await import('./services/googleOAuth');
-      const result = await startGoogleOAuthPopup();
-      if (result.success && result.session) {
-        handleAuthSuccess(result.session.user, Boolean(result.isNewUser));
-      } else {
-        setAuthModalMode('login');
-        setAuthModalError(result.error || 'Falha ao autenticar com o Google.');
-        setIsAuthModalOpen(true);
-      }
-    } finally {
-      setGoogleLandingLoading(false);
-    }
+    const requestedTab = parseValidDashboardTab(routePath) || 'visao-geral';
+    setActiveTab(requestedTab);
+    navigateUrl(`/painel/${requestedTab}`, true);
   };
 
   // Handler de Logout completo
@@ -952,6 +1109,10 @@ export default function App() {
     }
     scannedLegacyUidRef.current = null;
     autoPromptedOnboardingRef.current.clear();
+    clearPendingCheckoutPlan();
+    setPendingPlanIntent(null);
+    setBillingSnapshot(null);
+    setBillingLoadedUid(null);
     setFirebaseUid(null);
     setCurrentUser(null);
     setPendingVerificationEmail(null);
@@ -989,6 +1150,10 @@ export default function App() {
   const handleAccountDeleted = useCallback(() => {
     scannedLegacyUidRef.current = null;
     autoPromptedOnboardingRef.current.clear();
+    clearPendingCheckoutPlan();
+    setPendingPlanIntent(null);
+    setBillingSnapshot(null);
+    setBillingLoadedUid(null);
     setFirebaseUid(null);
     setCurrentUser(null);
     setPendingVerificationEmail(null);
@@ -2087,12 +2252,16 @@ export default function App() {
     }
   }, [isFirebaseMode, firebaseUid, currentUser?.displayName, currentUser?.profileId, hydrateLocalState, addToast]);
 
-  // Rota efetiva para SeoHeadManager (garante que área logada e demo sejam sempre noindex)
+  // Rota efetiva para SeoHeadManager (garante que área logada, checkout e demo sejam sempre noindex)
   const effectiveSeoPath = useMemo(() => {
+    const clean = normalizeRoutePath(routePath);
+    if (clean === '/checkout' || Boolean(PUBLIC_ROUTES[clean])) {
+      return clean;
+    }
     if (isAuthenticatedDashboard) {
       return isDemo ? '/demo' : `/painel/${activeTab}`;
     }
-    return routePath;
+    return resolveSafeRoute(clean);
   }, [isAuthenticatedDashboard, isDemo, activeTab, routePath]);
 
   const openLoginModal = useCallback(() => {
@@ -2107,16 +2276,152 @@ export default function App() {
     setIsAuthModalOpen(true);
   }, []);
 
+  const cleanCurrentRoute = resolveSafeRoute(routePath);
   const isProtectedDashboardRoute =
-    normalizeRoutePath(routePath) === '/painel' ||
-    normalizeRoutePath(routePath).startsWith('/painel/');
+    parseValidDashboardTab(cleanCurrentRoute) !== null || cleanCurrentRoute === '/checkout';
 
-  // GATE DE INICIALIZAÇÃO DA SESSÃO EM ROTAS PRIVADAS (/painel*)
+  const renderPublicPageContent = (cleanPublicPath: string, activePlanId: BillingPlanId | null = null) => {
+    if (cleanPublicPath === '/planos' || cleanPublicPath === '/checkout') {
+      return (
+        <Suspense fallback={<PageChunkFallback />}>
+          <PlansPublicPage
+            onSelectPlan={handleSelectPlan}
+            onEnterDemo={handleEnterDemo}
+            onNavigate={(path) => navigateUrl(path)}
+            activePlanId={activePlanId}
+          />
+        </Suspense>
+      );
+    }
+    if (cleanPublicPath === '/como-funciona') {
+      return (
+        <Suspense fallback={<PageChunkFallback />}>
+          <HowItWorksPublicPage
+            onNavigate={(path) => navigateUrl(path)}
+            onOpenRegister={() => navigateUrl('/planos')}
+            onEnterDemo={handleEnterDemo}
+          />
+        </Suspense>
+      );
+    }
+    if (cleanPublicPath === '/metodologia') {
+      return (
+        <Suspense fallback={<PageChunkFallback />}>
+          <MethodologyPublicPage
+            onNavigate={(path) => navigateUrl(path)}
+            onOpenRegister={() => navigateUrl('/planos')}
+          />
+        </Suspense>
+      );
+    }
+    if (cleanPublicPath === '/ipca-oficial') {
+      return (
+        <Suspense fallback={<PageChunkFallback />}>
+          <OfficialIpcaPublicPage
+            onNavigate={(path) => navigateUrl(path)}
+            onOpenRegister={() => navigateUrl('/planos')}
+            onEnterDemo={handleEnterDemo}
+          />
+        </Suspense>
+      );
+    }
+    if (cleanPublicPath === '/privacidade') {
+      return (
+        <Suspense fallback={<PageChunkFallback />}>
+          <PrivacyPublicPage onNavigate={(path) => navigateUrl(path)} />
+        </Suspense>
+      );
+    }
+    if (cleanPublicPath === '/termos') {
+      return (
+        <Suspense fallback={<PageChunkFallback />}>
+          <TermsPublicPage onNavigate={(path) => navigateUrl(path)} />
+        </Suspense>
+      );
+    }
+    return (
+      <LandingPageView
+        onSelectPlan={handleSelectPlan}
+        onOpenLogin={openLoginModal}
+        onEnterDemo={handleEnterDemo}
+        onNavigate={(path) => navigateUrl(path)}
+        activePlanId={activePlanId}
+      />
+    );
+  };
+
+  // GATE DE INICIALIZAÇÃO DA SESSÃO EM ROTAS PRIVADAS (/painel*, /checkout)
   if (!currentUser && !isDemo && isAuthInitializing && isProtectedDashboardRoute) {
     return (
       <>
-        <SeoHeadManager currentPath="/painel/visao-geral" />
+        <SeoHeadManager currentPath={cleanCurrentRoute === '/checkout' ? '/checkout' : '/painel/visao-geral'} />
         <PageChunkFallback label="Verificando sessão autenticada..." />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  // ROTAS PÚBLICAS, PÁGINA INICIAL E CHECKOUT PARA USUÁRIO AUTENTICADO
+  if (
+    currentUser &&
+    !isDemo &&
+    (Boolean(PUBLIC_ROUTES[cleanCurrentRoute]) || cleanCurrentRoute === '/checkout')
+  ) {
+    return (
+      <>
+        <SeoHeadManager currentPath={cleanCurrentRoute} />
+        <PublicLayout
+          currentPath={cleanCurrentRoute}
+          onNavigate={(path) => navigateUrl(path)}
+          onOpenLogin={openLoginModal}
+          onOpenRegister={openRegisterModal}
+          onEnterDemo={handleEnterDemo}
+          onOpenTerms={() => navigateUrl('/termos')}
+          onOpenPlans={() => {
+            if (cleanCurrentRoute === '/') {
+              document.getElementById('planos')?.scrollIntoView({ behavior: 'smooth' });
+            } else {
+              navigateUrl('/planos');
+            }
+          }}
+          currentUserDisplayName={currentUser.displayName}
+          onGoToPanel={() => navigateUrl('/painel/visao-geral')}
+        >
+          {cleanCurrentRoute === '/checkout' ? (
+            <Suspense fallback={<PageChunkFallback label="Carregando checkout seguro..." />}>
+              <CheckoutView
+                selectedPlanId={selectedCheckoutPlan}
+                onChangePlan={setSelectedCheckoutPlan}
+                currentUser={currentUser}
+                billingSnapshot={billingSnapshot}
+                billingHealth={billingHealth}
+                onSnapshotUpdated={(snap) => {
+                  setBillingSnapshot(snap);
+                  if (firebaseUid) setBillingLoadedUid(firebaseUid);
+                }}
+                onEnterPanel={() => {
+                  setActiveTab('visao-geral');
+                  navigateUrl('/painel/visao-geral');
+                }}
+                onGoToSubscriptionArea={() => {
+                  setActiveTab('assinatura');
+                  navigateUrl('/painel/assinatura');
+                }}
+                onBackToPlans={() => navigateUrl('/planos')}
+                onNotify={addToast}
+              />
+            </Suspense>
+          ) : (
+            renderPublicPageContent(
+              cleanCurrentRoute,
+              billingSnapshot?.subscription?.planId || null
+            )
+          )}
+        </PublicLayout>
+        <AnalyticsConsentBanner
+          onOpenPrivacy={() => navigateUrl('/privacidade')}
+          authenticatedUserId={isFirebaseMode ? firebaseUid : null}
+        />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </>
     );
@@ -2124,95 +2429,34 @@ export default function App() {
 
   // SE NÃO HÁ USUÁRIO E NÃO ESTÁ EM DEMO: EXIBE A CAMADA PÚBLICA INDEXÁVEL
   if (!currentUser && !isDemo) {
-    const cleanPublicPath = normalizeRoutePath(routePath);
+    const cleanPublicPath = cleanCurrentRoute;
     const isAuthOrProtectedAlias =
       cleanPublicPath === '/login' ||
       cleanPublicPath === '/cadastro' ||
       cleanPublicPath === '/recuperar-senha' ||
-      cleanPublicPath === '/painel' ||
-      cleanPublicPath.startsWith('/painel/');
-
-    const isKnownPublicPage = Boolean(PUBLIC_ROUTES[cleanPublicPath]) || isAuthOrProtectedAlias;
+      cleanPublicPath === '/checkout' ||
+      parseValidDashboardTab(cleanPublicPath) !== null;
 
     return (
       <>
         <SeoHeadManager currentPath={effectiveSeoPath} />
 
         <PublicLayout
-          currentPath={isAuthOrProtectedAlias ? '/' : cleanPublicPath}
+          currentPath={isAuthOrProtectedAlias ? '/planos' : cleanPublicPath}
           onNavigate={(path) => navigateUrl(path)}
           onOpenLogin={openLoginModal}
           onOpenRegister={openRegisterModal}
           onEnterDemo={handleEnterDemo}
           onOpenTerms={() => navigateUrl('/termos')}
+          onOpenPlans={() => {
+            if (cleanPublicPath === '/') {
+              document.getElementById('planos')?.scrollIntoView({ behavior: 'smooth' });
+            } else {
+              navigateUrl('/planos');
+            }
+          }}
         >
-          {(!isKnownPublicPage && (
-            <main className="max-w-[960px] mx-auto px-6 py-20 flex flex-col items-start gap-4">
-              <span className="font-mono text-xs uppercase font-bold text-[#ba1a1a]">
-                Erro 404 • Página não encontrada
-              </span>
-              <h1 className="text-3xl font-extrabold text-[#0b1c30]">
-                Este endereço não existe no IPCA-Casa
-              </h1>
-              <p className="text-sm text-[#45464d]">
-                Acesse a calculadora na página inicial ou consulte os indicadores oficiais do IBGE.
-              </p>
-              <a
-                href="/"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigateUrl('/');
-                }}
-                className="px-5 py-2.5 rounded-xl bg-[#000000] text-[#ffffff] text-xs font-mono font-semibold"
-              >
-                Voltar para o Início
-              </a>
-            </main>
-          )) ||
-            (cleanPublicPath === '/como-funciona' && (
-              <Suspense fallback={<PageChunkFallback />}>
-                <HowItWorksPublicPage
-                  onNavigate={(path) => navigateUrl(path)}
-                  onOpenRegister={openRegisterModal}
-                  onEnterDemo={handleEnterDemo}
-                />
-              </Suspense>
-            )) ||
-            (cleanPublicPath === '/metodologia' && (
-              <Suspense fallback={<PageChunkFallback />}>
-                <MethodologyPublicPage
-                  onNavigate={(path) => navigateUrl(path)}
-                  onOpenRegister={openRegisterModal}
-                />
-              </Suspense>
-            )) ||
-            (cleanPublicPath === '/ipca-oficial' && (
-              <Suspense fallback={<PageChunkFallback />}>
-                <OfficialIpcaPublicPage
-                  onNavigate={(path) => navigateUrl(path)}
-                  onOpenRegister={openRegisterModal}
-                  onEnterDemo={handleEnterDemo}
-                />
-              </Suspense>
-            )) ||
-            (cleanPublicPath === '/privacidade' && (
-              <Suspense fallback={<PageChunkFallback />}>
-                <PrivacyPublicPage onNavigate={(path) => navigateUrl(path)} />
-              </Suspense>
-            )) ||
-            (cleanPublicPath === '/termos' && (
-              <Suspense fallback={<PageChunkFallback />}>
-                <TermsPublicPage onNavigate={(path) => navigateUrl(path)} />
-              </Suspense>
-            )) || (
-              <LandingPageView
-                onOpenRegister={openRegisterModal}
-                onGoogleLogin={handleLandingGoogleLogin}
-                googleLoading={googleLandingLoading}
-                onEnterDemo={handleEnterDemo}
-                onNavigate={(path) => navigateUrl(path)}
-              />
-            )}
+          {renderPublicPageContent(cleanPublicPath)}
         </PublicLayout>
 
         <AnalyticsConsentBanner
@@ -2227,6 +2471,7 @@ export default function App() {
               initialMode={authModalMode}
               initialError={authModalError}
               pendingVerificationEmail={pendingVerificationEmail}
+              pendingPlanId={pendingPlanIntent}
               onClose={() => {
                 setIsAuthModalOpen(false);
                 setAuthModalError(null);
@@ -2245,7 +2490,44 @@ export default function App() {
     );
   }
 
-  // AMBIENTE DO DASHBOARD (LOGADO OU MODO DEMONSTRAÇÃO - SEMPRE NOINDEX)
+  // CONTROLE DE ACESSO PREMIUM PARA CONTAS AUTENTICADAS (/painel*, EXCETO /demo)
+  const isWaitingInitialBilling = Boolean(
+    isFirebaseMode && firebaseUid && billingLoadedUid !== firebaseUid
+  );
+  if (isFirebaseMode && !isDemo && isWaitingInitialBilling) {
+    return (
+      <>
+        <SeoHeadManager currentPath={effectiveSeoPath} />
+        <PageChunkFallback label="Validando situação da assinatura no servidor..." />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  if (isFirebaseMode && !isDemo && !billingSnapshot?.access?.hasPremiumAccess) {
+    return (
+      <>
+        <SeoHeadManager currentPath={effectiveSeoPath} />
+        <Suspense fallback={<PageChunkFallback label="Carregando assinatura..." />}>
+          <PremiumPaywallView
+            snapshot={billingSnapshot}
+            userEmail={currentUser?.email}
+            onGoToCheckout={(planId) => {
+              setSelectedCheckoutPlan(planId);
+              navigateUrl('/checkout');
+            }}
+            onReconcile={handleReconcileBilling}
+            onSilentRefresh={handleSilentRefreshBilling}
+            onEnterDemo={handleEnterDemo}
+            onLogout={handleLogout}
+          />
+        </Suspense>
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  // AMBIENTE DO DASHBOARD (LOGADO COM ASSINATURA ATIVA OU MODO DEMONSTRAÇÃO - SEMPRE NOINDEX)
   const effectiveSummary = summary!;
 
   return (
@@ -2271,6 +2553,28 @@ export default function App() {
 
       {/* Área Principal de Conteúdo */}
       <div className="flex-1 flex flex-col min-w-0">
+        {/* Banner de Tolerância de 5 Dias em Caso de Fatura Vencida */}
+        {!isDemo && billingSnapshot?.access?.inGracePeriod && billingSnapshot.access.graceUntil && (
+          <div className="bg-[#fef3c7] border-b border-[#f59e0b]/40 text-[#92400e] px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <div className="flex items-center gap-2">
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                warning
+              </span>
+              <span>
+                Fatura vencida em tolerância de 5 dias corridos (acesso mantido até{' '}
+                <strong>{formatIsoDateBR(billingSnapshot.access.graceUntil)}</strong>).
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSelectDashboardTab('assinatura')}
+              className="px-3 py-1 rounded-lg bg-[#92400e] text-[#ffffff] text-[11px] font-bold hover:opacity-90 cursor-pointer"
+            >
+              Regularizar na Área do Assinante
+            </button>
+          </div>
+        )}
+
         {/* Banner de Demonstração em Destaque */}
         {isDemo && (
           <div className="bg-[#131b2e] text-[#ffffff] px-6 py-2 flex items-center justify-between text-xs font-mono">
@@ -2296,13 +2600,12 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setAuthModalMode('register');
-                    setAuthModalError(null);
-                    setIsAuthModalOpen(true);
+                    setIsDemo(false);
+                    navigateUrl('/planos');
                   }}
                   className="underline text-[#86f2e4] hover:text-[#ffffff] cursor-pointer"
                 >
-                  Criar Conta Real
+                  Ver Planos e Assinar
                 </button>
               )}
               <button
@@ -2503,6 +2806,24 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'assinatura' && (
+              <div className="px-6 lg:px-12 py-8 max-w-[1200px] mx-auto w-full">
+                <SubscriberAreaCard
+                  snapshot={billingSnapshot}
+                  loading={billingLoading}
+                  isDemo={isDemo}
+                  onRefresh={refreshBillingSnapshot}
+                  onReconcile={handleReconcileBilling}
+                  onGoToCheckout={(planId) => {
+                    setSelectedCheckoutPlan(planId);
+                    navigateUrl('/checkout');
+                  }}
+                  onCancelSubscription={handleCancelBilling}
+                  onNotify={addToast}
+                />
+              </div>
+            )}
+
             {activeTab === 'configuracoes' && (
               <SettingsView
                 activeProfile={activeProfile}
@@ -2531,6 +2852,15 @@ export default function App() {
                 onNotify={addToast}
                 isDemo={isDemo}
                 isFirebaseMode={isFirebaseMode}
+                billingSnapshot={billingSnapshot}
+                billingLoading={billingLoading}
+                onRefreshBilling={refreshBillingSnapshot}
+                onReconcileBilling={handleReconcileBilling}
+                onGoToCheckout={(planId) => {
+                  setSelectedCheckoutPlan(planId);
+                  navigateUrl('/checkout');
+                }}
+                onCancelBilling={handleCancelBilling}
                 dataCounts={{
                   profiles: profiles.length,
                   items: isFirebaseMode ? cloudItems.length : items.length,
@@ -2690,6 +3020,7 @@ export default function App() {
             initialMode={authModalMode}
             initialError={authModalError}
             pendingVerificationEmail={pendingVerificationEmail}
+            pendingPlanId={pendingPlanIntent}
             onClose={() => {
               setIsAuthModalOpen(false);
               setAuthModalError(null);

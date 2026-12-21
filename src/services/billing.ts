@@ -1,0 +1,164 @@
+import type { BillingPaymentMethod, BillingPlanId, BillingSnapshot } from '../types';
+import { getFreshFirebaseIdToken } from '../lib/firebaseAuthOnly';
+
+const PENDING_CHECKOUT_PLAN_KEY = 'ipca_casa_pending_checkout_plan_v1';
+
+export interface BillingHealthInfo {
+  configured: boolean;
+  hasApiKey?: boolean;
+  environment: 'sandbox' | 'production';
+  keyEnvironment?: 'sandbox' | 'production' | 'custom' | 'none';
+  baseUrl: string;
+  webhookTokenConfigured: boolean;
+  walletIdConfigured?: boolean;
+  configurationError?: string | null;
+  annualEarlyCancellationFeePercentConfigured: boolean;
+  persistenceMode: 'firestore_admin' | 'memory_fallback';
+  firestoreAdminConfigured?: boolean;
+  persistenceWarning?: string | null;
+}
+
+export interface SubscribeRequestPayload {
+  planId: BillingPlanId;
+  billingType: BillingPaymentMethod;
+  acceptedContractTerms: boolean;
+  customer: {
+    name: string;
+    email: string;
+    cpfCnpj: string;
+    mobilePhone: string;
+    postalCode?: string;
+    addressNumber?: string;
+  };
+  card?: {
+    holderName: string;
+    number: string;
+    expiry: string;
+    ccv: string;
+  };
+}
+
+export class BillingApiError extends Error {
+  public readonly status: number;
+  public readonly code: string;
+
+  constructor(code: string, message: string, status: number) {
+    super(message);
+    this.name = 'BillingApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export function savePendingCheckoutPlan(planId: BillingPlanId): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(PENDING_CHECKOUT_PLAN_KEY, planId);
+  } catch {
+    // ignore sessionStorage unavailable
+  }
+}
+
+export function readPendingCheckoutPlan(): BillingPlanId | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.sessionStorage.getItem(PENDING_CHECKOUT_PLAN_KEY);
+    return val === 'monthly' || val === 'annual' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingCheckoutPlan(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(PENDING_CHECKOUT_PLAN_KEY);
+  } catch {
+    // ignore sessionStorage unavailable
+  }
+}
+
+async function authorizedBillingRequest<T>(
+  path: string,
+  options: { method: 'GET' | 'POST'; body?: unknown }
+): Promise<T> {
+  const idToken = await getFreshFirebaseIdToken();
+  if (!idToken) {
+    throw new BillingApiError(
+      'UNAUTHORIZED',
+      'Faça login em sua conta antes de acessar sua assinatura.',
+      401
+    );
+  }
+
+  const res = await fetch(path, {
+    method: options.method,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  const json = (await res.json().catch(() => ({}))) as {
+    code?: string;
+    error?: string;
+  };
+
+  if (!res.ok) {
+    throw new BillingApiError(
+      json.code || 'BILLING_REQUEST_FAILED',
+      json.error || `Falha na operação de assinatura (HTTP ${res.status}).`,
+      res.status
+    );
+  }
+
+  return json as T;
+}
+
+export async function fetchBillingHealth(): Promise<BillingHealthInfo> {
+  const res = await fetch('/api/billing/health', {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  if (!res.ok) {
+    throw new BillingApiError('HEALTH_ERROR', 'Não foi possível verificar o gateway de pagamentos.', res.status);
+  }
+  return (await res.json()) as BillingHealthInfo;
+}
+
+export async function fetchMyBillingSnapshot(): Promise<BillingSnapshot> {
+  return authorizedBillingRequest<BillingSnapshot>('/api/billing/me', {
+    method: 'GET',
+  });
+}
+
+export async function createBillingSubscription(
+  payload: SubscribeRequestPayload
+): Promise<BillingSnapshot> {
+  return authorizedBillingRequest<BillingSnapshot>('/api/billing/subscribe', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function reconcileMySubscription(): Promise<BillingSnapshot> {
+  return authorizedBillingRequest<BillingSnapshot>('/api/billing/reconcile', {
+    method: 'POST',
+    body: {},
+  });
+}
+
+export async function cancelMySubscription(payload: {
+  mode: 'end_of_term' | 'immediate_or_early';
+  confirmEarlyPenalty?: boolean;
+  reason?: string;
+}): Promise<{ snapshot: BillingSnapshot; message: string }> {
+  return authorizedBillingRequest<{ snapshot: BillingSnapshot; message: string }>(
+    '/api/billing/cancel',
+    {
+      method: 'POST',
+      body: payload,
+    }
+  );
+}
