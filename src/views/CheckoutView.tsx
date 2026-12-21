@@ -1245,7 +1245,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             {plan.id === 'annual' && (
               <div className="flex items-center justify-between text-[#006a61] font-semibold">
                 <span>Economia do plano anual (12 meses)</span>
-                <span className="font-mono tabular-nums">+ {formatBRL(plan.annualSavingsVsMonthly)}</span>
+                <span className="font-mono tabular-nums">- {formatBRL(plan.annualSavingsVsMonthly)}</span>
               </div>
             )}
 

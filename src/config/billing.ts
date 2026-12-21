@@ -71,17 +71,23 @@ export const ANNUAL_VS_MONTHLY_COMPARISON = [
   {
     description: 'Mensal durante 12 meses (12 × R$ 39,90)',
     amount: 478.8,
+    prefix: '' as '' | '-' | '=',
     highlight: false,
-  },
-  {
-    description: 'Anual: 12 mensalidades de R$ 29,90',
-    amount: 358.8,
-    highlight: false,
+    isTotal: false,
   },
   {
     description: 'Economia total no Plano Anual',
     amount: 120.0,
+    prefix: '-' as '' | '-' | '=',
     highlight: true,
+    isTotal: false,
+  },
+  {
+    description: 'Anual: 12 mensalidades de R$ 29,90',
+    amount: 358.8,
+    prefix: '=' as '' | '-' | '=',
+    highlight: false,
+    isTotal: true,
   },
 ];
 

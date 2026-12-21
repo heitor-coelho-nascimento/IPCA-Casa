@@ -244,12 +244,20 @@ export const PlansShowcaseSection: React.FC<PlansShowcaseSectionProps> = ({
               <div
                 key={row.description}
                 className={`py-3 flex items-center justify-between gap-3 ${
-                  row.highlight ? 'font-bold text-[#006a61]' : 'text-[#45464d]'
+                  row.highlight
+                    ? 'font-bold text-[#006a61]'
+                    : row.isTotal
+                      ? 'font-bold text-[#0b1c30]'
+                      : 'text-[#45464d]'
                 }`}
               >
                 <span>{row.description}</span>
-                <span className="font-mono text-sm tabular-nums shrink-0 text-[#0b1c30]">
-                  {row.highlight ? `+ ${formatBRL(row.amount)}` : formatBRL(row.amount)}
+                <span
+                  className={`font-mono text-sm tabular-nums shrink-0 ${
+                    row.highlight ? 'text-[#006a61]' : 'text-[#0b1c30]'
+                  }`}
+                >
+                  {row.prefix ? `${row.prefix} ${formatBRL(row.amount)}` : formatBRL(row.amount)}
                 </span>
               </div>
             ))}
