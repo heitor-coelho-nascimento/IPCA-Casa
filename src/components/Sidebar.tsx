@@ -30,6 +30,9 @@ export interface SidebarProps {
   isMobileOpen?: boolean;
   onCloseMobile?: () => void;
   profileMode?: ProfileMode;
+  demoProfileLabel?: string;
+  onChangeDemoProfile?: () => void;
+  onGoToPlans?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -46,6 +49,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isMobileOpen = false,
   onCloseMobile,
   profileMode = 'pessoal',
+  demoProfileLabel,
+  onChangeDemoProfile,
+  onGoToPlans,
 }) => {
   const effectiveTab = activeTab || currentTab || 'visao-geral';
   const modeCopy = getProfileModeCopy(profileMode);
@@ -221,14 +227,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {/* Demo Mode Notice */}
           {isDemo && !isCollapsed && (
-            <div className="mx-4 mt-3 p-2.5 rounded-lg bg-[#eff4ff] border border-[#e5eeff] text-xs">
+            <div className="mx-4 mt-3 p-3 rounded-xl bg-[#eff4ff] border border-[#dce9ff] text-xs flex flex-col gap-2">
               <div className="flex items-center gap-1.5 font-bold text-[#006a61]">
-                <span className="material-symbols-outlined text-[16px]">science</span>
-                <span>Modo Demonstração</span>
+                <span className="material-symbols-outlined text-[16px]">lock</span>
+                <span className="truncate">{demoProfileLabel || 'Ambiente de Demonstração'}</span>
               </div>
-              <p className="text-[11px] text-[#45464d] mt-0.5 leading-tight">
-                Dados fictícios ilustrativos. Não alteram dados de contas reais.
+              <p className="text-[11px] text-[#45464d] leading-snug">
+                Dados fictícios somente leitura. As informações não podem ser alteradas.
               </p>
+              <div className="flex flex-col gap-1.5 pt-0.5">
+                {onChangeDemoProfile && (
+                  <button
+                    type="button"
+                    onClick={onChangeDemoProfile}
+                    className="w-full h-8 px-2.5 rounded-lg bg-[#ffffff] border border-[#dce9ff] hover:border-[#0b1c30] text-[#0b1c30] text-[11px] font-semibold transition-colors cursor-pointer"
+                  >
+                    Trocar perfil demonstrativo
+                  </button>
+                )}
+                {onGoToPlans && (
+                  <button
+                    type="button"
+                    onClick={onGoToPlans}
+                    className="w-full h-8 px-2.5 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-[11px] font-semibold transition-colors cursor-pointer"
+                  >
+                    Conhecer planos
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -285,14 +311,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
 
               {isDemo && (
-                <div className="mx-4 mt-3 p-2.5 rounded-lg bg-[#eff4ff] border border-[#e5eeff] text-xs">
+                <div className="mx-4 mt-3 p-3 rounded-xl bg-[#eff4ff] border border-[#dce9ff] text-xs flex flex-col gap-2">
                   <div className="flex items-center gap-1.5 font-bold text-[#006a61]">
-                    <span className="material-symbols-outlined text-[16px]">science</span>
-                    <span>Modo Demonstração</span>
+                    <span className="material-symbols-outlined text-[16px]">lock</span>
+                    <span className="truncate">{demoProfileLabel || 'Ambiente de Demonstração'}</span>
                   </div>
-                  <p className="text-[11px] text-[#45464d] mt-0.5 leading-tight">
-                    Dados fictícios ilustrativos. Não alteram dados de contas reais.
+                  <p className="text-[11px] text-[#45464d] leading-snug">
+                    Dados fictícios somente leitura. As informações não podem ser alteradas.
                   </p>
+                  <div className="flex flex-col gap-1.5 pt-0.5">
+                    {onChangeDemoProfile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeDemoProfile();
+                          onCloseMobile?.();
+                        }}
+                        className="w-full h-8 px-2.5 rounded-lg bg-[#ffffff] border border-[#dce9ff] hover:border-[#0b1c30] text-[#0b1c30] text-[11px] font-semibold transition-colors cursor-pointer"
+                      >
+                        Trocar perfil demonstrativo
+                      </button>
+                    )}
+                    {onGoToPlans && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onGoToPlans();
+                          onCloseMobile?.();
+                        }}
+                        className="w-full h-8 px-2.5 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-[11px] font-semibold transition-colors cursor-pointer"
+                      >
+                        Conhecer planos
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 

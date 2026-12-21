@@ -476,11 +476,19 @@ export function getRouteSeoMetadata(rawPath: string): RouteSeoMetadata {
     };
   }
 
-  if (path === '/demo') {
+  if (path === '/demo' || path.startsWith('/demo/')) {
+    const profileLabel =
+      path === '/demo/pessoal'
+        ? 'Demonstração Pessoal / Familiar'
+        : path === '/demo/negocios'
+          ? 'Demonstração Negócios'
+          : path === '/demo/estudante'
+            ? 'Demonstração Estudante'
+            : 'Modo Demonstração';
     return {
       path,
-      title: 'Modo Demonstração | IPCA-Casa',
-      description: 'Ambiente demonstrativo interativo do IPCA-Casa com dados didáticos de exemplo.',
+      title: `${profileLabel} | IPCA-Casa`,
+      description: 'Ambiente demonstrativo somente leitura do IPCA Minha Casa com dados fictícios ilustrativos.',
       isPublic: false,
       robots: 'noindex, nofollow',
       includeSearchConsoleTag: false,

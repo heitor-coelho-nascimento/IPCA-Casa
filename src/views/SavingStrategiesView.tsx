@@ -196,6 +196,10 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
     const target = plansA.find((p) => p.id === id);
     if (!target) return;
     const toggled = { ...target, applied: !target.applied };
+    if (isDemo) {
+      await onSavePlanA?.(toggled);
+      return;
+    }
     setPlansA((prev) => prev.map((p) => (p.id === id ? toggled : p)));
     try {
       if (onSavePlanA) {
@@ -213,6 +217,10 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
     const target = plansB.find((p) => p.id === id);
     if (!target) return;
     const toggled = { ...target, applied: !target.applied };
+    if (isDemo) {
+      await onSavePlanB?.(toggled);
+      return;
+    }
     setPlansB((prev) => prev.map((p) => (p.id === id ? toggled : p)));
     try {
       if (onSavePlanB) {
@@ -227,6 +235,20 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const openNewPlanAModal = () => {
+    if (isDemo) {
+      void onSavePlanA?.({
+        id: 'demo-blocked',
+        originalItemId: '',
+        originalItemName: '',
+        originalPrice: 0,
+        substituteName: '',
+        substitutePrice: 0,
+        monthlySavings: 0,
+        qualitativeTradeoff: '',
+        applied: false,
+      });
+      return;
+    }
     setEditingPlanAId(null);
     setFormAOriginalItemId('');
     setFormAOriginalName('');
@@ -240,6 +262,10 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const openEditPlanAModal = (plan: SubstitutePlanA) => {
+    if (isDemo) {
+      void onSavePlanA?.(plan);
+      return;
+    }
     setEditingPlanAId(plan.id);
     setFormAOriginalItemId(plan.originalItemId || '');
     setFormAOriginalName(plan.originalItemName);
@@ -311,6 +337,21 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const openNewPlanBModal = () => {
+    if (isDemo) {
+      void onSavePlanB?.({
+        id: 'demo-blocked',
+        resourceName: '',
+        unit: 'kWh',
+        tariffPerUnit: 0,
+        currentConsumption: 0,
+        targetConsumption: 0,
+        currentSpend: 0,
+        estimatedMonthlySavings: 0,
+        progressPercent: 0,
+        applied: false,
+      });
+      return;
+    }
     setEditingPlanBId(null);
     setFormBResourceName('');
     setFormBUnit('kWh');
@@ -324,6 +365,10 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const openEditPlanBModal = (plan: EfficiencyPlanB) => {
+    if (isDemo) {
+      void onSavePlanB?.(plan);
+      return;
+    }
     setEditingPlanBId(plan.id);
     setFormBResourceName(plan.resourceName);
     setFormBUnit(plan.unit);
@@ -401,6 +446,10 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const handleLoadSuggestedPlanA = async () => {
+    if (isDemo) {
+      await onSavePlanA?.(DEMO_PLANS_A[0]);
+      return;
+    }
     setIsSavingBusy(true);
     try {
       const cloned = DEMO_PLANS_A.map((tpl) => ({
@@ -422,6 +471,10 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const handleLoadSuggestedPlanB = async () => {
+    if (isDemo) {
+      await onSavePlanB?.(DEMO_PLANS_B[0]);
+      return;
+    }
     setIsSavingBusy(true);
     try {
       const cloned = DEMO_PLANS_B.map((tpl) => ({
@@ -446,6 +499,12 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
     if (!deleteTarget) return;
     const target = deleteTarget;
     setDeleteTarget(null);
+    if (isDemo) {
+      if (target.kind === 'A') await onDeletePlanA?.(target.id);
+      else if (target.kind === 'B') await onDeletePlanB?.(target.id);
+      else await onDeletePlanC?.(target.id);
+      return;
+    }
     try {
       if (target.kind === 'A') {
         if (onDeletePlanA) {
@@ -543,6 +602,10 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
       isSimulated: false,
       updatedAt: new Date().toISOString(),
     };
+    if (isDemo) {
+      await onSavePlanC?.(payload);
+      return;
+    }
     setIsSavingBusy(true);
     try {
       if (onSavePlanC) {
@@ -559,6 +622,10 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const handleApplyAllPlans = async () => {
+    if (isDemo) {
+      await handleSavePlanCClick();
+      return;
+    }
     setIsSavingBusy(true);
     try {
       if (onSavePlanA) {

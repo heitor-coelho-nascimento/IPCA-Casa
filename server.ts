@@ -17,6 +17,11 @@ import {
 } from './src/config/seo.js';
 import { isKnownAppRoute } from './src/config/routing.js';
 import {
+  getDemoEnvironment,
+  getDemoProfileCards,
+  isDemoProfileKey,
+} from './src/config/demoEnvironments.js';
+import {
   generateLlmsTxt,
   generateRobotsTxt,
   generateSitemapXml,
@@ -511,6 +516,44 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     } catch (err) {
       return next(err);
     }
+  });
+
+  // 1b. Endpoints públicos somente leitura da Demonstração (bloqueio estrito de escrita no backend)
+  app.get('/api/demo/profiles', (_req, res) => {
+    res.setHeader('X-Demo-ReadOnly', 'true');
+    return res.status(200).json({
+      readOnly: true,
+      notice: 'Você está visualizando dados fictícios. As informações não podem ser alteradas.',
+      profiles: getDemoProfileCards(),
+    });
+  });
+
+  app.get('/api/demo/profiles/:profileKey', (req, res) => {
+    res.setHeader('X-Demo-ReadOnly', 'true');
+    const rawKey = typeof req.params.profileKey === 'string' ? req.params.profileKey.trim() : '';
+    if (!isDemoProfileKey(rawKey)) {
+      return res.status(404).json({
+        code: 'DEMO_PROFILE_NOT_FOUND',
+        error: 'Perfil demonstrativo não encontrado.',
+      });
+    }
+    return res.status(200).json({
+      readOnly: true,
+      notice: 'Você está visualizando dados fictícios. As informações não podem ser alteradas.',
+      environment: getDemoEnvironment(rawKey),
+    });
+  });
+
+  app.all(['/api/demo', '/api/demo/*'], (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      return next();
+    }
+    res.setHeader('X-Demo-ReadOnly', 'true');
+    return res.status(403).json({
+      code: 'DEMO_READ_ONLY',
+      error:
+        'Este é um ambiente de demonstração. Para gerenciar suas próprias finanças, conheça nossos planos.',
+    });
   });
 
   // 2. Proxy oficial do IBGE via SIDRA com validação de região, cache e proteção anti-abuso de ?force=true

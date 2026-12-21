@@ -16,7 +16,8 @@ export const VALID_DASHBOARD_TABS: readonly NavTab[] = [
 ];
 
 export const AUTH_ROUTES = ['/login', '/cadastro', '/recuperar-senha'] as const;
-export const SPECIAL_APP_ROUTES = ['/demo', '/checkout'] as const;
+export const DEMO_PROFILE_ROUTES = ['/demo/pessoal', '/demo/negocios', '/demo/estudante'] as const;
+export const SPECIAL_APP_ROUTES = ['/demo', ...DEMO_PROFILE_ROUTES, '/checkout'] as const;
 
 /**
  * Extrai e valida a aba do painel a partir do caminho.

@@ -22,6 +22,7 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
   onLogout,
 }) => {
   const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
 
   const status = snapshot?.access?.status || snapshot?.subscription?.status || 'none';
   const reason =
@@ -46,8 +47,15 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
 
   const handleCheckPayment = async () => {
     setChecking(true);
+    setCheckError(null);
     try {
       await onReconcile();
+    } catch (err) {
+      setCheckError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível verificar o status do pagamento no momento.'
+      );
     } finally {
       setChecking(false);
     }
@@ -91,6 +99,11 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
         <div className="p-4 rounded-2xl bg-[#f8f9ff] border border-[#dce9ff] text-xs text-[#45464d] leading-relaxed">
           <strong className="text-[#0b1c30] block mb-1">Situação atual da conta:</strong>
           <span>{reason}</span>
+          {checkError && (
+            <p role="alert" className="mt-2 text-[#ba1a1a] font-semibold">
+              {checkError}
+            </p>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

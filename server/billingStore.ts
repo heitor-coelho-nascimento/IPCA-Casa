@@ -139,128 +139,247 @@ export class InMemoryBillingStore implements BillingStore {
   }
 }
 
+function isFirestoreIamAuthError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: number | string }).code;
+  const msg = String((err as { message?: string }).message || '');
+  return (
+    code === 7 ||
+    code === 16 ||
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    /PERMISSION_DENIED|UNAUTHENTICATED|Could not load the default credentials/i.test(msg)
+  );
+}
+
 export class FirestoreAdminBillingStore implements BillingStore {
-  public readonly mode = 'firestore_admin' as const;
-  public readonly initError: string | null = null;
   private readonly db: Firestore;
+  private readonly allowRuntimeFallback: boolean;
+  private fallbackStore: InMemoryBillingStore | null = null;
+  private runtimeWarning: string | null = null;
 
-  constructor(db: Firestore) {
+  constructor(
+    db: Firestore,
+    options?: { allowRuntimeFallbackOnPermissionDenied?: boolean }
+  ) {
     this.db = db;
+    this.allowRuntimeFallback = Boolean(options?.allowRuntimeFallbackOnPermissionDenied);
   }
 
-  async getUserSubscription(uid: string): Promise<SubscriptionRecord | null> {
-    const snap = await this.db.doc(`users/${uid}/billing/subscription`).get();
-    if (!snap.exists) return null;
-    return snap.data() as SubscriptionRecord;
+  public get mode(): 'firestore_admin' | 'memory_fallback' {
+    return this.fallbackStore ? 'memory_fallback' : 'firestore_admin';
   }
 
-  async saveUserSubscription(uid: string, record: SubscriptionRecord): Promise<void> {
-    await this.db
-      .doc(`users/${uid}/billing/subscription`)
-      .set(sanitizeForFirestore(record), { merge: false });
+  public get initError(): string | null {
+    return this.runtimeWarning;
   }
 
-  async listUserPayments(uid: string): Promise<BillingPaymentRecord[]> {
-    const snap = await this.db
-      .collection(`users/${uid}/payments`)
-      .orderBy('dueDate', 'desc')
-      .limit(60)
-      .get();
-    return snap.docs.map((d) => d.data() as BillingPaymentRecord);
+  private activateFallback(err: unknown): InMemoryBillingStore {
+    if (!this.fallbackStore) {
+      const safeMsg =
+        err instanceof Error
+          ? err.message.replace(/-----BEGIN[\s\S]*?END[^-]*-----/g, '[REDACTED]').slice(0, 140)
+          : 'PERMISSION_DENIED';
+      this.runtimeWarning =
+        'Firestore Admin sem permissão IAM neste ambiente preview; operando temporariamente em memória local.';
+      console.warn(
+        `[IPCA-Casa BillingStore] Firestore Admin retornou erro de permissão sob ADC implícito (${safeMsg}). Alternando para memória local neste ambiente.`
+      );
+      this.fallbackStore = new InMemoryBillingStore(this.runtimeWarning);
+    }
+    return this.fallbackStore;
   }
 
-  async upsertUserPayment(uid: string, payment: BillingPaymentRecord): Promise<void> {
-    await this.db
-      .doc(`users/${uid}/payments/${payment.id}`)
-      .set(sanitizeForFirestore(payment), { merge: true });
-  }
-
-  async mapCustomerToUid(customerId: string, uid: string): Promise<void> {
-    await this.db.doc(`asaasCustomers/${customerId}`).set(
-      {
-        customerId,
-        userId: uid,
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
-  }
-
-  async resolveUidByCustomer(customerId: string): Promise<string | null> {
-    const snap = await this.db.doc(`asaasCustomers/${customerId}`).get();
-    if (!snap.exists) return null;
-    const data = snap.data() as { userId?: string } | undefined;
-    return data?.userId || null;
-  }
-
-  async mapSubscriptionToUid(subscriptionId: string, uid: string): Promise<void> {
-    await this.db.doc(`asaasSubscriptions/${subscriptionId}`).set(
-      {
-        subscriptionId,
-        userId: uid,
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
-  }
-
-  async resolveUidBySubscription(subscriptionId: string): Promise<string | null> {
-    const snap = await this.db.doc(`asaasSubscriptions/${subscriptionId}`).get();
-    if (!snap.exists) return null;
-    const data = snap.data() as { userId?: string } | undefined;
-    return data?.userId || null;
-  }
-
-  async hasProcessedWebhookEvent(eventId: string): Promise<boolean> {
-    const snap = await this.db.doc(`asaasWebhookEvents/${eventId}`).get();
-    return snap.exists;
-  }
-
-  async markWebhookEventProcessed(record: WebhookEventAuditRecord): Promise<boolean> {
+  private async runWithFallback<T>(
+    adminOp: () => Promise<T>,
+    fallbackOp: (mem: InMemoryBillingStore) => Promise<T>
+  ): Promise<T> {
+    if (this.fallbackStore) {
+      return fallbackOp(this.fallbackStore);
+    }
     try {
-      await this.db.doc(`asaasWebhookEvents/${record.eventId}`).create(sanitizeForFirestore(record));
-      return true;
+      return await adminOp();
     } catch (err) {
-      const code = (err as { code?: number | string })?.code;
-      if (code === 6 || code === 'already-exists') {
-        return false;
+      if (this.allowRuntimeFallback && isFirestoreIamAuthError(err)) {
+        return fallbackOp(this.activateFallback(err));
       }
       throw err;
     }
   }
 
+  async getUserSubscription(uid: string): Promise<SubscriptionRecord | null> {
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db.doc(`users/${uid}/billing/subscription`).get();
+        if (!snap.exists) return null;
+        return snap.data() as SubscriptionRecord;
+      },
+      (mem) => mem.getUserSubscription(uid)
+    );
+  }
+
+  async saveUserSubscription(uid: string, record: SubscriptionRecord): Promise<void> {
+    return this.runWithFallback(
+      async () => {
+        await this.db
+          .doc(`users/${uid}/billing/subscription`)
+          .set(sanitizeForFirestore(record), { merge: false });
+      },
+      (mem) => mem.saveUserSubscription(uid, record)
+    );
+  }
+
+  async listUserPayments(uid: string): Promise<BillingPaymentRecord[]> {
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db
+          .collection(`users/${uid}/payments`)
+          .orderBy('dueDate', 'desc')
+          .limit(60)
+          .get();
+        return snap.docs.map((d) => d.data() as BillingPaymentRecord);
+      },
+      (mem) => mem.listUserPayments(uid)
+    );
+  }
+
+  async upsertUserPayment(uid: string, payment: BillingPaymentRecord): Promise<void> {
+    return this.runWithFallback(
+      async () => {
+        await this.db
+          .doc(`users/${uid}/payments/${payment.id}`)
+          .set(sanitizeForFirestore(payment), { merge: true });
+      },
+      (mem) => mem.upsertUserPayment(uid, payment)
+    );
+  }
+
+  async mapCustomerToUid(customerId: string, uid: string): Promise<void> {
+    return this.runWithFallback(
+      async () => {
+        await this.db.doc(`asaasCustomers/${customerId}`).set(
+          {
+            customerId,
+            userId: uid,
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
+      },
+      (mem) => mem.mapCustomerToUid(customerId, uid)
+    );
+  }
+
+  async resolveUidByCustomer(customerId: string): Promise<string | null> {
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db.doc(`asaasCustomers/${customerId}`).get();
+        if (!snap.exists) return null;
+        const data = snap.data() as { userId?: string } | undefined;
+        return data?.userId || null;
+      },
+      (mem) => mem.resolveUidByCustomer(customerId)
+    );
+  }
+
+  async mapSubscriptionToUid(subscriptionId: string, uid: string): Promise<void> {
+    return this.runWithFallback(
+      async () => {
+        await this.db.doc(`asaasSubscriptions/${subscriptionId}`).set(
+          {
+            subscriptionId,
+            userId: uid,
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
+      },
+      (mem) => mem.mapSubscriptionToUid(subscriptionId, uid)
+    );
+  }
+
+  async resolveUidBySubscription(subscriptionId: string): Promise<string | null> {
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db.doc(`asaasSubscriptions/${subscriptionId}`).get();
+        if (!snap.exists) return null;
+        const data = snap.data() as { userId?: string } | undefined;
+        return data?.userId || null;
+      },
+      (mem) => mem.resolveUidBySubscription(subscriptionId)
+    );
+  }
+
+  async hasProcessedWebhookEvent(eventId: string): Promise<boolean> {
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db.doc(`asaasWebhookEvents/${eventId}`).get();
+        return snap.exists;
+      },
+      (mem) => mem.hasProcessedWebhookEvent(eventId)
+    );
+  }
+
+  async markWebhookEventProcessed(record: WebhookEventAuditRecord): Promise<boolean> {
+    return this.runWithFallback(
+      async () => {
+        try {
+          await this.db.doc(`asaasWebhookEvents/${record.eventId}`).create(sanitizeForFirestore(record));
+          return true;
+        } catch (err) {
+          const code = (err as { code?: number | string })?.code;
+          if (code === 6 || code === 'already-exists') {
+            return false;
+          }
+          throw err;
+        }
+      },
+      (mem) => mem.markWebhookEventProcessed(record)
+    );
+  }
+
   async unmarkWebhookEvent(eventId: string): Promise<void> {
-    await this.db.doc(`asaasWebhookEvents/${eventId}`).delete();
+    return this.runWithFallback(
+      async () => {
+        await this.db.doc(`asaasWebhookEvents/${eventId}`).delete();
+      },
+      (mem) => mem.unmarkWebhookEvent(eventId)
+    );
   }
 
   async deleteUserBillingData(uid: string): Promise<number> {
-    let deleted = 0;
-    const subRef = this.db.doc(`users/${uid}/billing/subscription`);
-    const subSnap = await subRef.get();
-    if (subSnap.exists) {
-      const subData = subSnap.data() as Partial<SubscriptionRecord> | undefined;
-      if (subData?.asaasCustomerId) {
-        await this.db.doc(`asaasCustomers/${subData.asaasCustomerId}`).delete().catch(() => undefined);
-      }
-      if (subData?.asaasSubscriptionId) {
-        await this.db
-          .doc(`asaasSubscriptions/${subData.asaasSubscriptionId}`)
-          .delete()
-          .catch(() => undefined);
-      }
-      await subRef.delete();
-      deleted += 1;
-    }
+    return this.runWithFallback(
+      async () => {
+        let deleted = 0;
+        const subRef = this.db.doc(`users/${uid}/billing/subscription`);
+        const subSnap = await subRef.get();
+        if (subSnap.exists) {
+          const subData = subSnap.data() as Partial<SubscriptionRecord> | undefined;
+          if (subData?.asaasCustomerId) {
+            await this.db.doc(`asaasCustomers/${subData.asaasCustomerId}`).delete().catch(() => undefined);
+          }
+          if (subData?.asaasSubscriptionId) {
+            await this.db
+              .doc(`asaasSubscriptions/${subData.asaasSubscriptionId}`)
+              .delete()
+              .catch(() => undefined);
+          }
+          await subRef.delete();
+          deleted += 1;
+        }
 
-    const paymentsSnap = await this.db.collection(`users/${uid}/payments`).limit(200).get();
-    if (!paymentsSnap.empty) {
-      const batch = this.db.batch();
-      paymentsSnap.docs.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
-      deleted += paymentsSnap.size;
-    }
+        const paymentsSnap = await this.db.collection(`users/${uid}/payments`).limit(200).get();
+        if (!paymentsSnap.empty) {
+          const batch = this.db.batch();
+          paymentsSnap.docs.forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+          deleted += paymentsSnap.size;
+        }
 
-    return deleted;
+        return deleted;
+      },
+      (mem) => mem.deleteUserBillingData(uid)
+    );
   }
 }
 
@@ -365,7 +484,9 @@ export function createDefaultBillingStore(env: NodeJS.ProcessEnv = process.env):
     const dbId = (env.FIREBASE_DATABASE_ID || firebaseConfig.firestoreDatabaseId || '').trim();
     const adminDb =
       dbId && dbId !== '(default)' ? getFirestore(adminApp, dbId) : getFirestore(adminApp);
-    return new FirestoreAdminBillingStore(adminDb);
+    return new FirestoreAdminBillingStore(adminDb, {
+      allowRuntimeFallbackOnPermissionDenied: !serviceAccount && !env.VERCEL,
+    });
   } catch (err) {
     const safeMsg =
       err instanceof Error ? err.message.replace(/-----BEGIN[\s\S]*?END[^-]*-----/g, '[REDACTED]').slice(0, 180) : 'erro desconhecido';

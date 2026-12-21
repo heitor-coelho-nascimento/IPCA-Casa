@@ -109,6 +109,10 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
     setReconciling(true);
     try {
       await onReconcile();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Falha ao sincronizar assinatura com o Asaas.';
+      onNotify?.('error', msg);
     } finally {
       setReconciling(false);
     }

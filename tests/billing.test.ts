@@ -9,7 +9,11 @@ import {
   resolveAsaasConfig,
 } from '../server/asaasClient';
 import { BillingDomainError, BillingService, evaluatePremiumAccess } from '../server/billingService';
-import { InMemoryBillingStore, sanitizeForFirestore } from '../server/billingStore';
+import {
+  FirestoreAdminBillingStore,
+  InMemoryBillingStore,
+  sanitizeForFirestore,
+} from '../server/billingStore';
 import {
   ANNUAL_VS_MONTHLY_COMPARISON,
   COMMERCIAL_PLANS,
@@ -1728,6 +1732,61 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
       } finally {
         await new Promise<void>((resolve) => srv.close(() => resolve()));
       }
+    });
+
+    it('Degrada com segurança em FirestoreAdminBillingStore sob ADC sem IAM (gRPC 7 PERMISSION_DENIED) sem gerar HTTP 500', async () => {
+      const deniedErr = Object.assign(new Error('7 PERMISSION_DENIED: Missing or insufficient permissions.'), {
+        code: 7,
+      });
+      const fakeDb = {
+        doc: () => ({
+          get: async () => {
+            throw deniedErr;
+          },
+          set: async () => {
+            throw deniedErr;
+          },
+          create: async () => {
+            throw deniedErr;
+          },
+          delete: async () => {
+            throw deniedErr;
+          },
+        }),
+        collection: () => ({
+          orderBy: () => ({
+            limit: () => ({
+              get: async () => {
+                throw deniedErr;
+              },
+            }),
+          }),
+          limit: () => ({
+            get: async () => {
+              throw deniedErr;
+            },
+          }),
+        }),
+      } as unknown as import('firebase-admin/firestore').Firestore;
+
+      // Modo preview/ADC implícito: alterna para fallback em memória sem estourar 500
+      const resilientStore = new FirestoreAdminBillingStore(fakeDb, {
+        allowRuntimeFallbackOnPermissionDenied: true,
+      });
+      expect(resilientStore.mode).toBe('firestore_admin');
+      const sub = await resilientStore.getUserSubscription('uid_adc_probe');
+      expect(sub).toBeNull();
+      expect(resilientStore.mode).toBe('memory_fallback');
+      expect(resilientStore.initError).toContain('sem permissão IAM');
+      expect(await resilientStore.listUserPayments('uid_adc_probe')).toEqual([]);
+
+      // Modo estrito (credencial explícita): continua propagando erro real de permissão
+      const strictStore = new FirestoreAdminBillingStore(fakeDb, {
+        allowRuntimeFallbackOnPermissionDenied: false,
+      });
+      await expect(strictStore.getUserSubscription('uid_strict_probe')).rejects.toThrow(
+        'PERMISSION_DENIED'
+      );
     });
   });
 });

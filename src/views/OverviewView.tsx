@@ -15,6 +15,8 @@ import {
 } from '../services/economics';
 import { formatDateRangeLabel, formatIsoDateBR, parseIsoDateToLocalTimestamp } from '../utils/dates';
 import { getProfileModeCopy } from '../utils/profileMode';
+import type { DemoEnvironmentDataset } from '../config/demoEnvironments';
+import { DemoFinancialOverviewSection } from '../components/DemoFinancialOverviewSection';
 
 interface OverviewViewProps {
   summary: EconomicCalculationSummary;
@@ -23,6 +25,10 @@ interface OverviewViewProps {
   onOpenNewItem: () => void;
   onOpenQuickPrice: () => void;
   isDemo: boolean;
+  demoEnvironment?: DemoEnvironmentDataset | null;
+  onChangeDemoProfile?: () => void;
+  onGoToPlans?: () => void;
+  onDemoWriteBlocked?: (actionLabel: string) => void;
   profileMode?: ProfileMode;
   activeProfile?: FamilyProfile | null;
   priceRecords?: PriceHistory[];
@@ -48,6 +54,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onOpenNewItem,
   onOpenQuickPrice,
   isDemo,
+  demoEnvironment = null,
+  onChangeDemoProfile,
+  onGoToPlans,
+  onDemoWriteBlocked,
   profileMode = 'pessoal',
   activeProfile = null,
   priceRecords = [],
@@ -55,7 +65,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   alertThresholdPercent = 10,
   onUpdateAlertThreshold,
 }) => {
-  const [showDemoBanner, setShowDemoBanner] = useState(isDemo);
   const [localThreshold, setLocalThreshold] = useState<number>(alertThresholdPercent);
 
   useEffect(() => {
@@ -355,6 +364,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   );
 
   const handleThresholdSelect = async (nextThreshold: number) => {
+    if (isDemo) {
+      onDemoWriteBlocked?.('Alterar limite de alerta de variação de preço');
+      return;
+    }
     const clean = Math.max(1, Math.min(100, Number.isFinite(nextThreshold) ? nextThreshold : 10));
     setLocalThreshold(clean);
     if (onUpdateAlertThreshold) {
@@ -368,38 +381,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   return (
     <div className="flex flex-col w-full">
       <div className="px-6 lg:px-12 py-6 flex flex-col gap-6 max-w-[1440px] mx-auto w-full">
-        {/* Aviso Dismissible de Demonstração */}
-        {showDemoBanner && (
-          <div className="relative overflow-hidden bg-[#e5eeff] rounded-xl p-4 shadow-sm transition-all duration-300">
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-[#d3e4fe] flex items-center justify-center shrink-0 text-[#0b1c30]">
-                  <span className="material-symbols-outlined text-[20px]">info</span>
-                </div>
-                <div className="flex flex-col">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="bg-[#86f2e4]/40 text-[#006a61] px-2 py-0.5 rounded-full font-mono text-[11px] font-semibold tracking-wide uppercase">
-                      Modo Demonstração — Valores Didáticos
-                    </span>
-                    <span className="font-mono text-xs text-[#45464d] font-medium">
-                      Parâmetro: Perfil Demonstrativo ({calculatedItems.length} itens de exemplo)
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#45464d] mt-0.5">
-                    Todos os índices e históricos deste modo representam uma simulação ilustrativa. Crie uma conta gratuita para acompanhar seus gastos reais.
-                  </p>
-                </div>
-              </div>
-              <button
-                className="self-end sm:self-center p-1 rounded-lg text-[#45464d] hover:bg-[#d3e4fe] hover:text-[#0b1c30] transition-colors cursor-pointer"
-                onClick={() => setShowDemoBanner(false)}
-                type="button"
-                title="Fechar banner"
-              >
-                <span className="material-symbols-outlined text-[18px]">close</span>
-              </button>
-            </div>
-          </div>
+        {/* Painel Financeiro Completo do Perfil Demonstrativo Selecionado */}
+        {isDemo && demoEnvironment && (
+          <DemoFinancialOverviewSection
+            demoEnvironment={demoEnvironment}
+            onChangeDemoProfile={() => onChangeDemoProfile?.()}
+            onGoToPlans={() => onGoToPlans?.()}
+            onBlockedWrite={(action) => onDemoWriteBlocked?.(action)}
+          />
         )}
 
         {/* Cabeçalho de Contexto & Quick Toolbar */}

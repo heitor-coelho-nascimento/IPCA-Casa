@@ -22,6 +22,8 @@ export interface HeaderProps {
   onSwitchToEmptyBasket?: () => void;
   onSwitchToDemoBasket?: () => void;
   isDemo?: boolean;
+  demoProfileLabel?: string;
+  onChangeDemoProfile?: () => void;
   userAvatarUrl?: string;
   onOpenMobileMenu?: () => void;
   profileMode?: ProfileMode;
@@ -58,6 +60,8 @@ export const Header: React.FC<HeaderProps> = ({
   selectedTimeframe = '12M',
   onSelectTimeframe = () => {},
   isDemo = false,
+  demoProfileLabel,
+  onChangeDemoProfile,
   userAvatarUrl,
   onOpenMobileMenu,
   profileMode,
@@ -227,7 +231,7 @@ export const Header: React.FC<HeaderProps> = ({
             {showProfileMenu && (
               <div className="absolute left-0 top-full mt-1.5 w-72 bg-[#ffffff] rounded-xl shadow-xl border border-[#eff4ff] p-2 z-50">
                 <div className="px-2.5 py-1.5 text-[11px] font-mono text-[#76777d] uppercase tracking-wider">
-                  Selecione o Perfil Familiar
+                  {isDemo ? demoProfileLabel || 'Perfil Demonstrativo Ativo' : 'Selecione o Perfil Familiar'}
                 </div>
                 {profiles.map((p) => (
                   <button
@@ -257,6 +261,19 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 ))}
                 <div className="border-t border-[#eff4ff] mt-1 pt-1 flex flex-col gap-1">
+                  {isDemo && onChangeDemoProfile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        onChangeDemoProfile();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-[#006a61] font-semibold hover:bg-[#eff4ff] rounded-lg cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">swap_horiz</span>
+                      <span>Trocar perfil demonstrativo</span>
+                    </button>
+                  )}
                   {onCreateProfile && !isDemo && (
                     <button
                       type="button"
@@ -279,7 +296,7 @@ export const Header: React.FC<HeaderProps> = ({
                     className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-[#0b1c30] hover:bg-[#eff4ff] rounded-lg cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-[16px]">tune</span>
-                    <span>Gerenciar Perfis & Região</span>
+                    <span>{isDemo ? 'Ver Configurações (Somente Leitura)' : 'Gerenciar Perfis & Região'}</span>
                   </button>
                 </div>
               </div>

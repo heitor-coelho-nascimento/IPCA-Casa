@@ -37,6 +37,12 @@ import {
   parseValidDashboardTab,
   resolveSafeRoute,
 } from './config/routing';
+import {
+  DemoProfileKey,
+  getDemoEnvironment,
+  mapProfileModeToDemoKey,
+  parseDemoProfileFromPath,
+} from './config/demoEnvironments';
 import { POLICY_VERSION, TERMS_VERSION } from './config/privacy';
 import { trackLogin, trackSignUp, trackViewDashboard } from './services/analytics';
 import {
@@ -147,6 +153,12 @@ const ConfirmModal = lazy(() =>
 const LegacyMigrationModal = lazy(() =>
   import('./components/LegacyMigrationModal').then((m) => ({ default: m.LegacyMigrationModal }))
 );
+const DemoProfileSelectorView = lazy(() =>
+  import('./views/DemoProfileSelectorView').then((m) => ({ default: m.DemoProfileSelectorView }))
+);
+const DemoReadOnlyModal = lazy(() =>
+  import('./components/DemoReadOnlyModal').then((m) => ({ default: m.DemoReadOnlyModal }))
+);
 
 const SHELL_FALLBACK_PROFILE: FamilyProfile = {
   id: 'profile-clean-slate',
@@ -226,6 +238,8 @@ export default function App() {
     typeof window !== 'undefined' ? normalizeRoutePath(window.location.pathname) : '/';
   const initialPathname = resolveSafeRoute(rawInitialPathname);
   const initialTabFromUrl = parseValidDashboardTab(initialPathname);
+  const initialDemoProfileKey = parseDemoProfileFromPath(initialPathname);
+  const initialIsDemo = initialPathname === '/demo' || initialDemoProfileKey !== null;
   const firebaseAvailable = isFirebaseConfigured();
 
   // Autenticação & Sessão (exclusivamente Firebase Authentication para contas reais)
@@ -233,7 +247,11 @@ export default function App() {
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
   const [isAuthInitializing, setIsAuthInitializing] = useState<boolean>(firebaseAvailable);
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
-  const [isDemo, setIsDemo] = useState<boolean>(() => initialPathname === '/demo');
+  const [isDemo, setIsDemo] = useState<boolean>(() => initialIsDemo);
+  const [selectedDemoProfile, setSelectedDemoProfile] = useState<DemoProfileKey | null>(
+    () => initialDemoProfileKey
+  );
+  const [demoReadOnlyModalAction, setDemoReadOnlyModalAction] = useState<string | null>(null);
 
   // Migração Segura de Dados Locais Legados
   const [pendingLegacyBundle, setPendingLegacyBundle] = useState<LegacyLocalBundle | null>(null);
@@ -309,18 +327,12 @@ export default function App() {
   // Metadados oficiais do IBGE carregados somente quando necessário
   const [ibgeMetadata, setIbgeMetadata] = useState<IBGESeriesMetadata | null>(null);
 
-  // Estados Locais carregados sob demanda (exclusivo do modo demonstração)
-  const [localStateHydrated, setLocalStateHydrated] = useState<boolean>(() => initialPathname === '/demo');
+  // Estados Locais carregados sob demanda (modo legado apenas quando fora do Firebase e fora da demo imutável)
+  const [localStateHydrated, setLocalStateHydrated] = useState<boolean>(false);
   const [localRevision, setLocalRevision] = useState(0);
-  const [localActiveProfile, setLocalActiveProfile] = useState<FamilyProfile>(() =>
-    initialPathname === '/demo' ? StorageService.getProfile() : SHELL_FALLBACK_PROFILE
-  );
-  const [localProfiles, setLocalProfiles] = useState<FamilyProfile[]>(() =>
-    initialPathname === '/demo' ? StorageService.getProfiles() : [SHELL_FALLBACK_PROFILE]
-  );
-  const [localItems, setLocalItems] = useState<BasketItem[]>(() =>
-    initialPathname === '/demo' ? StorageService.getItems() : []
-  );
+  const [localActiveProfile, setLocalActiveProfile] = useState<FamilyProfile>(SHELL_FALLBACK_PROFILE);
+  const [localProfiles, setLocalProfiles] = useState<FamilyProfile[]>([SHELL_FALLBACK_PROFILE]);
+  const [localItems, setLocalItems] = useState<BasketItem[]>([]);
 
   // Estados Cloud Firestore (Sincronizados em Tempo Real para Google e E-mail/Senha verificado)
   const [activeCloudProfileId, setActiveCloudProfileId] = useState<string>('');
@@ -347,8 +359,22 @@ export default function App() {
   const [isImportExportOpen, setIsImportExportOpen] = useState(false);
   const [selectedItemForHistory, setSelectedItemForHistory] = useState<BasketItem | null>(null);
 
-  const isAuthenticatedDashboard = Boolean(currentUser || isDemo);
+  const activeDemoEnv = useMemo(
+    () => (isDemo && selectedDemoProfile ? getDemoEnvironment(selectedDemoProfile) : null),
+    [isDemo, selectedDemoProfile]
+  );
+
+  const isAuthenticatedDashboard = Boolean(currentUser || (isDemo && activeDemoEnv));
   const isFirebaseMode = Boolean(firebaseUid && currentUser && !isDemo && isFirebaseConfigured());
+
+  const guardDemoReadOnly = useCallback(
+    (actionLabel: string): boolean => {
+      if (!isDemo) return false;
+      setDemoReadOnlyModalAction(actionLabel);
+      return true;
+    },
+    [isDemo]
+  );
 
   const navigateUrl = useCallback((nextPath: string, replace = false) => {
     const requestedClean = normalizeRoutePath(nextPath);
@@ -465,12 +491,16 @@ export default function App() {
       }
 
       setRoutePath(next);
-      if (next === '/demo') {
+      const parsedDemoKey = parseDemoProfileFromPath(next);
+      if (next === '/demo' || parsedDemoKey !== null) {
         setIsDemo(true);
-        hydrateLocalState();
+        setSelectedDemoProfile(parsedDemoKey);
+        setActiveTab('visao-geral');
       } else {
         if (isDemo) {
           setIsDemo(false);
+          setSelectedDemoProfile(null);
+          setDemoReadOnlyModalAction(null);
         }
         if (next === '/login' || next === '/cadastro' || next === '/recuperar-senha') {
           setAuthModalMode(
@@ -492,7 +522,7 @@ export default function App() {
 
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [currentUser, isDemo, isAuthInitializing, pendingVerificationEmail, hydrateLocalState]);
+  }, [currentUser, isDemo, isAuthInitializing, pendingVerificationEmail]);
 
   // Assinatura oficial de sessão do Firebase Authentication (Google + E-mail/Senha verificado)
   useEffect(() => {
@@ -696,15 +726,28 @@ export default function App() {
   }, [firebaseUid, addToast]);
 
   const handleReconcileBilling = useCallback(async () => {
-    const updated = await reconcileMySubscription();
-    setBillingSnapshot(updated);
-    if (firebaseUid) {
-      setBillingLoadedUid(firebaseUid);
-    }
-    if (updated.access.hasPremiumAccess) {
-      addToast('success', 'Status sincronizado: assinatura ativa.');
-    } else {
-      addToast('info', 'Status atualizado a partir do Asaas.');
+    try {
+      const updated = await reconcileMySubscription();
+      setBillingSnapshot(updated);
+      if (firebaseUid) {
+        setBillingLoadedUid(firebaseUid);
+      }
+      if (updated.access.hasPremiumAccess) {
+        addToast('success', 'Status sincronizado: assinatura ativa.');
+      } else if (!updated.asaasConfigured) {
+        addToast(
+          'info',
+          'Nenhuma assinatura ativa localizada. O gateway Asaas não está configurado neste ambiente de preview.'
+        );
+      } else {
+        addToast('info', 'Status atualizado a partir do Asaas.');
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível verificar o status do pagamento agora.';
+      addToast('error', msg);
     }
   }, [firebaseUid, addToast]);
 
@@ -793,8 +836,9 @@ export default function App() {
     };
   }, [firebaseUid]);
 
-  // Perfis efetivos no modo atual
+  // Perfis efetivos no modo atual (demonstração é 100% isolada e imutável)
   const profiles = useMemo<FamilyProfile[]>(() => {
+    if (isDemo && activeDemoEnv) return [activeDemoEnv.profile];
     if (!isAuthenticatedDashboard) return [SHELL_FALLBACK_PROFILE];
     if (!isFirebaseMode) return localProfiles;
     if (cloudProfiles.length > 0) return cloudProfiles;
@@ -813,9 +857,10 @@ export default function App() {
       ];
     }
     return localProfiles;
-  }, [isAuthenticatedDashboard, isFirebaseMode, cloudProfiles, currentUser, localProfiles]);
+  }, [isDemo, activeDemoEnv, isAuthenticatedDashboard, isFirebaseMode, cloudProfiles, currentUser, localProfiles]);
 
   const activeProfile = useMemo<FamilyProfile>(() => {
+    if (isDemo && activeDemoEnv) return activeDemoEnv.profile;
     if (!isAuthenticatedDashboard) return SHELL_FALLBACK_PROFILE;
     if (!isFirebaseMode) return localActiveProfile;
     const targetId = activeCloudProfileId || currentUser?.profileId;
@@ -824,20 +869,31 @@ export default function App() {
       profiles.find((p) => p.id === currentUser?.profileId) ||
       profiles[0]
     );
-  }, [isAuthenticatedDashboard, isFirebaseMode, localActiveProfile, activeCloudProfileId, currentUser?.profileId, profiles]);
+  }, [
+    isDemo,
+    activeDemoEnv,
+    isAuthenticatedDashboard,
+    isFirebaseMode,
+    localActiveProfile,
+    activeCloudProfileId,
+    currentUser?.profileId,
+    profiles,
+  ]);
 
   const activeProfileMode = resolveProfileMode(activeProfile.profileMode);
   const alertThresholdPercent = activeProfile.priceAlertThresholdPercent ?? 10;
 
   // Itens da cesta efetivos (excluindo arquivados e filtrados pelo perfil ativo)
   const items = useMemo<BasketItem[]>(() => {
+    if (isDemo && activeDemoEnv) return [...activeDemoEnv.basketItems];
     if (!isAuthenticatedDashboard) return [];
     if (!isFirebaseMode) return localItems;
     return cloudItems.filter((item) => !item.isArchived && item.profileId === activeProfile.id);
-  }, [isAuthenticatedDashboard, isFirebaseMode, localItems, cloudItems, activeProfile.id]);
+  }, [isDemo, activeDemoEnv, isAuthenticatedDashboard, isFirebaseMode, localItems, cloudItems, activeProfile.id]);
 
   // Histórico de preços efetivo do perfil ativo
   const activePriceHistory = useMemo<PriceRecord[]>(() => {
+    if (isDemo && activeDemoEnv) return [...activeDemoEnv.priceHistory];
     if (!isAuthenticatedDashboard) return [];
     const activeItemIds = new Set(items.map((it) => it.id));
     if (isFirebaseMode) {
@@ -848,6 +904,8 @@ export default function App() {
     if (!localStateHydrated) return [];
     return StorageService.getAllPrices().filter((p) => activeItemIds.has(p.itemId));
   }, [
+    isDemo,
+    activeDemoEnv,
     isAuthenticatedDashboard,
     isFirebaseMode,
     items,
@@ -859,6 +917,11 @@ export default function App() {
 
   // Fechamentos mensais (snapshots) do perfil ativo
   const activeMonthlyClosures = useMemo<MonthlyClosure[]>(() => {
+    if (isDemo && activeDemoEnv) {
+      return [...activeDemoEnv.monthlyClosures].sort((a, b) =>
+        b.monthKey.localeCompare(a.monthKey)
+      );
+    }
     if (!isAuthenticatedDashboard) return [];
     if (isFirebaseMode) {
       return cloudMonthlyClosures
@@ -870,6 +933,8 @@ export default function App() {
       b.monthKey.localeCompare(a.monthKey)
     );
   }, [
+    isDemo,
+    activeDemoEnv,
     isAuthenticatedDashboard,
     isFirebaseMode,
     cloudMonthlyClosures,
@@ -880,6 +945,7 @@ export default function App() {
 
   // Histórico de renda efetivo do perfil ativo (só carrega quando logado/demo)
   const activeIncomeHistory = useMemo<IncomeRecord[]>(() => {
+    if (isDemo && activeDemoEnv) return [...activeDemoEnv.incomeHistory];
     if (!isAuthenticatedDashboard) return [];
     if (isFirebaseMode) {
       return cloudIncomeHistory
@@ -889,6 +955,8 @@ export default function App() {
     if (!localStateHydrated) return [];
     return StorageService.getIncomeHistory(activeProfile.id);
   }, [
+    isDemo,
+    activeDemoEnv,
     isAuthenticatedDashboard,
     localStateHydrated,
     isFirebaseMode,
@@ -899,6 +967,7 @@ export default function App() {
 
   // Categorias efetivas conforme a modalidade ativa (preservando edições e categorias customizadas)
   const effectiveGroups = useMemo<ConsumptionGroup[]>(() => {
+    if (isDemo && activeDemoEnv) return [...activeDemoEnv.groups];
     const modeDefaults = getDefaultGroupsForMode(activeProfileMode);
     if (!isFirebaseMode) {
       if (!localStateHydrated) return modeDefaults;
@@ -914,35 +983,73 @@ export default function App() {
       (c) => !modeDefaults.some((def) => def.id === c.id)
     );
     return [...mergedDefault, ...customExtras];
-  }, [isFirebaseMode, activeProfileMode, localStateHydrated, localRevision, cloudConsumptionGroups]);
+  }, [
+    isDemo,
+    activeDemoEnv,
+    isFirebaseMode,
+    activeProfileMode,
+    localStateHydrated,
+    localRevision,
+    cloudConsumptionGroups,
+  ]);
 
   // Estratégias efetivas do perfil ativo
   const activePlansA = useMemo<SubstitutePlanA[]>(() => {
+    if (isDemo && activeDemoEnv) return [...activeDemoEnv.plansA];
     if (!isAuthenticatedDashboard) return [];
     if (isFirebaseMode) {
       return cloudPlansA.filter((p) => p.profileId === activeProfile.id);
     }
     if (!localStateHydrated) return [];
     return StorageService.getPlansA(activeProfile.id);
-  }, [isAuthenticatedDashboard, isFirebaseMode, cloudPlansA, activeProfile.id, localStateHydrated, localRevision]);
+  }, [
+    isDemo,
+    activeDemoEnv,
+    isAuthenticatedDashboard,
+    isFirebaseMode,
+    cloudPlansA,
+    activeProfile.id,
+    localStateHydrated,
+    localRevision,
+  ]);
 
   const activePlansB = useMemo<EfficiencyPlanB[]>(() => {
+    if (isDemo && activeDemoEnv) return [...activeDemoEnv.plansB];
     if (!isAuthenticatedDashboard) return [];
     if (isFirebaseMode) {
       return cloudPlansB.filter((p) => p.profileId === activeProfile.id);
     }
     if (!localStateHydrated) return [];
     return StorageService.getPlansB(activeProfile.id);
-  }, [isAuthenticatedDashboard, isFirebaseMode, cloudPlansB, activeProfile.id, localStateHydrated, localRevision]);
+  }, [
+    isDemo,
+    activeDemoEnv,
+    isAuthenticatedDashboard,
+    isFirebaseMode,
+    cloudPlansB,
+    activeProfile.id,
+    localStateHydrated,
+    localRevision,
+  ]);
 
   const activePlanC = useMemo<OpportunityPlanC | undefined>(() => {
+    if (isDemo && activeDemoEnv) return { ...activeDemoEnv.planC };
     if (!isAuthenticatedDashboard) return undefined;
     if (isFirebaseMode) {
       return cloudPlansC.find((p) => p.profileId === activeProfile.id);
     }
     if (!localStateHydrated) return undefined;
     return StorageService.getPlanC(activeProfile.id) ?? undefined;
-  }, [isAuthenticatedDashboard, isFirebaseMode, cloudPlansC, activeProfile.id, localStateHydrated, localRevision]);
+  }, [
+    isDemo,
+    activeDemoEnv,
+    isAuthenticatedDashboard,
+    isFirebaseMode,
+    cloudPlansC,
+    activeProfile.id,
+    localStateHydrated,
+    localRevision,
+  ]);
 
   // Cálculo econômico executado apenas no painel autenticado/demo (zero valores fabricados)
   const summary = useMemo(() => {
@@ -1117,6 +1224,8 @@ export default function App() {
     setCurrentUser(null);
     setPendingVerificationEmail(null);
     setIsDemo(false);
+    setSelectedDemoProfile(null);
+    setDemoReadOnlyModalAction(null);
     setNeedsTermsAcceptanceGate(false);
     setTermsGateCheckbox(false);
     setDashboardLegalDoc(null);
@@ -1215,43 +1324,61 @@ export default function App() {
     }
   };
 
-  // Handler de Entrada no Modo Demonstração
+  // Handler de Entrada no Modo Demonstração (abre primeiro a tela de escolha de perfil)
   const handleEnterDemo = useCallback(() => {
     setIsDemo(true);
-    const demoProfile =
-      StorageService.getProfiles().find((p) => p.isDemo) || StorageService.getProfiles()[0];
-    hydrateLocalState(demoProfile.id);
+    setSelectedDemoProfile(null);
+    setDemoReadOnlyModalAction(null);
+    setGlobalSearchTerm('');
     setActiveTab('visao-geral');
     trackLogin('demo');
     navigateUrl('/demo');
-  }, [hydrateLocalState, navigateUrl]);
+  }, [navigateUrl]);
 
-  // Alternância para Cenário Demonstrativo por Modalidade (isolado por perfil demo)
+  // Seleção de um dos 3 perfis demonstrativos isolados
+  const handleSelectDemoProfile = useCallback(
+    (profileKey: DemoProfileKey) => {
+      setIsDemo(true);
+      setSelectedDemoProfile(profileKey);
+      setDemoReadOnlyModalAction(null);
+      setGlobalSearchTerm('');
+      setActiveTab('visao-geral');
+      navigateUrl(`/demo/${profileKey}`);
+    },
+    [navigateUrl]
+  );
+
+  // Voltar para a tela de escolha de perfil demonstrativo
+  const handleChangeDemoProfile = useCallback(() => {
+    setIsDemo(true);
+    setSelectedDemoProfile(null);
+    setDemoReadOnlyModalAction(null);
+    setGlobalSearchTerm('');
+    setActiveTab('visao-geral');
+    navigateUrl('/demo');
+  }, [navigateUrl]);
+
+  // Sair da demonstração direto para a página de planos
+  const handleGoToPlansFromDemo = useCallback(() => {
+    setDemoReadOnlyModalAction(null);
+    setIsDemo(false);
+    setSelectedDemoProfile(null);
+    navigateUrl('/planos');
+  }, [navigateUrl]);
+
+  // Alternância para Cenário Demonstrativo por Modalidade (isolado e imutável)
   const handleSwitchToDemoBasket = useCallback(
     (mode: ProfileMode = 'pessoal') => {
-      StorageService.loadDemoBasket(mode);
-      if (firebaseUid) {
-        setIsDemo(true);
-      }
-      const demoId =
-        mode === 'negocio'
-          ? 'profile-demo-negocio'
-          : mode === 'estudante'
-            ? 'profile-demo-estudante'
-            : 'profile-demo';
-      const demoProfile =
-        StorageService.getProfiles().find((p) => p.id === demoId) ||
-        StorageService.getProfiles().find((p) => p.isDemo) ||
-        StorageService.getProfiles()[0];
-      hydrateLocalState(demoProfile.id);
-      handleSelectDashboardTab('visao-geral');
+      const targetKey = mapProfileModeToDemoKey(mode);
+      handleSelectDemoProfile(targetKey);
     },
-    [firebaseUid, hydrateLocalState, handleSelectDashboardTab]
+    [handleSelectDemoProfile]
   );
 
   // Salvar Rascunho do Questionário Inicial (retomada sem perder respostas)
   const handleSaveOnboardingDraft = useCallback(
     async (draftProfile: FamilyProfile) => {
+      if (guardDemoReadOnly('Salvar rascunho do questionário')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -1269,7 +1396,7 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, hydrateLocalState, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, hydrateLocalState, addToast]
   );
 
   // Pular Questionário Inicial mantendo histórico intacto
@@ -1307,6 +1434,7 @@ export default function App() {
 
   // Conclusão do Questionário Inicial / Atualização via Configurações
   const handleFinishOnboarding = async (newProfile: FamilyProfile, bundle?: OnboardingBundle) => {
+    if (guardDemoReadOnly('Salvar questionário de perfil')) return;
     const prefill = bundle?.prefillBundle;
     const wasEditing = isOnboardingEditMode;
     if (isFirebaseMode && firebaseUid && bundle) {
@@ -1371,6 +1499,9 @@ export default function App() {
   // Salvar/Editar Item
   const handleSaveItem = useCallback(
     async (itemData: Partial<BasketItem>) => {
+      if (guardDemoReadOnly(editingItem ? 'Editar item da cesta' : 'Cadastrar novo item na cesta')) {
+        return;
+      }
       let savedItem: BasketItem;
       const nowIso = new Date().toISOString();
       const fallbackGroup = getDefaultGroupsForMode(activeProfileMode)[0]?.name || 'Outros';
@@ -1448,6 +1579,7 @@ export default function App() {
   // Excluir/Arquivar Item
   const handleDeleteItem = useCallback(
     async (itemId: string) => {
+      if (guardDemoReadOnly('Excluir item da cesta')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -1463,12 +1595,13 @@ export default function App() {
         throw err;
       }
     },
-    [activeProfile.id, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, activeProfile.id, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
   );
 
   // Atualização Rápida de Preço
   const handleUpdatePrice = useCallback(
     async (itemId: string, newPrice: number, referenceDate: string, note?: string) => {
+      if (guardDemoReadOnly('Atualizar preço de item')) return;
       const item = items.find((i) => i.id === itemId);
       if (!item) return;
 
@@ -1529,6 +1662,7 @@ export default function App() {
       origin?: string;
       supplierName?: string;
     }) => {
+      if (guardDemoReadOnly('Registrar nova cotação no histórico de preços')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -1555,12 +1689,13 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, activeProfile.id, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, activeProfile.id, bumpLocalRevision, addToast]
   );
 
   // Editar cotação histórica via PriceHistoryView
   const handleUpdatePriceRecord = useCallback(
     async (priceId: string, updated: Partial<PriceRecord>) => {
+      if (guardDemoReadOnly('Editar registro no histórico de preços')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -1599,6 +1734,7 @@ export default function App() {
       }
     },
     [
+      guardDemoReadOnly,
       isFirebaseMode,
       firebaseUid,
       cloudPriceHistory,
@@ -1612,6 +1748,7 @@ export default function App() {
   // Excluir cotação histórica via PriceHistoryView
   const handleDeletePriceRecord = useCallback(
     async (priceId: string) => {
+      if (guardDemoReadOnly('Excluir registro do histórico de preços')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -1627,7 +1764,7 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, activeProfile.id, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, activeProfile.id, bumpLocalRevision, addToast]
   );
 
   // Atualização de Renda
@@ -1637,6 +1774,7 @@ export default function App() {
       final: number,
       dates?: { initialDate?: string; finalDate?: string }
     ) => {
+      if (guardDemoReadOnly('Alterar valores de renda')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -1656,12 +1794,13 @@ export default function App() {
         throw err;
       }
     },
-    [activeProfile.id, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, activeProfile.id, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
   );
 
   // Gerenciamento de Grupos de Consumo por Modalidade
   const handleSaveConsumptionGroup = useCallback(
     async (group: ConsumptionGroup) => {
+      if (guardDemoReadOnly('Criar ou editar categoria')) return;
       const normalizedGroup: ConsumptionGroup = {
         ...group,
         profileMode: group.profileMode || activeProfileMode,
@@ -1679,10 +1818,11 @@ export default function App() {
         throw err;
       }
     },
-    [activeProfileMode, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, activeProfileMode, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
   );
 
   const handleRestoreDefaultGroups = useCallback(async () => {
+    if (guardDemoReadOnly('Restaurar categorias padrão')) return;
     try {
       const modeDefaults = getDefaultGroupsForMode(activeProfileMode);
       if (isFirebaseMode && firebaseUid) {
@@ -1704,10 +1844,16 @@ export default function App() {
       addToast('error', 'Não foi possível restaurar as categorias padrão.');
       throw err;
     }
-  }, [activeProfileMode, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]);
+  }, [guardDemoReadOnly, activeProfileMode, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]);
 
   const handleDeleteConsumptionGroup = useCallback(
     async (groupId: string): Promise<{ success: boolean; message: string }> => {
+      if (guardDemoReadOnly('Excluir categoria')) {
+        return {
+          success: false,
+          message: 'Este é um ambiente de demonstração somente leitura.',
+        };
+      }
       if (!isFirebaseMode || !firebaseUid) {
         const res = StorageService.deleteGroup(groupId);
         bumpLocalRevision();
@@ -1748,6 +1894,7 @@ export default function App() {
       };
     },
     [
+      guardDemoReadOnly,
       isFirebaseMode,
       firebaseUid,
       effectiveGroups,
@@ -1761,6 +1908,7 @@ export default function App() {
   // CRUD completo das Estratégias A, B e C
   const handleSavePlanA = useCallback(
     async (plan: SubstitutePlanA) => {
+      if (guardDemoReadOnly('Salvar estratégia de substituição (Plano A)')) return;
       const normalized = { ...plan, profileId: activeProfile.id };
       try {
         if (isFirebaseMode && firebaseUid) {
@@ -1776,11 +1924,12 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, activeProfile.id, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, activeProfile.id, bumpLocalRevision, addToast]
   );
 
   const handleDeletePlanA = useCallback(
     async (planId: string) => {
+      if (guardDemoReadOnly('Excluir estratégia do Plano A')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -1795,11 +1944,12 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
   );
 
   const handleSavePlanB = useCallback(
     async (plan: EfficiencyPlanB) => {
+      if (guardDemoReadOnly('Salvar meta de eficiência (Plano B)')) return;
       const normalized = { ...plan, profileId: activeProfile.id };
       try {
         if (isFirebaseMode && firebaseUid) {
@@ -1815,11 +1965,12 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, activeProfile.id, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, activeProfile.id, bumpLocalRevision, addToast]
   );
 
   const handleDeletePlanB = useCallback(
     async (planId: string) => {
+      if (guardDemoReadOnly('Excluir meta do Plano B')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -1834,11 +1985,12 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
   );
 
   const handleSavePlanC = useCallback(
     async (plan: OpportunityPlanC) => {
+      if (guardDemoReadOnly('Salvar simulação de investimento (Plano C)')) return;
       const normalized: OpportunityPlanC = {
         ...plan,
         profileId: activeProfile.id,
@@ -1859,11 +2011,12 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, activeProfile.id, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, activeProfile.id, bumpLocalRevision, addToast]
   );
 
   const handleDeletePlanC = useCallback(
     async (strategyId?: string) => {
+      if (guardDemoReadOnly('Excluir alocação do Plano C')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -1880,20 +2033,17 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, activePlanC?.id, activeProfile.id, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, activePlanC?.id, activeProfile.id, bumpLocalRevision, addToast]
   );
 
   // Alternância para Cesta Vazia (via ConfirmModal sem window.confirm)
   const handleRequestEmptyBasket = useCallback(() => {
-    if (firebaseUid && isDemo) {
-      setIsDemo(false);
-      handleSelectDashboardTab('minha-cesta-familiar');
-      return;
-    }
+    if (guardDemoReadOnly('Limpar itens da cesta')) return;
     setIsConfirmEmptyOpen(true);
-  }, [firebaseUid, isDemo, handleSelectDashboardTab]);
+  }, [guardDemoReadOnly]);
 
   const handleConfirmEmptyBasket = useCallback(async () => {
+    if (guardDemoReadOnly('Limpar itens da cesta')) return;
     setIsConfirmEmptyOpen(false);
     try {
       if (isFirebaseMode && firebaseUid) {
@@ -1912,7 +2062,7 @@ export default function App() {
     } catch {
       addToast('error', 'Não foi possível limpar os itens da cesta.');
     }
-  }, [isFirebaseMode, firebaseUid, items, hydrateLocalState, handleSelectDashboardTab, addToast]);
+  }, [guardDemoReadOnly, isFirebaseMode, firebaseUid, items, hydrateLocalState, handleSelectDashboardTab, addToast]);
 
   // Alternância não destrutiva de modalidade entre perfis isolados (Pessoal, Negócio, Estudante)
   const handleSwitchModality = useCallback(
@@ -2009,6 +2159,7 @@ export default function App() {
   // Importação de Itens (com deduplicação tanto local quanto no Firestore)
   const handleImportItems = useCallback(
     async (imported: BasketItem[]) => {
+      if (guardDemoReadOnly('Importar itens para a cesta')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -2066,12 +2217,13 @@ export default function App() {
         throw err;
       }
     },
-    [activeProfile.id, isFirebaseMode, firebaseUid, items, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, activeProfile.id, isFirebaseMode, firebaseUid, items, bumpLocalRevision, addToast]
   );
 
   // Fechamentos Mensais (Snapshots)
   const handleSaveMonthlyClosure = useCallback(
     async (closure: MonthlyClosure, allowOverwrite = false) => {
+      if (guardDemoReadOnly('Salvar fechamento mensal')) return;
       const normalized: MonthlyClosure = {
         ...closure,
         profileId: activeProfile.id,
@@ -2095,11 +2247,12 @@ export default function App() {
         throw err;
       }
     },
-    [activeProfile.id, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, activeProfile.id, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
   );
 
   const handleDeleteMonthlyClosure = useCallback(
     async (closureId: string) => {
+      if (guardDemoReadOnly('Excluir fechamento mensal')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -2114,12 +2267,13 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
   );
 
   // Gerenciamento Multi-Perfil Familiar
   const handleUpdateProfile = useCallback(
     async (updatedProfile: FamilyProfile) => {
+      if (guardDemoReadOnly('Editar configurações do perfil')) return;
       try {
         if (isFirebaseMode && firebaseUid) {
           const { FirestoreService } = await import('./services/firestore');
@@ -2136,11 +2290,12 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
   );
 
   const handleUpdateAlertThreshold = useCallback(
     async (threshold: number) => {
+      if (guardDemoReadOnly('Alterar limite de alerta de preços')) return;
       const safeThreshold = Math.max(1, Math.min(100, Math.round(threshold * 10) / 10));
       await handleUpdateProfile({
         ...activeProfile,
@@ -2148,7 +2303,7 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       });
     },
-    [activeProfile, handleUpdateProfile]
+    [guardDemoReadOnly, activeProfile, handleUpdateProfile]
   );
 
   const handleCreateProfile = useCallback(
@@ -2159,6 +2314,7 @@ export default function App() {
       profileMode?: ProfileMode;
       priceAlertThresholdPercent?: number;
     }) => {
+      if (guardDemoReadOnly('Criar novo perfil')) return;
       const nowIso = new Date().toISOString();
       const newProfile: FamilyProfile = {
         id: sanitizeFirestoreId(`prof_${Date.now()}`, 'prof'),
@@ -2188,11 +2344,12 @@ export default function App() {
         throw err;
       }
     },
-    [isFirebaseMode, firebaseUid, hydrateLocalState, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, hydrateLocalState, addToast]
   );
 
   const handleDeleteProfile = useCallback(
     async (profileId: string) => {
+      if (guardDemoReadOnly('Excluir perfil')) return;
       if (profiles.length <= 1) {
         addToast('error', 'Não é possível excluir o único perfil existente da conta.');
         return;
@@ -2221,6 +2378,7 @@ export default function App() {
       }
     },
     [
+      guardDemoReadOnly,
       profiles,
       isFirebaseMode,
       firebaseUid,
@@ -2233,6 +2391,7 @@ export default function App() {
 
   // Limpeza completa LGPD
   const handleWipeAllUserData = useCallback(async () => {
+    if (guardDemoReadOnly('Apagar dados da demonstração')) return;
     try {
       if (isFirebaseMode && firebaseUid) {
         const { FirestoreService } = await import('./services/firestore');
@@ -2250,7 +2409,7 @@ export default function App() {
       addToast('error', 'Não foi possível apagar os dados financeiros.');
       throw err;
     }
-  }, [isFirebaseMode, firebaseUid, currentUser?.displayName, currentUser?.profileId, hydrateLocalState, addToast]);
+  }, [guardDemoReadOnly, isFirebaseMode, firebaseUid, currentUser?.displayName, currentUser?.profileId, hydrateLocalState, addToast]);
 
   // Rota efetiva para SeoHeadManager (garante que área logada, checkout e demo sejam sempre noindex)
   const effectiveSeoPath = useMemo(() => {
@@ -2258,11 +2417,14 @@ export default function App() {
     if (clean === '/checkout' || Boolean(PUBLIC_ROUTES[clean])) {
       return clean;
     }
+    if (isDemo) {
+      return selectedDemoProfile ? `/demo/${selectedDemoProfile}` : '/demo';
+    }
     if (isAuthenticatedDashboard) {
-      return isDemo ? '/demo' : `/painel/${activeTab}`;
+      return `/painel/${activeTab}`;
     }
     return resolveSafeRoute(clean);
-  }, [isAuthenticatedDashboard, isDemo, activeTab, routePath]);
+  }, [isAuthenticatedDashboard, isDemo, selectedDemoProfile, activeTab, routePath]);
 
   const openLoginModal = useCallback(() => {
     setAuthModalMode(pendingVerificationEmail ? 'verify-email' : 'login');
@@ -2490,6 +2652,33 @@ export default function App() {
     );
   }
 
+  // TELA DE ENTRADA DA DEMONSTRAÇÃO: SELEÇÃO ENTRE OS 3 PERFIS ISOLADOS (/demo)
+  if (isDemo && !activeDemoEnv) {
+    return (
+      <>
+        <SeoHeadManager currentPath="/demo" />
+        <Suspense fallback={<PageChunkFallback label="Carregando ambientes de demonstração..." />}>
+          <DemoProfileSelectorView
+            onSelectProfile={handleSelectDemoProfile}
+            onBackToHome={() => {
+              setIsDemo(false);
+              setSelectedDemoProfile(null);
+              navigateUrl('/');
+            }}
+            onGoToPlans={handleGoToPlansFromDemo}
+            isSignedInUser={Boolean(currentUser)}
+            onBackToUserPanel={() => {
+              setIsDemo(false);
+              setSelectedDemoProfile(null);
+              navigateUrl('/painel/visao-geral');
+            }}
+          />
+        </Suspense>
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
   // CONTROLE DE ACESSO PREMIUM PARA CONTAS AUTENTICADAS (/painel*, EXCETO /demo)
   const isWaitingInitialBilling = Boolean(
     isFirebaseMode && firebaseUid && billingLoadedUid !== firebaseUid
@@ -2541,8 +2730,15 @@ export default function App() {
           isCollapsed={isSidebarCollapsed}
           onToggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
           isDemo={isDemo}
-          userName={currentUser?.displayName || (isDemo ? 'Demonstração' : undefined)}
-          userAvatar={currentUser?.avatarUrl}
+          demoProfileLabel={activeDemoEnv?.meta.environmentHeaderLabel}
+          onChangeDemoProfile={isDemo ? handleChangeDemoProfile : undefined}
+          onGoToPlans={isDemo ? handleGoToPlansFromDemo : undefined}
+          userName={
+            isDemo
+              ? activeDemoEnv?.meta.entityName || 'Demonstração'
+              : currentUser?.displayName
+          }
+          userAvatar={isDemo ? undefined : currentUser?.avatarUrl}
           authProvider={currentUser?.authProvider}
           onLogout={handleLogout}
           isMobileOpen={isMobileMenuOpen}
@@ -2575,45 +2771,56 @@ export default function App() {
           </div>
         )}
 
-        {/* Banner de Demonstração em Destaque */}
-        {isDemo && (
-          <div className="bg-[#131b2e] text-[#ffffff] px-6 py-2 flex items-center justify-between text-xs font-mono">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[16px] text-[#86f2e4]">science</span>
-              <span>
-                Dados de demonstração — valores fictícios, não representam estatísticas oficiais.
+        {/* Banner Permanente e Discreto de Demonstração (Somente Leitura) */}
+        {isDemo && activeDemoEnv && (
+          <div className="bg-[#131b2e] text-[#ffffff] px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs border-b border-[#213145]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono font-bold uppercase tracking-wider text-[#86f2e4]">
+                🔒 AMBIENTE DE DEMONSTRAÇÃO
+              </span>
+              <span className="text-[#497cff]">•</span>
+              <span className="font-semibold text-[#ffffff]">
+                {activeDemoEnv.meta.environmentHeaderLabel}
+              </span>
+              <span className="text-[#dce9ff] hidden md:inline">
+                — Você está visualizando dados fictícios. As informações não podem ser alteradas.
               </span>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleChangeDemoProfile}
+                className="px-2.5 py-1 rounded-lg bg-[#213145] hover:bg-[#2c3f58] text-[#ffffff] text-[11px] font-semibold transition-colors cursor-pointer"
+              >
+                Trocar perfil demonstrativo
+              </button>
               {firebaseUid ? (
                 <button
                   type="button"
                   onClick={() => {
                     setIsDemo(false);
+                    setSelectedDemoProfile(null);
                     navigateUrl('/painel/visao-geral', true);
                   }}
-                  className="underline text-[#86f2e4] hover:text-[#ffffff] cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-[11px] font-semibold transition-colors cursor-pointer"
                 >
                   Voltar à Minha Conta
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsDemo(false);
-                    navigateUrl('/planos');
-                  }}
-                  className="underline text-[#86f2e4] hover:text-[#ffffff] cursor-pointer"
+                  onClick={handleGoToPlansFromDemo}
+                  className="px-2.5 py-1 rounded-lg bg-[#86f2e4] hover:bg-[#ffffff] text-[#0b1c30] text-[11px] font-bold transition-colors cursor-pointer"
                 >
-                  Ver Planos e Assinar
+                  Conhecer planos
                 </button>
               )}
               <button
                 type="button"
                 onClick={handleLogout}
-                className="px-2 py-0.5 rounded bg-[#213145] text-xs hover:bg-[#ffdad6] hover:text-[#ba1a1a] transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded-lg border border-[#2c3f58] text-[#dce9ff] hover:text-[#ffffff] text-[11px] font-medium transition-colors cursor-pointer"
               >
-                Sair da Demonstração
+                Sair
               </button>
             </div>
           </div>
@@ -2637,9 +2844,13 @@ export default function App() {
                 handleSelectDashboardTab('minha-cesta-familiar');
               }
             }}
-            onCreateProfile={() => handleSelectDashboardTab('configuracoes')}
-            userAvatarUrl={currentUser?.avatarUrl}
+            onCreateProfile={() => {
+              if (guardDemoReadOnly('Criar novo perfil')) return;
+              handleSelectDashboardTab('configuracoes');
+            }}
+            userAvatarUrl={isDemo ? undefined : currentUser?.avatarUrl}
             onSelectProfile={(profileId) => {
+              if (isDemo) return;
               const found = profiles.find((p) => p.id === profileId);
               if (!found) return;
               if (isFirebaseMode) {
@@ -2654,6 +2865,8 @@ export default function App() {
             onSwitchToEmptyBasket={handleRequestEmptyBasket}
             onSwitchToDemoBasket={handleSwitchToDemoBasket}
             isDemo={isDemo}
+            demoProfileLabel={activeDemoEnv?.meta.environmentHeaderLabel}
+            onChangeDemoProfile={isDemo ? handleChangeDemoProfile : undefined}
             onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
             profileMode={activeProfileMode}
           />
@@ -2669,11 +2882,19 @@ export default function App() {
                 ibgeData={ibgeMetadata}
                 onNavigateTab={handleSelectDashboardTab}
                 onOpenNewItem={() => {
+                  if (guardDemoReadOnly('Cadastrar novo item ou despesa')) return;
                   setEditingItem(null);
                   setIsNewItemDrawerOpen(true);
                 }}
-                onOpenQuickPrice={() => setIsQuickPriceOpen(true)}
+                onOpenQuickPrice={() => {
+                  if (guardDemoReadOnly('Atualizar preço de item')) return;
+                  setIsQuickPriceOpen(true);
+                }}
                 isDemo={isDemo}
+                demoEnvironment={activeDemoEnv}
+                onChangeDemoProfile={handleChangeDemoProfile}
+                onGoToPlans={handleGoToPlansFromDemo}
+                onDemoWriteBlocked={(action) => guardDemoReadOnly(action)}
                 profileMode={activeProfileMode}
                 activeProfile={activeProfile}
                 priceRecords={activePriceHistory}
@@ -2701,17 +2922,23 @@ export default function App() {
               <BasketView
                 summary={effectiveSummary}
                 onOpenNewItem={() => {
+                  if (guardDemoReadOnly('Cadastrar novo item na cesta')) return;
                   setEditingItem(null);
                   setIsNewItemDrawerOpen(true);
                 }}
                 onEditItem={(item) => {
+                  if (guardDemoReadOnly(`Editar "${item.name}"`)) return;
                   setEditingItem(item);
                   setIsNewItemDrawerOpen(true);
                 }}
                 onDeleteItem={handleDeleteItem}
-                onOpenImportExport={() => setIsImportExportOpen(true)}
+                onOpenImportExport={() => {
+                  if (guardDemoReadOnly('Importar ou alterar dados da cesta')) return;
+                  setIsImportExportOpen(true);
+                }}
                 onViewPriceHistory={handleViewPriceHistory}
                 onRefreshData={() => {
+                  if (isDemo) return;
                   if (!isFirebaseMode) {
                     setLocalItems(StorageService.getItems(activeProfile.id));
                     bumpLocalRevision();
@@ -2732,6 +2959,7 @@ export default function App() {
               <PriceHistoryView
                 summary={effectiveSummary}
                 onRefreshData={() => {
+                  if (isDemo) return;
                   if (!isFirebaseMode) {
                     setLocalItems(StorageService.getItems(activeProfile.id));
                     bumpLocalRevision();
@@ -2766,6 +2994,7 @@ export default function App() {
                 activeProfile={activeProfile}
                 onUpdateIncome={handleUpdateIncome}
                 onOpenQuestionnaire={() => {
+                  if (guardDemoReadOnly('Editar questionário de perfil')) return;
                   setIsOnboardingEditMode(true);
                   setIsOnboardingOpen(true);
                 }}
@@ -2815,6 +3044,10 @@ export default function App() {
                   onRefresh={refreshBillingSnapshot}
                   onReconcile={handleReconcileBilling}
                   onGoToCheckout={(planId) => {
+                    if (isDemo) {
+                      handleGoToPlansFromDemo();
+                      return;
+                    }
                     setSelectedCheckoutPlan(planId);
                     navigateUrl('/checkout');
                   }}
@@ -2833,6 +3066,7 @@ export default function App() {
                 monthlyClosures={activeMonthlyClosures}
                 onUpdateProfile={handleUpdateProfile}
                 onSelectProfile={(profileId) => {
+                  if (isDemo) return;
                   if (isFirebaseMode) {
                     setActiveCloudProfileId(profileId);
                   } else {
@@ -2846,6 +3080,7 @@ export default function App() {
                 onSwitchToDemoBasket={handleSwitchToDemoBasket}
                 onSwitchModality={handleSwitchModality}
                 onOpenQuestionnaire={() => {
+                  if (guardDemoReadOnly('Editar questionário de perfil')) return;
                   setIsOnboardingEditMode(true);
                   setIsOnboardingOpen(true);
                 }}
@@ -2857,6 +3092,10 @@ export default function App() {
                 onRefreshBilling={refreshBillingSnapshot}
                 onReconcileBilling={handleReconcileBilling}
                 onGoToCheckout={(planId) => {
+                  if (isDemo) {
+                    handleGoToPlansFromDemo();
+                    return;
+                  }
                   setSelectedCheckoutPlan(planId);
                   navigateUrl('/checkout');
                 }}
@@ -3230,6 +3469,17 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {demoReadOnlyModalAction !== null && (
+        <Suspense fallback={null}>
+          <DemoReadOnlyModal
+            isOpen={demoReadOnlyModalAction !== null}
+            attemptedAction={demoReadOnlyModalAction}
+            onClose={() => setDemoReadOnlyModalAction(null)}
+            onExplorePlans={handleGoToPlansFromDemo}
+          />
+        </Suspense>
       )}
 
       <AnalyticsConsentBanner
