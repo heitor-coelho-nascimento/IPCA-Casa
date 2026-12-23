@@ -224,7 +224,6 @@ describe('Auditoria de Segurança Defensiva — IPCA Minha Casa', () => {
         fetchImpl: mockAuthFetch,
         billingStore: store,
         billingEnv: {
-          ASAAS_ENV: 'sandbox',
           ASAAS_API_KEY: '$aact_hmlg_test_security_audit_only',
           ASAAS_WEBHOOK_TOKEN: 'whsec_audit_secret_token_999',
           ASAAS_WITHDRAWAL_WEBHOOK_TOKEN: 'whsec_withdrawal_secret_999',
@@ -424,7 +423,6 @@ describe('Auditoria de Segurança Defensiva — IPCA Minha Casa', () => {
     it('Ignora evento webhook com customerId divergente (proteção cross-account) e sanitiza invoiceUrl insegura', async () => {
       const store = new InMemoryBillingStore();
       const env = {
-        ASAAS_ENV: 'sandbox',
         ASAAS_API_KEY: '$aact_hmlg_test_only',
         ASAAS_WEBHOOK_TOKEN: 'whsec_test_123456',
       };

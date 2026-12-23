@@ -322,7 +322,6 @@ describe('Fluxo Completo de Cadastro, Pedido, Pagamento Asaas, E-mails e Libera√
       asaasClient,
       emailService,
       billingEnv: {
-        ASAAS_ENV: 'sandbox',
         ASAAS_WEBHOOK_TOKEN: WEBHOOK_TOKEN,
       },
       fetchImpl: authFetch,

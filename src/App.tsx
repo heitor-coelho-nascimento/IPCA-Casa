@@ -599,7 +599,21 @@ export default function App() {
             return;
           }
 
-          if (firebaseUser.emailVerified === false) {
+          let activeFirebaseUser = firebaseUser;
+          if (activeFirebaseUser.emailVerified === false) {
+            try {
+              const { reloadCurrentFirebaseUser } = await import('./lib/firebaseAuthOnly');
+              const reloaded = await reloadCurrentFirebaseUser();
+              if (!active) return;
+              if (reloaded) {
+                activeFirebaseUser = reloaded;
+              }
+            } catch {
+              // Segue com estado atual caso reload falhe por rede transitória
+            }
+          }
+
+          if (activeFirebaseUser.emailVerified === false) {
             setFirebaseUid(null);
             setCloudProfiles([]);
             setCloudItems([]);
@@ -611,7 +625,7 @@ export default function App() {
             setCloudPlansC([]);
             setCloudMonthlyClosures([]);
             setCurrentUser(null);
-            setPendingVerificationEmail(firebaseUser.email);
+            setPendingVerificationEmail(activeFirebaseUser.email);
             setIsAuthInitializing(false);
             const currentCleanPath = normalizeRoutePath(window.location.pathname);
             if (parseValidDashboardTab(currentCleanPath) || currentCleanPath === '/checkout') {
@@ -624,6 +638,27 @@ export default function App() {
             return;
           }
 
+          // Garante JWT atualizado com email_verified=true antes de gravar no Firestore ou consultar /api/billing/me
+          await activeFirebaseUser.getIdToken(true).catch(() => undefined);
+          if (!active) return;
+
+          const fallbackEmail = (activeFirebaseUser.email || '').trim().toLowerCase();
+          const fallbackDisplayName =
+            activeFirebaseUser.displayName?.trim() ||
+            fallbackEmail.split('@')[0] ||
+            'Usuário';
+          const fallbackAvatar =
+            typeof activeFirebaseUser.photoURL === 'string' &&
+            activeFirebaseUser.photoURL.trim().startsWith('https://')
+              ? activeFirebaseUser.photoURL.trim()
+              : undefined;
+          const fallbackProvider: 'google' | 'password' = activeFirebaseUser.providerData?.some(
+            (p) => p?.providerId === 'google.com'
+          )
+            ? 'google'
+            : 'password';
+
+          let bootstrappedUser: UserAccount;
           try {
             const [{ testFirestoreConnection }, { FirestoreService }] = await Promise.all([
               import('./lib/firebase'),
@@ -631,8 +666,9 @@ export default function App() {
             ]);
             if (!active) return;
             testFirestoreConnection().catch(() => {});
-            const { user } = await FirestoreService.ensureUserBootstrapped(firebaseUser);
+            const { user } = await FirestoreService.ensureUserBootstrapped(activeFirebaseUser);
             if (!active) return;
+            bootstrappedUser = user;
 
             const pendingTerms = readPendingTermsAcceptance();
             if (pendingTerms) {
@@ -651,41 +687,69 @@ export default function App() {
                 // Em caso de falha transitória, não trava o carregamento e tentará na próxima sessão
               }
             }
-
-            setFirebaseUid(user.id);
-            setIsDemo(false);
-            setPendingVerificationEmail(null);
-            setCurrentUser(user);
-            setActiveCloudProfileId((prevId) => prevId || user.profileId);
-            setIsAuthInitializing(false);
-            setIsAuthModalOpen(false);
-            runLegacyScanForUser(user.id);
-
-            // Se o usuário retornou após validar o e-mail com um plano selecionado, registra o pedido e retoma o checkout
-            const savedPendingPlan = readPendingCheckoutPlan();
-            if (savedPendingPlan) {
-              clearPendingCheckoutPlan();
-              setPendingPlanIntent(null);
-              setSelectedCheckoutPlan(savedPendingPlan);
-              createOrResumeCheckoutOrder(savedPendingPlan)
-                .then(({ snapshot: snap }) => {
-                  if (!active) return;
-                  setBillingSnapshot(snap);
-                  setBillingLoadedUid(user.id);
-                  if (snap.access.hasPremiumAccess) {
-                    navigateUrl('/painel/visao-geral', true);
-                  } else {
-                    navigateUrl('/checkout', true);
-                  }
-                })
-                .catch(() => {
-                  if (active) navigateUrl('/checkout', true);
-                });
-            }
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'erro desconhecido';
             console.error(`Erro ao inicializar sessão no Cloud Firestore (${msg})`);
-            setIsAuthInitializing(false);
+            if (!active) return;
+            // Nunca abandona um usuário autenticado/verificado como deslogado: mantém sessão ativa
+            // para permitir verificação e liberação de assinatura no backend enquanto tenta sincronizar perfil em segundo plano.
+            const nowIso = new Date().toISOString();
+            bootstrappedUser = {
+              id: activeFirebaseUser.uid,
+              email: fallbackEmail,
+              displayName: fallbackDisplayName,
+              avatarUrl: fallbackAvatar,
+              authProvider: fallbackProvider,
+              emailVerified: true,
+              createdAt: nowIso,
+              lastLoginAt: nowIso,
+              profileId: `prof_${activeFirebaseUser.uid}`,
+            };
+            window.setTimeout(() => {
+              if (!active) return;
+              void import('./services/firestore')
+                .then(({ FirestoreService }) =>
+                  FirestoreService.ensureUserBootstrapped(activeFirebaseUser)
+                )
+                .then(({ user: recoveredUser }) => {
+                  if (active) {
+                    setCurrentUser(recoveredUser);
+                    setActiveCloudProfileId((prevId) => prevId || recoveredUser.profileId);
+                  }
+                })
+                .catch(() => undefined);
+            }, 3000);
+          }
+
+          setFirebaseUid(bootstrappedUser.id);
+          setIsDemo(false);
+          setPendingVerificationEmail(null);
+          setCurrentUser(bootstrappedUser);
+          setActiveCloudProfileId((prevId) => prevId || bootstrappedUser.profileId);
+          setIsAuthInitializing(false);
+          setIsAuthModalOpen(false);
+          runLegacyScanForUser(bootstrappedUser.id);
+
+          // Se o usuário retornou após validar o e-mail com um plano selecionado, registra o pedido e retoma o checkout
+          const savedPendingPlan = readPendingCheckoutPlan();
+          if (savedPendingPlan) {
+            clearPendingCheckoutPlan();
+            setPendingPlanIntent(null);
+            setSelectedCheckoutPlan(savedPendingPlan);
+            createOrResumeCheckoutOrder(savedPendingPlan)
+              .then(({ snapshot: snap }) => {
+                if (!active) return;
+                setBillingSnapshot(snap);
+                setBillingLoadedUid(bootstrappedUser.id);
+                if (snap.access.hasPremiumAccess) {
+                  navigateUrl('/painel/visao-geral', true);
+                } else {
+                  navigateUrl('/checkout', true);
+                }
+              })
+              .catch(() => {
+                if (active) navigateUrl('/checkout', true);
+              });
           }
         });
       })
@@ -749,11 +813,15 @@ export default function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'erro desconhecido';
       console.warn(`Falha ao consultar assinatura no backend (${msg})`);
+      addToast(
+        'error',
+        'Não foi possível confirmar o status da assinatura agora. Clique em "Já paguei — Verificar no Asaas" ou recarregue a página.'
+      );
       setBillingLoadedUid(firebaseUid);
     } finally {
       setBillingLoading(false);
     }
-  }, [firebaseUid]);
+  }, [firebaseUid, addToast]);
 
   useEffect(() => {
     if (!firebaseUid || !isFirebaseConfigured()) {

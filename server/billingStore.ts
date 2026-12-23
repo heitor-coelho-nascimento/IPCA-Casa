@@ -3,7 +3,9 @@ import { cert, getApp, getApps, initializeApp, applicationDefault } from 'fireba
 import { type Firestore, getFirestore } from 'firebase-admin/firestore';
 import { firebaseConfig, isFirebaseConfigured } from '../src/lib/firebaseConfig.js';
 import type {
+  BillingPaymentMethod,
   BillingPaymentRecord,
+  BillingPaymentStatus,
   BillingPlanId,
   CheckoutOrderRecord,
   CouponBillingCycle,
@@ -18,6 +20,64 @@ import {
   DEFAULT_CHECKOUT_RESERVATION_TTL_MS,
   normalizeCouponCode,
 } from './couponService.js';
+
+export interface PendingRecoveryPaymentRecord {
+  id: string;
+  eventId: string;
+  eventType: string;
+  asaasPaymentId: string;
+  asaasSubscriptionId?: string | null;
+  asaasCustomerId?: string | null;
+  externalReference?: string | null;
+  buyerEmail?: string | null;
+  resolvedUid?: string | null;
+  planId?: BillingPlanId | null;
+  paymentStatus: BillingPaymentStatus;
+  billingType?: BillingPaymentMethod | null;
+  value: number;
+  dueDate: string;
+  confirmedDate?: string | null;
+  invoiceUrl?: string | null;
+  bankSlipUrl?: string | null;
+  reason:
+    | 'uid_not_found'
+    | 'subscription_missing'
+    | 'persistence_error'
+    | 'account_bootstrap_pending';
+  status: 'pending' | 'resolved' | 'failed_max_retries';
+  attempts: number;
+  lastError?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+}
+
+export interface BillingIncidentRecord {
+  id: string;
+  type:
+    | 'unlinked_paid_payment'
+    | 'paid_without_active_subscription'
+    | 'active_without_paid_payment'
+    | 'webhook_processing_error'
+    | 'persistence_fallback_active'
+    | 'date_inconsistency'
+    | 'recovery_succeeded';
+  severity: 'info' | 'warning' | 'critical';
+  maskedUid?: string | null;
+  maskedPaymentId?: string | null;
+  maskedSubscriptionId?: string | null;
+  message: string;
+  createdAt: string;
+}
+
+export function normalizeBillingEmail(email: string | null | undefined): string {
+  return typeof email === 'string' ? email.trim().toLowerCase() : '';
+}
+
+function hashNormalizedEmail(email: string): string {
+  return crypto.createHash('sha256').update(normalizeBillingEmail(email)).digest('hex').slice(0, 48);
+}
 
 export interface WebhookEventAuditRecord {
   eventId: string;
@@ -132,6 +192,21 @@ export interface BillingStore {
     windowMs: number,
     now?: Date
   ): Promise<RateLimitWindowResult>;
+  mapEmailToUid(email: string, uid: string): Promise<void>;
+  resolveUidByEmail(email: string): Promise<string | null>;
+  savePendingRecoveryPayment(record: PendingRecoveryPaymentRecord): Promise<void>;
+  listPendingRecoveryPayments(filter?: {
+    uid?: string;
+    email?: string;
+    status?: 'pending' | 'resolved' | 'failed_max_retries';
+  }): Promise<PendingRecoveryPaymentRecord[]>;
+  resolvePendingRecoveryPayment(
+    id: string,
+    resolvedUid: string,
+    resolvedBy: string
+  ): Promise<void>;
+  recordBillingIncident(incident: BillingIncidentRecord): Promise<void>;
+  listBillingIncidents(limit?: number): Promise<BillingIncidentRecord[]>;
 }
 
 /**
@@ -169,6 +244,9 @@ export class InMemoryBillingStore implements BillingStore {
   private readonly checkoutOrders = new Map<string, CheckoutOrderRecord>();
   private readonly emailDispatches = new Map<string, TransactionalEmailRecord>();
   private readonly rateLimitWindows = new Map<string, { count: number; resetAtMs: number }>();
+  private readonly emailIndex = new Map<string, string>();
+  private readonly pendingRecoveryPayments = new Map<string, PendingRecoveryPaymentRecord>();
+  private readonly billingIncidents: BillingIncidentRecord[] = [];
 
   constructor(initError: string | null = null) {
     this.initError = initError;
@@ -694,6 +772,85 @@ export class InMemoryBillingStore implements BillingStore {
       limit: safeLimit,
       retryAfterSeconds,
     };
+  }
+
+  async mapEmailToUid(email: string, uid: string): Promise<void> {
+    const normalized = normalizeBillingEmail(email);
+    if (!normalized || !uid) return;
+    this.emailIndex.set(normalized, uid);
+  }
+
+  async resolveUidByEmail(email: string): Promise<string | null> {
+    const normalized = normalizeBillingEmail(email);
+    if (!normalized) return null;
+    return this.emailIndex.get(normalized) || null;
+  }
+
+  async savePendingRecoveryPayment(record: PendingRecoveryPaymentRecord): Promise<void> {
+    const clean = sanitizeForFirestore({
+      ...record,
+      buyerEmail: record.buyerEmail ? normalizeBillingEmail(record.buyerEmail) : null,
+    });
+    this.pendingRecoveryPayments.set(clean.id, structuredClone(clean));
+  }
+
+  async listPendingRecoveryPayments(filter?: {
+    uid?: string;
+    email?: string;
+    status?: 'pending' | 'resolved' | 'failed_max_retries';
+  }): Promise<PendingRecoveryPaymentRecord[]> {
+    const targetUid = filter?.uid?.trim() || '';
+    const targetEmail = normalizeBillingEmail(filter?.email);
+    const targetStatus = filter?.status;
+
+    return Array.from(this.pendingRecoveryPayments.values())
+      .filter((item) => {
+        if (targetStatus && item.status !== targetStatus) return false;
+        if (targetUid || targetEmail) {
+          const matchesUid = Boolean(targetUid && item.resolvedUid === targetUid);
+          const matchesEmail = Boolean(
+            targetEmail &&
+              normalizeBillingEmail(item.buyerEmail) === targetEmail &&
+              (!item.resolvedUid || item.resolvedUid === targetUid)
+          );
+          return matchesUid || matchesEmail;
+        }
+        return true;
+      })
+      .map((item) => structuredClone(item))
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  }
+
+  async resolvePendingRecoveryPayment(
+    id: string,
+    resolvedUid: string,
+    resolvedBy: string
+  ): Promise<void> {
+    const existing = this.pendingRecoveryPayments.get(id);
+    if (!existing) return;
+    const nowIso = new Date().toISOString();
+    this.pendingRecoveryPayments.set(
+      id,
+      structuredClone({
+        ...existing,
+        resolvedUid,
+        status: 'resolved',
+        resolvedAt: nowIso,
+        resolvedBy,
+        updatedAt: nowIso,
+      })
+    );
+  }
+
+  async recordBillingIncident(incident: BillingIncidentRecord): Promise<void> {
+    this.billingIncidents.unshift(structuredClone(sanitizeForFirestore(incident)));
+    if (this.billingIncidents.length > 200) {
+      this.billingIncidents.length = 200;
+    }
+  }
+
+  async listBillingIncidents(limit = 50): Promise<BillingIncidentRecord[]> {
+    return this.billingIncidents.slice(0, Math.max(1, Math.min(200, limit))).map((i) => structuredClone(i));
   }
 }
 
@@ -1612,6 +1769,148 @@ export class FirestoreAdminBillingStore implements BillingStore {
         });
       },
       (mem) => mem.consumeRateLimitWindow(key, limit, windowMs, now)
+    );
+  }
+
+  async mapEmailToUid(email: string, uid: string): Promise<void> {
+    const normalized = normalizeBillingEmail(email);
+    if (!normalized || !uid) return;
+    const docId = `em_${hashNormalizedEmail(normalized)}`;
+    return this.runWithFallback(
+      async () => {
+        await this.db.doc(`billingEmailIndex/${docId}`).set(
+          {
+            userId: uid,
+            emailHash: docId,
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
+      },
+      (mem) => mem.mapEmailToUid(normalized, uid)
+    );
+  }
+
+  async resolveUidByEmail(email: string): Promise<string | null> {
+    const normalized = normalizeBillingEmail(email);
+    if (!normalized) return null;
+    const docId = `em_${hashNormalizedEmail(normalized)}`;
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db.doc(`billingEmailIndex/${docId}`).get();
+        if (!snap.exists) return null;
+        const data = snap.data() as { userId?: string } | undefined;
+        return data?.userId || null;
+      },
+      (mem) => mem.resolveUidByEmail(normalized)
+    );
+  }
+
+  async savePendingRecoveryPayment(record: PendingRecoveryPaymentRecord): Promise<void> {
+    const clean = sanitizeForFirestore({
+      ...record,
+      buyerEmail: record.buyerEmail ? normalizeBillingEmail(record.buyerEmail) : null,
+      buyerEmailHash: record.buyerEmail ? `em_${hashNormalizedEmail(record.buyerEmail)}` : null,
+    });
+    return this.runWithFallback(
+      async () => {
+        await this.db.doc(`billingRecoveryQueue/${clean.id}`).set(clean, { merge: true });
+      },
+      (mem) => mem.savePendingRecoveryPayment(record)
+    );
+  }
+
+  async listPendingRecoveryPayments(filter?: {
+    uid?: string;
+    email?: string;
+    status?: 'pending' | 'resolved' | 'failed_max_retries';
+  }): Promise<PendingRecoveryPaymentRecord[]> {
+    const targetUid = filter?.uid?.trim() || '';
+    const targetEmail = normalizeBillingEmail(filter?.email);
+    const targetEmailHash = targetEmail ? `em_${hashNormalizedEmail(targetEmail)}` : '';
+    const targetStatus = filter?.status;
+
+    return this.runWithFallback(
+      async () => {
+        const collected = new Map<string, PendingRecoveryPaymentRecord>();
+        const col = this.db.collection('billingRecoveryQueue');
+
+        if (targetUid) {
+          const snapUid = await col.where('resolvedUid', '==', targetUid).limit(30).get();
+          for (const d of snapUid.docs) {
+            collected.set(d.id, d.data() as PendingRecoveryPaymentRecord);
+          }
+        }
+        if (targetEmailHash) {
+          const snapEmail = await col.where('buyerEmailHash', '==', targetEmailHash).limit(30).get();
+          for (const d of snapEmail.docs) {
+            const item = d.data() as PendingRecoveryPaymentRecord;
+            if (!item.resolvedUid || !targetUid || item.resolvedUid === targetUid) {
+              collected.set(d.id, item);
+            }
+          }
+        }
+        if (!targetUid && !targetEmailHash) {
+          const q = targetStatus ? col.where('status', '==', targetStatus).limit(50) : col.limit(50);
+          const snapAll = await q.get();
+          for (const d of snapAll.docs) {
+            collected.set(d.id, d.data() as PendingRecoveryPaymentRecord);
+          }
+        }
+
+        return Array.from(collected.values())
+          .filter((item) => (!targetStatus ? true : item.status === targetStatus))
+          .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+      },
+      (mem) => mem.listPendingRecoveryPayments(filter)
+    );
+  }
+
+  async resolvePendingRecoveryPayment(
+    id: string,
+    resolvedUid: string,
+    resolvedBy: string
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    return this.runWithFallback(
+      async () => {
+        await this.db.doc(`billingRecoveryQueue/${id}`).set(
+          {
+            resolvedUid,
+            status: 'resolved',
+            resolvedAt: nowIso,
+            resolvedBy,
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
+      },
+      (mem) => mem.resolvePendingRecoveryPayment(id, resolvedUid, resolvedBy)
+    );
+  }
+
+  async recordBillingIncident(incident: BillingIncidentRecord): Promise<void> {
+    const clean = sanitizeForFirestore(incident);
+    return this.runWithFallback(
+      async () => {
+        await this.db.doc(`billingIncidents/${clean.id}`).set(clean, { merge: false });
+      },
+      (mem) => mem.recordBillingIncident(clean)
+    );
+  }
+
+  async listBillingIncidents(limit = 50): Promise<BillingIncidentRecord[]> {
+    const safeLimit = Math.max(1, Math.min(200, limit));
+    return this.runWithFallback(
+      async () => {
+        const snap = await this.db
+          .collection('billingIncidents')
+          .orderBy('createdAt', 'desc')
+          .limit(safeLimit)
+          .get();
+        return snap.docs.map((d) => d.data() as BillingIncidentRecord);
+      },
+      (mem) => mem.listBillingIncidents(safeLimit)
     );
   }
 }

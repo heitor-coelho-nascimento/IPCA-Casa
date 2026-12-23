@@ -288,8 +288,7 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
     let service: BillingService;
 
     const testEnv: NodeJS.ProcessEnv = {
-      ASAAS_API_KEY: '$aact_sandbox_test_key',
-      ASAAS_ENV: 'sandbox',
+      ASAAS_API_KEY: '$aact_hmlg_sandbox_test_key',
       ASAAS_WEBHOOK_TOKEN: 'whsec_super_secret_token',
     };
 
@@ -490,8 +489,8 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
       expect(duringGrace.access.inGracePeriod).toBe(true);
       expect(duringGrace.access.daysRemainingInGrace).toBe(3);
 
-      // Dia +6 (2026-11-22) -> suspenso automaticamente
-      vi.setSystemTime(new Date('2026-11-22T01:00:00.000Z'));
+      // Dia +6 no horário de Brasília (2026-11-22 00:00:01 BRT = 03:00:01Z) -> suspenso automaticamente
+      vi.setSystemTime(new Date('2026-11-22T03:00:01.000Z'));
       const afterGrace = await service.getBillingSnapshot('uid_grace_1');
       expect(afterGrace.subscription?.status).toBe('suspended');
       expect(afterGrace.access.hasPremiumAccess).toBe(false);
@@ -708,8 +707,7 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
         paymentStatusOverride: 'PENDING',
       };
       const billingEnv: NodeJS.ProcessEnv = {
-        ASAAS_API_KEY: '$aact_sandbox_http',
-        ASAAS_ENV: 'sandbox',
+        ASAAS_API_KEY: '$aact_hmlg_sandbox_http',
         ASAAS_WEBHOOK_TOKEN: 'whsec_http_token',
         ANNUAL_EARLY_CANCELLATION_FEE_PERCENT: '30',
       };
@@ -835,10 +833,9 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
   });
 
   describe('Separação Sandbox vs Produção, Headers Oficiais Asaas e Ausência de Credenciais', () => {
-    it('Resolve URL oficial por ambiente, remove aspas acidentais e bloqueia conflito de chave/ambiente', async () => {
-      // Sandbox padrão
+    it('Resolve URL oficial automaticamente pela chave ASAAS_API_KEY, remove aspas acidentais e bloqueia conflito com ASAAS_BASE_URL', async () => {
+      // Sandbox automático pelo prefixo $aact_hmlg_
       const sbCfg = resolveAsaasConfig({
-        ASAAS_ENV: 'sandbox',
         ASAAS_API_KEY: '"$aact_hmlg_sandbox_fake_prefix"',
         ASAAS_WEBHOOK_TOKEN: 'whsec_sb',
       });
@@ -848,9 +845,8 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
       expect(sbCfg.apiKey).toBe('$aact_hmlg_sandbox_fake_prefix');
       expect(sbCfg.configurationError).toBeNull();
 
-      // Produção explícita
+      // Produção automática pelo prefixo $aact_prod_
       const prodCfg = resolveAsaasConfig({
-        ASAAS_ENV: 'production',
         ASAAS_API_KEY: '$aact_prod_fake_prefix',
         ASAAS_WEBHOOK_TOKEN: 'whsec_prod',
       });
@@ -859,9 +855,9 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
       expect(prodCfg.keyEnvironment).toBe('production');
       expect(prodCfg.configurationError).toBeNull();
 
-      // Chave de produção ($aact_prod_...) com ASAAS_ENV=sandbox -> bloqueado com erro claro
+      // Chave de produção ($aact_prod_...) com ASAAS_BASE_URL de Sandbox -> bloqueado
       const mismatchProdInSb = resolveAsaasConfig({
-        ASAAS_ENV: 'sandbox',
+        ASAAS_BASE_URL: ASAAS_SANDBOX_BASE_URL,
         ASAAS_API_KEY: '$aact_prod_should_block',
       });
       expect(mismatchProdInSb.configurationError).toContain('Chave de API Asaas de Produção');
@@ -877,24 +873,15 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
         environment: 'sandbox',
       });
 
-      // Chave Sandbox ($aact_hmlg_...) com ASAAS_ENV=production -> bloqueado
+      // Chave Sandbox ($aact_hmlg_...) com ASAAS_BASE_URL de Produção -> bloqueado
       const mismatchSbInProd = resolveAsaasConfig({
-        ASAAS_ENV: 'production',
+        ASAAS_BASE_URL: ASAAS_PRODUCTION_BASE_URL,
         ASAAS_API_KEY: '$aact_hmlg_should_block',
       });
       expect(mismatchSbInProd.configurationError).toContain('Chave de API Asaas de Sandbox');
 
-      // Conflito ASAAS_ENV vs ASAAS_BASE_URL -> bloqueado
-      const urlMismatch = resolveAsaasConfig({
-        ASAAS_ENV: 'production',
-        ASAAS_BASE_URL: ASAAS_SANDBOX_BASE_URL,
-        ASAAS_API_KEY: '$aact_prod_ok',
-      });
-      expect(urlMismatch.configurationError).toContain('Conflito de configuração');
-
       // Wallet ID válido (UUID) e inválido
       const validWallet = resolveAsaasConfig({
-        ASAAS_ENV: 'sandbox',
         ASAAS_API_KEY: '$aact_hmlg_ok',
         ASAAS_WALLET_ID: '11111111-2222-3333-4444-555555555555',
       });
@@ -902,7 +889,6 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
       expect(validWallet.configurationError).toBeNull();
 
       const invalidWallet = resolveAsaasConfig({
-        ASAAS_ENV: 'sandbox',
         ASAAS_API_KEY: '$aact_hmlg_ok',
         ASAAS_WALLET_ID: 'wallet-invalida',
       });
@@ -918,7 +904,6 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
         requestedUrls: [],
       };
       const cfg = resolveAsaasConfig({
-        ASAAS_ENV: 'sandbox',
         ASAAS_API_KEY: '$aact_hmlg_test_token',
       });
       const client = new AsaasClient(cfg, createMockAsaasFetch(tracker));
@@ -944,7 +929,7 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
         enableStaticDist: false,
         fetchImpl: createMockAsaasFetch(tracker),
         billingStore: new InMemoryBillingStore(),
-        billingEnv: { ASAAS_ENV: 'sandbox' },
+        billingEnv: {},
       });
 
       let srv!: http.Server;
@@ -1015,7 +1000,6 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
   describe('Auditoria de Robustez: Eventos Asaas v3, Rollback de Webhook, Isolamento, Expiração e Vercel Serverless', () => {
     const testEnv: NodeJS.ProcessEnv = {
       ASAAS_API_KEY: '$aact_hmlg_audit_key',
-      ASAAS_ENV: 'sandbox',
       ASAAS_WEBHOOK_TOKEN: 'whsec_audit_secret',
     };
 
@@ -1385,7 +1369,7 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
       }
     });
 
-    it('Lê ASAAS_API_KEY (inclusive com escape \\$) e ASAAS_WEBHOOK_TOKEN inferindo ambiente quando ASAAS_ENV é omitido, e trata campos reservados vazios com segurança', () => {
+    it('Lê ASAAS_API_KEY (inclusive com escape \\$) e ASAAS_WEBHOOK_TOKEN inferindo ambiente automaticamente, e trata campos vazios com segurança', () => {
       const inferredProd = resolveAsaasConfig({
         ASAAS_API_KEY: '\\$aact_prod_fake_example_only',
         ASAAS_WEBHOOK_TOKEN: 'whsec_fake_example_only',
@@ -1397,7 +1381,6 @@ describe('Sistema de Assinaturas, Checkout Próprio e Integração Asaas (IPCA-C
       expect(inferredProd.configurationError).toBeNull();
 
       const emptyReserved = resolveAsaasConfig({
-        ASAAS_ENV: '',
         ASAAS_API_KEY: '',
         ASAAS_WEBHOOK_TOKEN: '',
       });

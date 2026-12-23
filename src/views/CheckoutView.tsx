@@ -332,7 +332,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     if (!isFullCourtesyCoupon && billingHealth && !billingHealth.configured) {
       setFormError(
         billingHealth.configurationError ||
-          'O gateway Asaas ainda não está com a chave de API configurada neste ambiente. Defina ASAAS_ENV, ASAAS_API_KEY e ASAAS_WEBHOOK_TOKEN no servidor.'
+          'O gateway Asaas ainda não está com a chave de API configurada neste ambiente. Defina ASAAS_API_KEY e ASAAS_WEBHOOK_TOKEN no servidor.'
       );
       return;
     }

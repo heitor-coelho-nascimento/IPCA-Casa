@@ -1034,5 +1034,17 @@ service cloud.firestore {
     match /rateLimitWindows/{windowId} {
       allow read, write: if false;
     }
+
+    match /billingEmailIndex/{emailHash} {
+      allow read, write: if false;
+    }
+
+    match /billingRecoveryQueue/{recoveryId} {
+      allow read, write: if false;
+    }
+
+    match /billingIncidents/{incidentId} {
+      allow read, write: if false;
+    }
   }
 }

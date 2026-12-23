@@ -1027,7 +1027,9 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       if (auth.ok === false) {
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
       }
-      const snapshot = await billingService.getBillingSnapshot(auth.user.uid);
+      const snapshot = await billingService.getBillingSnapshot(auth.user.uid, auth.user.email, {
+        autoReconcileFromAsaas: true,
+      });
       return res.json(snapshot);
     } catch (err) {
       const mapped = mapAsaasErrorToHttp(err);
@@ -1171,7 +1173,10 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       ) {
         return;
       }
-      const snapshot = await billingService.reconcileUserSubscription(auth.user.uid);
+      const snapshot = await billingService.reconcileUserSubscription(
+        auth.user.uid,
+        auth.user.email
+      );
       return res.json(snapshot);
     } catch (err) {
       const mapped = mapAsaasErrorToHttp(err);

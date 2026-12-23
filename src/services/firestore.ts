@@ -1504,7 +1504,33 @@ export class FirestoreService {
       return existingPromise;
     }
 
-    const task = this.runBootstrap(firebaseUser, uid).finally(() => {
+    const runWithRetry = async (): Promise<{ user: UserAccount; isNewUser: boolean }> => {
+      const maxAttempts = 3;
+      let lastError: unknown = null;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          return await this.runBootstrap(firebaseUser, uid);
+        } catch (err) {
+          lastError = err;
+          const msg = err instanceof Error ? err.message : String(err || '');
+          const isTransient =
+            /unavailable|deadline-exceeded|network|offline|aborted|internal|failed-precondition|permission-denied/i.test(
+              msg
+            );
+          if (attempt < maxAttempts && isTransient) {
+            if (/permission-denied/i.test(msg)) {
+              await firebaseUser.getIdToken(true).catch(() => undefined);
+            }
+            await new Promise((resolve) => setTimeout(resolve, 350 * attempt));
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastError;
+    };
+
+    const task = runWithRetry().finally(() => {
       bootstrapInFlight.delete(uid);
     });
     bootstrapInFlight.set(uid, task);
@@ -1532,9 +1558,11 @@ export class FirestoreService {
       BLUEPRINT_LIMITS.DISPLAY_NAME_MAX,
       'Usuário'
     );
+    const rawPhotoUrl =
+      typeof firebaseUser.photoURL === 'string' ? firebaseUser.photoURL.trim() : '';
     const avatarUrl =
-      typeof firebaseUser.photoURL === 'string' && firebaseUser.photoURL.trim().length > 0
-        ? firebaseUser.photoURL.trim().slice(0, BLUEPRINT_LIMITS.AVATAR_URL_MAX)
+      rawPhotoUrl.startsWith('https://') && rawPhotoUrl.length <= BLUEPRINT_LIMITS.AVATAR_URL_MAX
+        ? rawPhotoUrl
         : undefined;
 
     const userDocRef = doc(db, 'users', uid);

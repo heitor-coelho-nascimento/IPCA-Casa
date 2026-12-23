@@ -164,26 +164,14 @@ export function resolveAsaasConfig(env: NodeJS.ProcessEnv = process.env): AsaasC
   const rawWalletId = cleanEnvSecret(env.ASAAS_WALLET_ID);
   const walletId = isPlaceholder(rawWalletId) ? '' : rawWalletId;
 
-  const rawEnvMode = cleanEnvSecret(env.ASAAS_ENV).toLowerCase();
   const rawBaseUrl = cleanEnvSecret(env.ASAAS_BASE_URL);
   const hasCustomBaseUrl = !isPlaceholder(rawBaseUrl);
   const keyEnvironment = detectAsaasKeyEnvironment(apiKey);
 
   let configurationError: string | null = null;
 
-  if (rawEnvMode && rawEnvMode !== 'sandbox' && rawEnvMode !== 'production') {
-    configurationError =
-      'Valor inválido para ASAAS_ENV. Utilize exatamente "sandbox" para testes ou "production" para produção.';
-  }
-
-  // Quando ASAAS_ENV é omitido, deriva o ambiente correspondente ao prefixo oficial da chave ($aact_prod_ ou $aact_hmlg_)
-  let environment: BillingEnvironment = rawEnvMode
-    ? rawEnvMode === 'production'
-      ? 'production'
-      : 'sandbox'
-    : keyEnvironment === 'production'
-      ? 'production'
-      : 'sandbox';
+  // Deriva automaticamente o ambiente pelo prefixo oficial da chave ($aact_prod_ ou $aact_hmlg_)
+  let environment: BillingEnvironment = keyEnvironment === 'production' ? 'production' : 'sandbox';
   let normalizedBaseUrl =
     environment === 'production' ? ASAAS_PRODUCTION_BASE_URL : ASAAS_SANDBOX_BASE_URL;
 
@@ -195,38 +183,23 @@ export function resolveAsaasConfig(env: NodeJS.ProcessEnv = process.env): AsaasC
           'ASAAS_BASE_URL deve utilizar protocolo HTTPS oficial (https://api-sandbox.asaas.com/v3 ou https://api.asaas.com/v3).';
       } else {
         const cleanUrl = rawBaseUrl.replace(/\/+$/, '');
-        const urlIsSandbox =
-          parsed.hostname === 'api-sandbox.asaas.com' || parsed.hostname === 'sandbox.asaas.com';
         const urlIsProduction =
           parsed.hostname === 'api.asaas.com' || parsed.hostname === 'www.asaas.com';
-
-        if (!rawEnvMode) {
-          environment = urlIsProduction ? 'production' : 'sandbox';
-          normalizedBaseUrl = cleanUrl;
-        } else if (rawEnvMode === 'production' && urlIsSandbox) {
-          configurationError =
-            'Conflito de configuração: ASAAS_ENV está como "production", mas ASAAS_BASE_URL aponta para o Sandbox.';
-          normalizedBaseUrl = cleanUrl;
-        } else if (rawEnvMode === 'sandbox' && urlIsProduction) {
-          configurationError =
-            'Conflito de configuração: ASAAS_ENV está como "sandbox", mas ASAAS_BASE_URL aponta para Produção.';
-          normalizedBaseUrl = cleanUrl;
-        } else {
-          normalizedBaseUrl = cleanUrl;
-        }
+        environment = urlIsProduction ? 'production' : 'sandbox';
+        normalizedBaseUrl = cleanUrl;
       }
     } catch {
       configurationError = 'ASAAS_BASE_URL informada não é uma URL válida.';
     }
   }
 
-  if (!configurationError && apiKey) {
+  if (!configurationError && apiKey && hasCustomBaseUrl) {
     if (keyEnvironment === 'production' && environment === 'sandbox') {
       configurationError =
-        'Chave de API Asaas de Produção ($aact_prod_...) detectada enquanto o sistema está configurado em Sandbox. Para testes no Sandbox, utilize uma chave Sandbox ($aact_hmlg_...) gerada em sandbox.asaas.com; para operar em Produção, configure explicitamente ASAAS_ENV=production.';
+        'Chave de API Asaas de Produção ($aact_prod_...) não pode ser usada com ASAAS_BASE_URL de Sandbox.';
     } else if (keyEnvironment === 'sandbox' && environment === 'production') {
       configurationError =
-        'Chave de API Asaas de Sandbox ($aact_hmlg_...) detectada em ambiente de Produção. Utilize uma chave de Produção ($aact_prod_...) ou altere ASAAS_ENV=sandbox.';
+        'Chave de API Asaas de Sandbox ($aact_hmlg_...) não pode ser usada com ASAAS_BASE_URL de Produção.';
     }
   }
 
@@ -371,6 +344,7 @@ export class AsaasClient {
 
   public async findOrCreateCustomer(payload: AsaasCustomerPayload): Promise<AsaasCustomerResponse> {
     const cleanCpfCnpj = payload.cpfCnpj.replace(/\D/g, '');
+    const normalizedEmail = payload.email.trim().toLowerCase();
     const searchByRef = await this.request<{ data?: AsaasCustomerResponse[] }>(
       'GET',
       `/customers?externalReference=${encodeURIComponent(payload.externalReference)}&limit=1`
@@ -389,7 +363,7 @@ export class AsaasClient {
 
     return this.request<AsaasCustomerResponse>('POST', '/customers', {
       name: payload.name,
-      email: payload.email,
+      email: normalizedEmail,
       cpfCnpj: cleanCpfCnpj,
       mobilePhone: payload.mobilePhone?.replace(/\D/g, ''),
       phone: payload.phone?.replace(/\D/g, ''),
@@ -398,6 +372,55 @@ export class AsaasClient {
       externalReference: payload.externalReference,
       notificationDisabled: false,
     });
+  }
+
+  public async getCustomer(customerId: string): Promise<AsaasCustomerResponse> {
+    return this.request<AsaasCustomerResponse>(
+      'GET',
+      `/customers/${encodeURIComponent(customerId)}`
+    );
+  }
+
+  public async findCustomersByExternalReference(
+    externalReference: string
+  ): Promise<AsaasCustomerResponse[]> {
+    const ref = externalReference.trim();
+    if (!ref) return [];
+    const resp = await this.request<{ data?: AsaasCustomerResponse[] }>(
+      'GET',
+      `/customers?externalReference=${encodeURIComponent(ref)}&limit=10`
+    );
+    return Array.isArray(resp.data) ? resp.data : [];
+  }
+
+  public async findCustomersByEmail(email: string): Promise<AsaasCustomerResponse[]> {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized || !normalized.includes('@')) return [];
+    const resp = await this.request<{ data?: AsaasCustomerResponse[] }>(
+      'GET',
+      `/customers?email=${encodeURIComponent(normalized)}&limit=10`
+    );
+    return Array.isArray(resp.data) ? resp.data : [];
+  }
+
+  public async listSubscriptionsByCustomer(
+    customerId: string
+  ): Promise<{ data: AsaasSubscriptionResponse[] }> {
+    const resp = await this.request<{ data?: AsaasSubscriptionResponse[] }>(
+      'GET',
+      `/subscriptions?customer=${encodeURIComponent(customerId)}&limit=20`
+    );
+    return { data: Array.isArray(resp.data) ? resp.data : [] };
+  }
+
+  public async listPaymentsByCustomer(
+    customerId: string
+  ): Promise<{ data: AsaasPaymentResponse[] }> {
+    const resp = await this.request<{ data?: AsaasPaymentResponse[] }>(
+      'GET',
+      `/payments?customer=${encodeURIComponent(customerId)}&limit=50`
+    );
+    return { data: Array.isArray(resp.data) ? resp.data : [] };
   }
 
   public async tokenizeCreditCard(params: {

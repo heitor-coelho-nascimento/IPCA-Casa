@@ -35,10 +35,17 @@ import { sanitizeExternalHttpsUrl as sanitizeHttpsPaymentUrl } from '../src/util
 import {
   AsaasApiError,
   AsaasClient,
+  type AsaasCustomerResponse,
   type AsaasPaymentResponse,
+  type AsaasSubscriptionResponse,
   resolveAsaasConfig,
 } from './asaasClient.js';
-import type { BillingStore } from './billingStore.js';
+import {
+  type BillingIncidentRecord,
+  type BillingStore,
+  type PendingRecoveryPaymentRecord,
+  normalizeBillingEmail,
+} from './billingStore.js';
 import {
   DEFAULT_CHECKOUT_RESERVATION_TTL_MS,
   PENDING_PAYMENT_RESERVATION_TTL_MS,
@@ -105,30 +112,98 @@ export class BillingDomainError extends Error {
   }
 }
 
+const SAO_PAULO_END_OF_DAY_OFFSET = 'T23:59:59.999-03:00';
+
+function extractValidDateOnly(isoDateOnly: string | null | undefined): string | null {
+  if (typeof isoDateOnly !== 'string') return null;
+  const clean = isoDateOnly.trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
+  const [y, m, d] = clean.split('-').map(Number);
+  const test = new Date(Date.UTC(y, m - 1, d));
+  if (
+    Number.isNaN(test.getTime()) ||
+    test.getUTCFullYear() !== y ||
+    test.getUTCMonth() !== m - 1 ||
+    test.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return clean;
+}
+
+export function endOfDaySaoPauloIso(isoDateOnly: string | null | undefined): string {
+  const clean = extractValidDateOnly(isoDateOnly);
+  if (!clean) {
+    return new Date().toISOString();
+  }
+  return new Date(`${clean}${SAO_PAULO_END_OF_DAY_OFFSET}`).toISOString();
+}
+
+export function addMonthsDateOnly(isoDateOnly: string | null | undefined, months: number): string {
+  const safeMonths = Number.isFinite(months) && months > 0 ? Math.floor(months) : 1;
+  const clean = extractValidDateOnly(isoDateOnly) || getTodayDateOnlySaoPaulo();
+  const [y, m, d] = clean.split('-').map(Number);
+  const targetZeroMonth = m - 1 + safeMonths;
+  const targetYear = y + Math.floor(targetZeroMonth / 12);
+  const targetMonthIndex = ((targetZeroMonth % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonthIndex + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, lastDayOfTargetMonth);
+  const mm = String(targetMonthIndex + 1).padStart(2, '0');
+  const dd = String(clampedDay).padStart(2, '0');
+  return `${targetYear}-${mm}-${dd}`;
+}
+
+export function laterDateOnly(
+  a: string | null | undefined,
+  b: string | null | undefined
+): string | null {
+  const cleanA = extractValidDateOnly(a);
+  const cleanB = extractValidDateOnly(b);
+  if (cleanA && cleanB) {
+    return cleanA >= cleanB ? cleanA : cleanB;
+  }
+  return cleanA || cleanB || null;
+}
+
 export function addCalendarDaysIso(isoDateOnly: string | null | undefined, days: number): string {
-  const cleanDate = typeof isoDateOnly === 'string' ? isoDateOnly.slice(0, 10) : '';
-  const base = cleanDate ? new Date(`${cleanDate}T23:59:59.999Z`) : new Date(Number.NaN);
-  if (Number.isNaN(base.getTime())) {
+  const cleanDate = extractValidDateOnly(isoDateOnly);
+  if (!cleanDate) {
     const fallback = new Date(Date.now() + days * 86_400_000);
     return fallback.toISOString();
   }
-  base.setUTCDate(base.getUTCDate() + days);
-  return base.toISOString();
+  const [y, m, d] = cleanDate.split('-').map(Number);
+  const shifted = new Date(Date.UTC(y, m - 1, d + days));
+  const targetDateOnly = shifted.toISOString().slice(0, 10);
+  return endOfDaySaoPauloIso(targetDateOnly);
 }
 
 export function addMonthsIso(isoDateOnly: string | null | undefined, months: number): string {
   const safeMonths = Number.isFinite(months) && months > 0 ? Math.floor(months) : 1;
-  const cleanDate = typeof isoDateOnly === 'string' ? isoDateOnly.slice(0, 10) : '';
-  const base = cleanDate ? new Date(`${cleanDate}T23:59:59.999Z`) : new Date(Number.NaN);
-  if (Number.isNaN(base.getTime())) {
+  const cleanDate = extractValidDateOnly(isoDateOnly);
+  if (!cleanDate) {
     return new Date(Date.now() + safeMonths * 30 * 86_400_000).toISOString();
   }
-  base.setUTCMonth(base.getUTCMonth() + safeMonths);
-  return base.toISOString();
+  return endOfDaySaoPauloIso(addMonthsDateOnly(cleanDate, safeMonths));
 }
 
 export function addOneMonthIso(isoDateOnly: string | null | undefined): string {
   return addMonthsIso(isoDateOnly, 1);
+}
+
+function maskOpaqueId(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= 6) return `${trimmed.slice(0, 2)}***`;
+  return `${trimmed.slice(0, 6)}***${trimmed.slice(-2)}`;
+}
+
+function maskEmailForLog(raw: string | null | undefined): string | null {
+  const normalized = normalizeBillingEmail(raw);
+  if (!normalized || !normalized.includes('@')) return null;
+  const [local, domain] = normalized.split('@');
+  const safeLocal = local.length <= 2 ? `${local[0] || '*'}***` : `${local.slice(0, 2)}***`;
+  return `${safeLocal}@${domain}`;
 }
 
 export function getTodayDateOnlySaoPaulo(now: Date = new Date()): string {
@@ -411,6 +486,8 @@ export class BillingService {
   private readonly env: NodeJS.ProcessEnv;
   private readonly emailService: TransactionalEmailService;
 
+  private readonly autoReconcileLastAttemptMs = new Map<string, number>();
+
   constructor(
     store: BillingStore,
     asaas: AsaasClient = new AsaasClient(),
@@ -425,6 +502,208 @@ export class BillingService {
 
   public isEmailServiceConfigured(): boolean {
     return this.emailService.isConfigured();
+  }
+
+  private async emitMonitoringAlert(params: {
+    type: BillingIncidentRecord['type'];
+    severity: BillingIncidentRecord['severity'];
+    uid?: string | null;
+    paymentId?: string | null;
+    subscriptionId?: string | null;
+    message: string;
+  }): Promise<void> {
+    const incident: BillingIncidentRecord = {
+      id: `inc_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      type: params.type,
+      severity: params.severity,
+      maskedUid: maskOpaqueId(params.uid),
+      maskedPaymentId: maskOpaqueId(params.paymentId),
+      maskedSubscriptionId: maskOpaqueId(params.subscriptionId),
+      message: params.message.slice(0, 320),
+      createdAt: new Date().toISOString(),
+    };
+    const logLine = `[IPCA-Casa BillingMonitor] severity=${incident.severity} type=${incident.type} uid=${incident.maskedUid || 'none'} sub=${incident.maskedSubscriptionId || 'none'} pay=${incident.maskedPaymentId || 'none'} msg=${incident.message}`;
+    if (incident.severity === 'critical') {
+      console.error(logLine);
+    } else if (incident.severity === 'warning') {
+      console.warn(logLine);
+    } else {
+      console.info(logLine);
+    }
+    await this.store.recordBillingIncident(incident).catch(() => undefined);
+  }
+
+  private inferPlanIdFromBillingContext(params: {
+    explicitPlanId?: BillingPlanId | null;
+    orderPlanId?: BillingPlanId | null;
+    maxPayments?: number | null;
+    description?: string | null;
+    value?: number | null;
+  }): BillingPlanId {
+    if (params.explicitPlanId && isValidBillingPlanId(params.explicitPlanId)) {
+      return params.explicitPlanId;
+    }
+    if (params.orderPlanId && isValidBillingPlanId(params.orderPlanId)) {
+      return params.orderPlanId;
+    }
+    if (params.maxPayments === 12) {
+      return 'annual';
+    }
+    if (typeof params.description === 'string' && /anual/i.test(params.description)) {
+      return 'annual';
+    }
+    if (
+      typeof params.value === 'number' &&
+      Math.abs(params.value - COMMERCIAL_PLANS.annual.monthlyPrice) < 0.05
+    ) {
+      return 'annual';
+    }
+    return 'monthly';
+  }
+
+  private buildReconstructedSubscription(params: {
+    uid: string;
+    userEmail: string;
+    planId: BillingPlanId;
+    asaasCustomerId: string;
+    asaasSubscriptionId: string | null;
+    billingType: BillingPaymentMethod;
+    monthlyValue: number;
+    nextDueDate: string | null;
+    endDate?: string | null;
+    activeOrderId?: string | null;
+    reason: string;
+  }): SubscriptionRecord {
+    const plan = COMMERCIAL_PLANS[params.planId];
+    const nowIso = new Date().toISOString();
+    const safeMonthlyValue =
+      Number.isFinite(params.monthlyValue) && params.monthlyValue >= 0
+        ? params.monthlyValue
+        : plan.monthlyPrice;
+    const totalCommitment =
+      plan.maxPayments && plan.maxPayments > 0
+        ? Number((safeMonthlyValue * plan.maxPayments).toFixed(2))
+        : safeMonthlyValue;
+
+    return {
+      id: 'subscription',
+      userId: params.uid,
+      userEmail: normalizeBillingEmail(params.userEmail),
+      activeOrderId: params.activeOrderId || null,
+      asaasCustomerId: params.asaasCustomerId,
+      asaasSubscriptionId: params.asaasSubscriptionId,
+      planId: plan.id,
+      planName: plan.name,
+      monthlyValue: safeMonthlyValue,
+      originalMonthlyValue: plan.monthlyPrice,
+      totalCommitment,
+      billingType: params.billingType,
+      cycle: 'MONTHLY',
+      maxPayments: plan.maxPayments,
+      paidCyclesCount: 0,
+      status: 'pending_payment',
+      contractedAt: nowIso,
+      confirmedAt: null,
+      nextDueDate: params.nextDueDate || getTodayDateOnlySaoPaulo(),
+      accessUntil: null,
+      graceUntil: null,
+      endDate: params.endDate || null,
+      canceledAt: null,
+      cancelAtPeriodEnd: false,
+      earlyCancellationRequestedAt: null,
+      earlyCancellationFeePercentConfigured: resolveAnnualEarlyCancellationFeePercent(this.env),
+      termsAcceptedAt: nowIso,
+      cardBrand: null,
+      cardLast4: null,
+      couponContract: null,
+      history: [
+        {
+          id: `hist_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          at: nowIso,
+          event: 'SUBSCRIPTION_RECONSTRUCTED',
+          statusAfter: 'pending_payment',
+          detail: params.reason,
+        },
+      ],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  }
+
+  private async auditSubscriptionConsistency(
+    uid: string,
+    subscription: SubscriptionRecord | null,
+    payments: BillingPaymentRecord[],
+    now: Date = new Date()
+  ): Promise<void> {
+    const access = evaluatePremiumAccess(subscription, payments, now);
+    const scopedPaid = payments.filter(
+      (p) =>
+        isPaidPaymentStatus(p.status) &&
+        (!subscription?.asaasSubscriptionId ||
+          !p.asaasSubscriptionId ||
+          p.asaasSubscriptionId === subscription.asaasSubscriptionId)
+    );
+    const isZeroCourtesy = Boolean(
+      subscription &&
+        !subscription.asaasSubscriptionId &&
+        subscription.monthlyValue === 0 &&
+        subscription.couponContract?.discountedMonthlyValue === 0 &&
+        subscription.couponContract?.redemptionStatus === 'confirmed'
+    );
+
+    if (scopedPaid.length > 0 && !subscription) {
+      await this.emitMonitoringAlert({
+        type: 'paid_without_active_subscription',
+        severity: 'critical',
+        uid,
+        paymentId: scopedPaid[0].id,
+        message: 'Pagamento confirmado localizado para o usuário, mas sem registro de assinatura ativa.',
+      });
+    } else if (
+      subscription &&
+      subscription.status === 'active' &&
+      !isZeroCourtesy &&
+      scopedPaid.length === 0
+    ) {
+      await this.emitMonitoringAlert({
+        type: 'active_without_paid_payment',
+        severity: 'warning',
+        uid,
+        subscriptionId: subscription.asaasSubscriptionId,
+        message: 'Assinatura marcada como ativa sem pagamento confirmado vinculado no histórico.',
+      });
+    }
+
+    if (subscription?.accessUntil) {
+      const parsedUntil = Date.parse(subscription.accessUntil);
+      if (Number.isNaN(parsedUntil)) {
+        await this.emitMonitoringAlert({
+          type: 'date_inconsistency',
+          severity: 'warning',
+          uid,
+          subscriptionId: subscription.asaasSubscriptionId,
+          message: 'Campo accessUntil inválido na assinatura persistida.',
+        });
+      }
+    }
+
+    if (
+      subscription &&
+      subscription.status === 'active' &&
+      scopedPaid.length > 0 &&
+      !access.hasPremiumAccess &&
+      subscription.accessUntil &&
+      Date.parse(subscription.accessUntil) > now.getTime()
+    ) {
+      await this.emitMonitoringAlert({
+        type: 'paid_without_active_subscription',
+        severity: 'critical',
+        uid,
+        subscriptionId: subscription.asaasSubscriptionId,
+        message: 'Assinatura ativa com pagamento confirmado e vigência válida retornou acesso negado.',
+      });
+    }
   }
 
   private pushHistory(
@@ -970,12 +1249,14 @@ export class BillingService {
     if (nextPendingOrOverdue) {
       nextDueDate = nextPendingOrOverdue.dueDate;
     } else if (latestPaid) {
-      nextDueDate = addOneMonthIso(latestPaid.dueDate).slice(0, 10);
+      nextDueDate = addMonthsDateOnly(latestPaid.dueDate, 1);
     }
 
     let accessUntil = sub.accessUntil || null;
     if (latestPaid) {
-      accessUntil = addOneMonthIso(latestPaid.dueDate);
+      const effectiveAnchorDate =
+        laterDateOnly(latestPaid.dueDate, latestPaid.confirmedDate) || latestPaid.dueDate;
+      accessUntil = addOneMonthIso(effectiveAnchorDate);
     }
 
     let nextStatus: SubscriptionStatus = sub.status;
@@ -1053,21 +1334,245 @@ export class BillingService {
     return updated;
   }
 
-  public async getBillingSnapshot(uid: string): Promise<BillingSnapshot> {
-    const config = resolveAsaasConfig(this.env);
+  public async recoverPendingPaymentsForUser(
+    uid: string,
+    authEmail?: string | null,
+    resolvedBy = 'auto_recovery'
+  ): Promise<{ recoveredCount: number }> {
+    const normalizedEmail = normalizeBillingEmail(authEmail);
+    if (normalizedEmail) {
+      await this.store.mapEmailToUid(normalizedEmail, uid).catch(() => undefined);
+    }
+
+    const pendingItems = await this.store.listPendingRecoveryPayments({
+      uid,
+      email: normalizedEmail || undefined,
+      status: 'pending',
+    });
+
+    if (pendingItems.length === 0) {
+      return { recoveredCount: 0 };
+    }
+
+    let recoveredCount = 0;
     let subscription = await this.store.getUserSubscription(uid);
-    const [payments, orders] = await Promise.all([
+    const existingPayments = await this.store.listUserPayments(uid);
+    const paymentsMap = new Map(existingPayments.map((p) => [p.id, p]));
+
+    for (const item of pendingItems) {
+      // Proteção estrita contra cross-account: nunca vincula pagamento já atribuído a outro UID
+      if (item.resolvedUid && item.resolvedUid !== uid) {
+        continue;
+      }
+
+      const planId = this.inferPlanIdFromBillingContext({
+        explicitPlanId: item.planId,
+        value: item.value,
+      });
+
+      if (!subscription) {
+        subscription = this.buildReconstructedSubscription({
+          uid,
+          userEmail: normalizedEmail || item.buyerEmail || '',
+          planId,
+          asaasCustomerId: item.asaasCustomerId || '',
+          asaasSubscriptionId: item.asaasSubscriptionId || null,
+          billingType: item.billingType || 'PIX',
+          monthlyValue: item.value,
+          nextDueDate: item.dueDate,
+          reason: `Assinatura reconstruída automaticamente pela fila de recuperação (${resolvedBy}).`,
+        });
+      } else {
+        if (!subscription.asaasCustomerId && item.asaasCustomerId) {
+          subscription.asaasCustomerId = item.asaasCustomerId;
+        }
+        if (!subscription.asaasSubscriptionId && item.asaasSubscriptionId) {
+          subscription.asaasSubscriptionId = item.asaasSubscriptionId;
+        }
+        if (!subscription.userEmail && (normalizedEmail || item.buyerEmail)) {
+          subscription.userEmail = normalizedEmail || item.buyerEmail || '';
+        }
+      }
+
+      if (item.asaasCustomerId) {
+        await this.store.mapCustomerToUid(item.asaasCustomerId, uid);
+      }
+      if (item.asaasSubscriptionId) {
+        await this.store.mapSubscriptionToUid(item.asaasSubscriptionId, uid);
+      }
+
+      const existingPayment = paymentsMap.get(item.asaasPaymentId);
+      const nowIso = new Date().toISOString();
+      const paymentRecord: BillingPaymentRecord = {
+        id: item.asaasPaymentId,
+        userId: uid,
+        asaasPaymentId: item.asaasPaymentId,
+        asaasSubscriptionId: item.asaasSubscriptionId || subscription.asaasSubscriptionId || undefined,
+        planId: subscription.planId,
+        cycleNumber: existingPayment?.cycleNumber ?? paymentsMap.size + 1,
+        value: item.value,
+        originalValue: existingPayment?.originalValue ?? null,
+        discountAmount: existingPayment?.discountAmount ?? null,
+        couponCode: existingPayment?.couponCode ?? null,
+        billingType: item.billingType || existingPayment?.billingType || subscription.billingType || 'PIX',
+        status:
+          existingPayment && isPaidPaymentStatus(existingPayment.status)
+            ? existingPayment.status
+            : item.paymentStatus,
+        dueDate: item.dueDate || existingPayment?.dueDate || getTodayDateOnlySaoPaulo(),
+        confirmedDate: item.confirmedDate || existingPayment?.confirmedDate || nowIso.slice(0, 10),
+        invoiceUrl: sanitizeHttpsPaymentUrl(item.invoiceUrl) || existingPayment?.invoiceUrl || null,
+        bankSlipUrl: sanitizeHttpsPaymentUrl(item.bankSlipUrl) || existingPayment?.bankSlipUrl || null,
+        boletoIdentificationField: existingPayment?.boletoIdentificationField ?? null,
+        boletoBarCode: existingPayment?.boletoBarCode ?? null,
+        pixPayload: existingPayment?.pixPayload ?? null,
+        pixEncodedImage: existingPayment?.pixEncodedImage ?? null,
+        pixExpirationDate: existingPayment?.pixExpirationDate ?? null,
+        createdAt: existingPayment?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      await this.store.upsertUserPayment(uid, paymentRecord);
+      paymentsMap.set(paymentRecord.id, paymentRecord);
+
+      await this.store.resolvePendingRecoveryPayment(item.id, uid, resolvedBy);
+      recoveredCount += 1;
+
+      await this.emitMonitoringAlert({
+        type: 'recovery_succeeded',
+        severity: 'info',
+        uid,
+        paymentId: item.asaasPaymentId,
+        subscriptionId: item.asaasSubscriptionId,
+        message: `Pagamento confirmado recuperado e vinculado automaticamente à conta (${resolvedBy}).`,
+      });
+    }
+
+    if (recoveredCount > 0 && subscription) {
+      const allPayments = Array.from(paymentsMap.values());
+      let nextSub = this.recomputeSubscriptionFromPayments(subscription, allPayments);
+      if (nextSub.status === 'active' && !nextSub.confirmedAt) {
+        nextSub = { ...nextSub, confirmedAt: new Date().toISOString() };
+      }
+      nextSub = await this.syncCouponContractLifecycle(nextSub, allPayments);
+      await this.store.saveUserSubscription(uid, nextSub);
+      await this.syncCheckoutOrderState({
+        uid,
+        subscription: nextSub,
+        payments: allPayments,
+        eventLabel: 'AUTO_RECOVERY_LINKED',
+      });
+    }
+
+    return { recoveredCount };
+  }
+
+  public async reprocessPendingRecoveryQueue(): Promise<{
+    scanned: number;
+    recovered: number;
+    stillPending: number;
+  }> {
+    const pending = await this.store.listPendingRecoveryPayments({ status: 'pending' });
+    let recovered = 0;
+
+    for (const item of pending) {
+      let targetUid = item.resolvedUid || null;
+      if (!targetUid && item.asaasSubscriptionId) {
+        targetUid = await this.store.resolveUidBySubscription(item.asaasSubscriptionId);
+      }
+      if (!targetUid && item.asaasCustomerId) {
+        targetUid = await this.store.resolveUidByCustomer(item.asaasCustomerId);
+      }
+      if (!targetUid && item.buyerEmail) {
+        targetUid = await this.store.resolveUidByEmail(item.buyerEmail);
+      }
+      if (targetUid) {
+        const res = await this.recoverPendingPaymentsForUser(
+          targetUid,
+          item.buyerEmail,
+          'batch_reprocess'
+        );
+        recovered += res.recoveredCount;
+      }
+    }
+
+    const remaining = await this.store.listPendingRecoveryPayments({ status: 'pending' });
+    return {
+      scanned: pending.length,
+      recovered,
+      stillPending: remaining.length,
+    };
+  }
+
+  public async getBillingSnapshot(
+    uid: string,
+    authEmail?: string | null,
+    options?: {
+      autoReconcileFromAsaas?: boolean;
+      forceAutoReconcile?: boolean;
+    }
+  ): Promise<BillingSnapshot> {
+    const config = resolveAsaasConfig(this.env);
+    const normalizedEmail = normalizeBillingEmail(authEmail);
+    if (normalizedEmail) {
+      await this.store.mapEmailToUid(normalizedEmail, uid).catch(() => undefined);
+    }
+
+    // 1) Sempre recupera automaticamente eventuais pagamentos confirmados pendentes na fila de recuperação
+    await this.recoverPendingPaymentsForUser(uid, normalizedEmail, 'snapshot_auto_recovery').catch(
+      () => undefined
+    );
+
+    let subscription = await this.store.getUserSubscription(uid);
+    let [payments, orders] = await Promise.all([
       this.store.listUserPayments(uid),
       this.store.listUserCheckoutOrders(uid),
     ]);
 
+    // 2) Auto-reconciliação transparente com o Asaas (ex: usuário pagou, fechou o navegador e voltou depois,
+    // ou webhook atrasou/falhou/caiu em instância serverless sem estado em memória)
+    const needsAsaasAutoDiscovery =
+      Boolean(options?.autoReconcileFromAsaas) &&
+      this.asaas.isConfigured() &&
+      (!subscription ||
+        subscription.status === 'pending_payment' ||
+        subscription.status === 'past_due_grace');
+
+    if (needsAsaasAutoDiscovery) {
+      const nowMs = Date.now();
+      const lastMs = this.autoReconcileLastAttemptMs.get(uid) || 0;
+      const cooldownElapsed = Boolean(options?.forceAutoReconcile) || nowMs - lastMs >= 10_000;
+      if (cooldownElapsed) {
+        this.autoReconcileLastAttemptMs.set(uid, nowMs);
+        try {
+          await this.reconcileUserSubscriptionInternal(uid, normalizedEmail || subscription?.userEmail);
+          subscription = await this.store.getUserSubscription(uid);
+          [payments, orders] = await Promise.all([
+            this.store.listUserPayments(uid),
+            this.store.listUserCheckoutOrders(uid),
+          ]);
+        } catch (err) {
+          const safeMsg = err instanceof Error ? err.message.slice(0, 140) : 'erro desconhecido';
+          console.warn(
+            `[IPCA-Casa BillingMonitor] Auto-reconciliação com Asaas indisponível no momento (uid=${maskOpaqueId(uid)}): ${safeMsg}`
+          );
+        }
+      }
+    }
+
     if (subscription) {
       const evaluated = this.recomputeSubscriptionFromPayments(subscription, payments);
-      if (evaluated.status !== subscription.status || evaluated.paidCyclesCount !== subscription.paidCyclesCount) {
+      if (
+        evaluated.status !== subscription.status ||
+        evaluated.paidCyclesCount !== subscription.paidCyclesCount ||
+        evaluated.accessUntil !== subscription.accessUntil
+      ) {
         await this.store.saveUserSubscription(uid, evaluated);
         subscription = evaluated;
       }
     }
+
+    await this.auditSubscriptionConsistency(uid, subscription, payments).catch(() => undefined);
 
     const activeOrder =
       orders.find(
@@ -1110,12 +1615,14 @@ export class BillingService {
       );
     }
 
+    await this.store.mapEmailToUid(normalizedEmail, uid).catch(() => undefined);
+
     const existingSub = await this.store.getUserSubscription(uid);
     if (
       existingSub &&
       (existingSub.status === 'active' || existingSub.status === 'past_due_grace')
     ) {
-      const snapshot = await this.getBillingSnapshot(uid);
+      const snapshot = await this.getBillingSnapshot(uid, normalizedEmail);
       return { order: snapshot.activeOrder ?? null, snapshot };
     }
 
@@ -1370,6 +1877,8 @@ export class BillingService {
     if (customerName.length < 2) {
       throw new BillingDomainError('INVALID_NAME', 'Informe o nome completo para faturamento.', 400);
     }
+
+    await this.store.mapEmailToUid(customerEmail, uid).catch(() => undefined);
 
     // Bloqueia tentativa de acumular múltiplos cupons no payload
     const rawExtraCoupons = (input as unknown as { couponCodes?: unknown }).couponCodes;
@@ -2205,10 +2714,315 @@ export class BillingService {
     }
   }
 
-  public async reconcileUserSubscription(uid: string): Promise<BillingSnapshot> {
+  private async discoverAndReconstructFromAsaas(
+    uid: string,
+    authEmail?: string | null
+  ): Promise<boolean> {
+    if (!this.asaas.isConfigured()) {
+      return false;
+    }
+
+    const normalizedEmail = normalizeBillingEmail(authEmail);
+    const candidateCustomers = new Map<string, AsaasCustomerResponse>();
+
+    // 1) Busca autoritativa pelo externalReference do UID
+    try {
+      const byRef = await this.asaas.findCustomersByExternalReference(`ipcacasa_uid_${uid}`);
+      for (const c of byRef) {
+        if (c?.id) candidateCustomers.set(c.id, c);
+      }
+    } catch {
+      // Continua para tentativa por e-mail verificado
+    }
+
+    // 2) Busca pelo e-mail verificado do Firebase Auth (com guarda anti cross-account)
+    if (normalizedEmail) {
+      try {
+        const byEmail = await this.asaas.findCustomersByEmail(normalizedEmail);
+        for (const c of byEmail) {
+          if (!c?.id) continue;
+          const customerEmail = normalizeBillingEmail(c.email);
+          if (customerEmail !== normalizedEmail) continue;
+          const parsedCustRef = parseAsaasExternalReference(c.externalReference);
+          if (parsedCustRef.uid && parsedCustRef.uid !== uid) continue;
+          const existingOwner = await this.store.resolveUidByCustomer(c.id);
+          if (existingOwner && existingOwner !== uid) continue;
+          candidateCustomers.set(c.id, c);
+        }
+      } catch {
+        // Segue com candidatos já descobertos
+      }
+    }
+
+    if (candidateCustomers.size === 0) {
+      return false;
+    }
+
+    type DiscoveredCandidate = {
+      customer: AsaasCustomerResponse;
+      asaasSub: AsaasSubscriptionResponse;
+      payments: AsaasPaymentResponse[];
+      paidCount: number;
+      score: number;
+    };
+
+    const candidates: DiscoveredCandidate[] = [];
+
+    for (const customer of candidateCustomers.values()) {
+      let subs: AsaasSubscriptionResponse[] = [];
+      try {
+        const subResp = await this.asaas.listSubscriptionsByCustomer(customer.id);
+        subs = subResp.data || [];
+      } catch {
+        subs = [];
+      }
+
+      for (const asaasSub of subs) {
+        if (!asaasSub?.id) continue;
+        const parsedSubRef = parseAsaasExternalReference(asaasSub.externalReference);
+        if (parsedSubRef.uid && parsedSubRef.uid !== uid) continue;
+        const existingSubOwner = await this.store.resolveUidBySubscription(asaasSub.id);
+        if (existingSubOwner && existingSubOwner !== uid) continue;
+
+        let subPayments: AsaasPaymentResponse[] = [];
+        try {
+          const payResp = await this.asaas.listSubscriptionPayments(asaasSub.id);
+          subPayments = payResp.data || [];
+        } catch {
+          subPayments = [];
+        }
+
+        const paidCount = subPayments.filter((p) =>
+          isPaidPaymentStatus(normalizeAsaasPaymentStatus(p.status))
+        ).length;
+        const isActive = String(asaasSub.status || '').toUpperCase() === 'ACTIVE';
+        const score = (paidCount > 0 ? 1000 : 0) + paidCount * 10 + (isActive ? 100 : 0);
+
+        candidates.push({
+          customer,
+          asaasSub,
+          payments: subPayments,
+          paidCount,
+          score,
+        });
+      }
+    }
+
+    if (candidates.length === 0) {
+      // Fallback: verifica cobranças avulsas pagas vinculadas ao cliente no Asaas
+      for (const customer of candidateCustomers.values()) {
+        try {
+          const payResp = await this.asaas.listPaymentsByCustomer(customer.id);
+          const paidStandalone = (payResp.data || []).filter((p) =>
+            isPaidPaymentStatus(normalizeAsaasPaymentStatus(p.status))
+          );
+          if (paidStandalone.length === 0) continue;
+
+          const latest = paidStandalone[0];
+          const parsedRef = parseAsaasExternalReference(latest.externalReference);
+          if (parsedRef.uid && parsedRef.uid !== uid) continue;
+
+          await this.store.mapCustomerToUid(customer.id, uid);
+          if (latest.subscription) {
+            await this.store.mapSubscriptionToUid(latest.subscription, uid);
+          }
+
+          const planId = this.inferPlanIdFromBillingContext({
+            explicitPlanId: parsedRef.planId,
+            value: latest.value,
+          });
+          let subscription =
+            (await this.store.getUserSubscription(uid)) ||
+            this.buildReconstructedSubscription({
+              uid,
+              userEmail: normalizedEmail || customer.email || '',
+              planId,
+              asaasCustomerId: customer.id,
+              asaasSubscriptionId: latest.subscription || null,
+              billingType: latest.billingType || 'PIX',
+              monthlyValue: latest.value,
+              nextDueDate: latest.dueDate,
+              reason: 'Assinatura recuperada automaticamente a partir de pagamento confirmado no Asaas.',
+            });
+
+          const existingPayments = await this.store.listUserPayments(uid);
+          const existingById = new Map(existingPayments.map((p) => [p.id, p]));
+          const updatedMap = new Map(existingById);
+
+          for (let idx = 0; idx < paidStandalone.length; idx++) {
+            const p = paidStandalone[idx];
+            const enriched = await this.enrichPaymentInstructions(
+              p,
+              existingById.get(p.id),
+              subscription.planId,
+              uid,
+              idx + 1,
+              { skipRemoteEnrichment: true }
+            );
+            await this.store.upsertUserPayment(uid, enriched);
+            updatedMap.set(enriched.id, enriched);
+          }
+
+          const allPayments = Array.from(updatedMap.values());
+          subscription = this.recomputeSubscriptionFromPayments(subscription, allPayments);
+          if (subscription.status === 'active' && !subscription.confirmedAt) {
+            subscription = { ...subscription, confirmedAt: new Date().toISOString() };
+          }
+          await this.store.saveUserSubscription(uid, subscription);
+          await this.emitMonitoringAlert({
+            type: 'recovery_succeeded',
+            severity: 'info',
+            uid,
+            paymentId: latest.id,
+            subscriptionId: latest.subscription || null,
+            message: 'Assinatura reconstruída automaticamente a partir de pagamento confirmado no Asaas.',
+          });
+          return true;
+        } catch {
+          // Segue para próximo candidato
+        }
+      }
+      return false;
+    }
+
+    candidates.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return String(b.asaasSub.nextDueDate || '').localeCompare(String(a.asaasSub.nextDueDate || ''));
+    });
+
+    const winner = candidates[0];
+    const parsedSubRef = parseAsaasExternalReference(winner.asaasSub.externalReference);
+    const existingSub = await this.store.getUserSubscription(uid);
+    const planId = this.inferPlanIdFromBillingContext({
+      explicitPlanId: parsedSubRef.planId,
+      maxPayments: winner.asaasSub.maxPayments,
+      description: winner.asaasSub.description,
+      value: winner.asaasSub.value,
+    });
+
+    await this.store.mapCustomerToUid(winner.customer.id, uid);
+    await this.store.mapSubscriptionToUid(winner.asaasSub.id, uid);
+
+    let nextSub: SubscriptionRecord =
+      existingSub && existingSub.asaasSubscriptionId === winner.asaasSub.id
+        ? {
+            ...existingSub,
+            userEmail: normalizedEmail || existingSub.userEmail || winner.customer.email || '',
+            asaasCustomerId: winner.customer.id,
+            nextDueDate: winner.asaasSub.nextDueDate || existingSub.nextDueDate,
+            endDate: winner.asaasSub.endDate || existingSub.endDate,
+          }
+        : this.buildReconstructedSubscription({
+            uid,
+            userEmail: normalizedEmail || winner.customer.email || '',
+            planId,
+            asaasCustomerId: winner.customer.id,
+            asaasSubscriptionId: winner.asaasSub.id,
+            billingType: winner.asaasSub.billingType || 'PIX',
+            monthlyValue: winner.asaasSub.value,
+            nextDueDate: winner.asaasSub.nextDueDate || null,
+            endDate: winner.asaasSub.endDate || null,
+            activeOrderId: parsedSubRef.orderId || existingSub?.activeOrderId || null,
+            reason:
+              'Assinatura sincronizada e reconstruída automaticamente a partir do cadastro oficial no Asaas.',
+          });
+
+    const existingPayments = await this.store.listUserPayments(uid);
+    const existingById = new Map(existingPayments.map((p) => [p.id, p]));
+    const updatedMap = new Map(existingById);
+
+    const sortedAsaas = [...winner.payments].sort((a, b) =>
+      String(a.dueDate || '').localeCompare(String(b.dueDate || ''))
+    );
+    for (let idx = 0; idx < sortedAsaas.length; idx++) {
+      const p = sortedAsaas[idx];
+      const enriched = await this.enrichPaymentInstructions(
+        p,
+        existingById.get(p.id),
+        nextSub.planId,
+        uid,
+        idx + 1,
+        { skipRemoteEnrichment: isPaidPaymentStatus(normalizeAsaasPaymentStatus(p.status)) }
+      );
+      await this.store.upsertUserPayment(uid, enriched);
+      updatedMap.set(enriched.id, enriched);
+    }
+
+    if (
+      String(winner.asaasSub.status || '').toUpperCase() === 'INACTIVE' &&
+      nextSub.status !== 'canceled' &&
+      nextSub.status !== 'completed_annual'
+    ) {
+      nextSub = this.pushHistory(
+        nextSub,
+        'RECONCILE_DISCOVERED_INACTIVE',
+        'canceled',
+        'Assinatura localizada como inativa na descoberta oficial do Asaas.'
+      );
+    }
+
+    const allUpdatedPayments = Array.from(updatedMap.values());
+    nextSub = this.recomputeSubscriptionFromPayments(nextSub, allUpdatedPayments);
+    if (nextSub.status === 'active' && !nextSub.confirmedAt) {
+      nextSub = { ...nextSub, confirmedAt: new Date().toISOString() };
+    }
+    nextSub = await this.syncCouponContractLifecycle(nextSub, allUpdatedPayments);
+    await this.store.saveUserSubscription(uid, nextSub);
+
+    const syncedOrder = await this.syncCheckoutOrderState({
+      uid,
+      subscription: nextSub,
+      payments: allUpdatedPayments,
+      explicitOrderId: parsedSubRef.orderId,
+      eventLabel: 'RECONCILE_DISCOVER_ASAAS',
+    });
+
+    const confirmedPayment = allUpdatedPayments.find(
+      (p) =>
+        (!nextSub.asaasSubscriptionId || p.asaasSubscriptionId === nextSub.asaasSubscriptionId) &&
+        isPaidPaymentStatus(p.status)
+    );
+    if (confirmedPayment && evaluatePremiumAccess(nextSub, allUpdatedPayments).hasPremiumAccess) {
+      await this.dispatchPaymentConfirmedEmailSafe({
+        uid,
+        subscription: nextSub,
+        order: syncedOrder,
+        paidPayment: confirmedPayment,
+      });
+      await this.emitMonitoringAlert({
+        type: 'recovery_succeeded',
+        severity: 'info',
+        uid,
+        paymentId: confirmedPayment.id,
+        subscriptionId: nextSub.asaasSubscriptionId,
+        message: 'Assinatura e acesso Premium recuperados automaticamente via consulta oficial no Asaas.',
+      });
+    }
+
+    return true;
+  }
+
+  private async reconcileUserSubscriptionInternal(
+    uid: string,
+    authEmail?: string | null
+  ): Promise<void> {
+    const normalizedEmail = normalizeBillingEmail(authEmail);
+    if (normalizedEmail) {
+      await this.store.mapEmailToUid(normalizedEmail, uid).catch(() => undefined);
+    }
+
+    await this.recoverPendingPaymentsForUser(uid, normalizedEmail, 'reconcile_recovery').catch(
+      () => undefined
+    );
+
     const subscription = await this.store.getUserSubscription(uid);
-    if (!subscription || !subscription.asaasSubscriptionId || !this.asaas.isConfigured()) {
-      return this.getBillingSnapshot(uid);
+    if (!this.asaas.isConfigured()) {
+      return;
+    }
+
+    if (!subscription || !subscription.asaasSubscriptionId) {
+      await this.discoverAndReconstructFromAsaas(uid, normalizedEmail || subscription?.userEmail);
+      return;
     }
 
     const asaasSub = await this.asaas.getSubscription(subscription.asaasSubscriptionId);
@@ -2237,6 +3051,7 @@ export class BillingService {
 
     let nextSub: SubscriptionRecord = {
       ...subscription,
+      userEmail: normalizedEmail || subscription.userEmail,
       nextDueDate: asaasSub.nextDueDate || subscription.nextDueDate,
       endDate: asaasSub.endDate || subscription.endDate,
     };
@@ -2265,6 +3080,14 @@ export class BillingService {
       eventLabel: 'RECONCILE_ASAAS',
     });
 
+    // Se a assinatura atual ainda não possui pagamento confirmado, verifica se há outra assinatura paga para o mesmo titular no Asaas
+    if (nextSub.paidCyclesCount === 0 && nextSub.status === 'pending_payment') {
+      await this.discoverAndReconstructFromAsaas(uid, normalizedEmail || nextSub.userEmail).catch(
+        () => undefined
+      );
+      return;
+    }
+
     // Se a reconciliação oficial descobriu pagamento confirmado/recebido no Asaas, envia o E-mail 2 idempotente
     const confirmedPayment = allUpdatedPayments.find(
       (p) =>
@@ -2282,8 +3105,14 @@ export class BillingService {
         paidPayment: confirmedPayment,
       });
     }
+  }
 
-    return this.getBillingSnapshot(uid);
+  public async reconcileUserSubscription(
+    uid: string,
+    authEmail?: string | null
+  ): Promise<BillingSnapshot> {
+    await this.reconcileUserSubscriptionInternal(uid, authEmail);
+    return this.getBillingSnapshot(uid, authEmail);
   }
 
   public async cancelUserSubscription(
@@ -2438,7 +3267,7 @@ export class BillingService {
     payload: {
       id?: string;
       event?: string;
-      payment?: AsaasPaymentResponse;
+      payment?: AsaasPaymentResponse & { customerEmail?: string };
       subscription?: {
         id?: string;
         customer?: string;
@@ -2446,9 +3275,20 @@ export class BillingService {
         nextDueDate?: string;
         endDate?: string;
         externalReference?: string;
+        value?: number;
+        billingType?: BillingPaymentMethod;
+        maxPayments?: number | null;
+        description?: string;
       };
     };
-  }): Promise<{ ok: boolean; duplicate?: boolean; ignored?: boolean; eventType?: string }> {
+  }): Promise<{
+    ok: boolean;
+    duplicate?: boolean;
+    ignored?: boolean;
+    queuedForRecovery?: boolean;
+    reconstructed?: boolean;
+    eventType?: string;
+  }> {
     const config = resolveAsaasConfig(this.env);
     if (!config.webhookToken) {
       throw new BillingDomainError(
@@ -2532,6 +3372,14 @@ export class BillingService {
     const parsedExternal = parseAsaasExternalReference(externalRef);
     let uid: string | null = null;
     const explicitOrderId: string | null = parsedExternal.orderId;
+    let resolvedOrder: CheckoutOrderRecord | null = null;
+    let buyerEmail: string = normalizeBillingEmail(paymentObj?.customerEmail);
+
+    const isConfirmedWebhookEvent =
+      eventType === 'PAYMENT_CONFIRMED' ||
+      eventType === 'PAYMENT_RECEIVED' ||
+      eventType === 'PAYMENT_DUNNING_RECEIVED' ||
+      Boolean(paymentObj && isPaidPaymentStatus(normalizeAsaasPaymentStatus(paymentObj.status)));
 
     if (subscriptionId) {
       uid = await this.store.resolveUidBySubscription(subscriptionId);
@@ -2542,20 +3390,113 @@ export class BillingService {
     if (!uid && parsedExternal.uid) {
       uid = parsedExternal.uid;
     }
-    if (!uid && explicitOrderId) {
-      const orderById = await this.store.getCheckoutOrder(explicitOrderId);
-      if (orderById?.userId) uid = orderById.userId;
+    if (explicitOrderId) {
+      resolvedOrder = await this.store.getCheckoutOrder(explicitOrderId);
+      if (!uid && resolvedOrder?.userId) uid = resolvedOrder.userId;
+      if (!buyerEmail && resolvedOrder?.userEmail) buyerEmail = normalizeBillingEmail(resolvedOrder.userEmail);
     }
     if (!uid && subscriptionId) {
       const orderBySub = await this.store.findCheckoutOrderByAsaasSubscription(subscriptionId);
-      if (orderBySub?.userId) uid = orderBySub.userId;
+      if (orderBySub) {
+        resolvedOrder = resolvedOrder || orderBySub;
+        if (orderBySub.userId) uid = orderBySub.userId;
+        if (!buyerEmail && orderBySub.userEmail) buyerEmail = normalizeBillingEmail(orderBySub.userEmail);
+      }
     }
     if (!uid && safePaymentIdStr) {
       const orderByPay = await this.store.findCheckoutOrderByAsaasPayment(safePaymentIdStr);
-      if (orderByPay?.userId) uid = orderByPay.userId;
+      if (orderByPay) {
+        resolvedOrder = resolvedOrder || orderByPay;
+        if (orderByPay.userId) uid = orderByPay.userId;
+        if (!buyerEmail && orderByPay.userEmail) buyerEmail = normalizeBillingEmail(orderByPay.userEmail);
+      }
+    }
+    if (!uid && buyerEmail) {
+      uid = await this.store.resolveUidByEmail(buyerEmail);
+    }
+
+    // Último recurso para pagamentos confirmados sem vínculo local: consulta o cliente no Asaas (email + externalReference)
+    if (!uid && isConfirmedWebhookEvent && customerId && this.asaas.isConfigured()) {
+      try {
+        const asaasCust = await this.asaas.getCustomer(customerId);
+        if (asaasCust?.email) {
+          buyerEmail = normalizeBillingEmail(asaasCust.email);
+        }
+        const custRef = parseAsaasExternalReference(asaasCust?.externalReference);
+        if (custRef.uid) {
+          uid = custRef.uid;
+        }
+        if (!uid && buyerEmail) {
+          uid = await this.store.resolveUidByEmail(buyerEmail);
+        }
+      } catch {
+        // Não bloqueia fila do webhook caso a consulta de enriquecimento falhe; enfileira para recuperação
+      }
     }
 
     if (!uid) {
+      if (isConfirmedWebhookEvent && paymentObj && safePaymentIdStr) {
+        const nowIso = new Date().toISOString();
+        const recoveryRecord: PendingRecoveryPaymentRecord = {
+          id: `rec_${safePaymentIdStr}`,
+          eventId,
+          eventType,
+          asaasPaymentId: safePaymentIdStr,
+          asaasSubscriptionId: subscriptionId,
+          asaasCustomerId: customerId,
+          externalReference: externalRef || null,
+          buyerEmail: buyerEmail || null,
+          resolvedUid: null,
+          planId: parsedExternal.planId || resolvedOrder?.planId || null,
+          paymentStatus:
+            eventType === 'PAYMENT_RECEIVED' || eventType === 'PAYMENT_DUNNING_RECEIVED'
+              ? 'RECEIVED'
+              : 'CONFIRMED',
+          billingType:
+            paymentObj.billingType === 'PIX' ||
+            paymentObj.billingType === 'CREDIT_CARD' ||
+            paymentObj.billingType === 'BOLETO'
+              ? paymentObj.billingType
+              : 'PIX',
+          value: typeof paymentObj.value === 'number' && Number.isFinite(paymentObj.value) ? paymentObj.value : 0,
+          dueDate:
+            typeof paymentObj.dueDate === 'string' && paymentObj.dueDate.trim()
+              ? paymentObj.dueDate.trim()
+              : getTodayDateOnlySaoPaulo(),
+          confirmedDate:
+            (typeof paymentObj.confirmedDate === 'string' && paymentObj.confirmedDate) ||
+            (typeof paymentObj.paymentDate === 'string' && paymentObj.paymentDate) ||
+            nowIso.slice(0, 10),
+          invoiceUrl: sanitizeHttpsPaymentUrl(paymentObj.invoiceUrl) || null,
+          bankSlipUrl: sanitizeHttpsPaymentUrl(paymentObj.bankSlipUrl) || null,
+          reason: 'uid_not_found',
+          status: 'pending',
+          attempts: 1,
+          lastError: 'Pagamento confirmado recebido antes do vínculo local da conta; aguardando recuperação automática no login.',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          resolvedAt: null,
+          resolvedBy: null,
+        };
+        await this.store.savePendingRecoveryPayment(recoveryRecord);
+        await this.emitMonitoringAlert({
+          type: 'unlinked_paid_payment',
+          severity: 'critical',
+          paymentId: safePaymentIdStr,
+          subscriptionId,
+          message: `Pagamento confirmado sem conta local vinculada imediatamente (email=${maskEmailForLog(buyerEmail) || 'indisponivel'}). Salvo na fila de recuperação automática.`,
+        });
+        await this.store.markWebhookEventProcessed({
+          eventId,
+          eventType,
+          paymentId: safePaymentIdStr,
+          subscriptionId,
+          userId: null,
+          processedAt: nowIso,
+        });
+        return { ok: true, queuedForRecovery: true, eventType };
+      }
+
       await this.store.markWebhookEventProcessed({
         eventId,
         eventType,
@@ -2567,17 +3508,65 @@ export class BillingService {
       return { ok: true, ignored: true, eventType };
     }
 
-    const subscription = await this.store.getUserSubscription(uid);
+    let subscription = await this.store.getUserSubscription(uid);
+    let reconstructed = false;
+
     if (!subscription) {
-      await this.store.markWebhookEventProcessed({
-        eventId,
-        eventType,
-        paymentId: paymentObj?.id || null,
-        subscriptionId,
-        userId: uid,
-        processedAt: new Date().toISOString(),
-      });
-      return { ok: true, ignored: true, eventType };
+      if (isConfirmedWebhookEvent || (paymentObj && safePaymentIdStr) || (subscriptionObj && subscriptionId)) {
+        const inferredPlanId = this.inferPlanIdFromBillingContext({
+          explicitPlanId: parsedExternal.planId,
+          orderPlanId: resolvedOrder?.planId,
+          maxPayments: subscriptionObj?.maxPayments,
+          description: subscriptionObj?.description,
+          value:
+            typeof paymentObj?.value === 'number'
+              ? paymentObj.value
+              : typeof subscriptionObj?.value === 'number'
+                ? subscriptionObj.value
+                : resolvedOrder?.finalAmount ?? null,
+        });
+        const billingType: BillingPaymentMethod =
+          paymentObj?.billingType === 'PIX' ||
+          paymentObj?.billingType === 'CREDIT_CARD' ||
+          paymentObj?.billingType === 'BOLETO'
+            ? paymentObj.billingType
+            : subscriptionObj?.billingType === 'PIX' ||
+                subscriptionObj?.billingType === 'CREDIT_CARD' ||
+                subscriptionObj?.billingType === 'BOLETO'
+              ? subscriptionObj.billingType
+              : 'PIX';
+        const monthlyValue =
+          typeof paymentObj?.value === 'number' && Number.isFinite(paymentObj.value)
+            ? paymentObj.value
+            : typeof subscriptionObj?.value === 'number' && Number.isFinite(subscriptionObj.value)
+              ? subscriptionObj.value
+              : COMMERCIAL_PLANS[inferredPlanId].monthlyPrice;
+
+        subscription = this.buildReconstructedSubscription({
+          uid,
+          userEmail: buyerEmail || resolvedOrder?.userEmail || '',
+          planId: inferredPlanId,
+          asaasCustomerId: customerId || '',
+          asaasSubscriptionId: subscriptionId,
+          billingType,
+          monthlyValue,
+          nextDueDate: subscriptionObj?.nextDueDate || paymentObj?.dueDate || getTodayDateOnlySaoPaulo(),
+          endDate: subscriptionObj?.endDate || null,
+          activeOrderId: resolvedOrder?.id || explicitOrderId || null,
+          reason: `Assinatura reconstruída automaticamente a partir do evento oficial ${eventType} do Asaas.`,
+        });
+        reconstructed = true;
+      } else {
+        await this.store.markWebhookEventProcessed({
+          eventId,
+          eventType,
+          paymentId: paymentObj?.id || null,
+          subscriptionId,
+          userId: uid,
+          processedAt: new Date().toISOString(),
+        });
+        return { ok: true, ignored: true, eventType };
+      }
     }
 
     // Proteção de integridade cross-account: impede que um payload com customerId divergente
@@ -2757,7 +3746,28 @@ export class BillingService {
         updatedSub = { ...updatedSub, confirmedAt: new Date().toISOString() };
       }
       updatedSub = await this.syncCouponContractLifecycle(updatedSub, updatedPaymentsList);
+      if (customerId) {
+        await this.store.mapCustomerToUid(customerId, uid);
+      }
+      if (subscriptionId) {
+        await this.store.mapSubscriptionToUid(subscriptionId, uid);
+      }
+      const emailToIndex = buyerEmail || updatedSub.userEmail || '';
+      if (emailToIndex) {
+        await this.store.mapEmailToUid(emailToIndex, uid);
+      }
       await this.store.saveUserSubscription(uid, updatedSub);
+
+      if (reconstructed) {
+        await this.emitMonitoringAlert({
+          type: 'recovery_succeeded',
+          severity: 'info',
+          uid,
+          paymentId: safePaymentIdStr || null,
+          subscriptionId,
+          message: `Assinatura ausente foi reconstruída automaticamente no webhook ${eventType} com status=${updatedSub.status}.`,
+        });
+      }
 
       const syncedOrder = await this.syncCheckoutOrderState({
         uid,
@@ -2789,9 +3799,67 @@ export class BillingService {
         });
       }
 
-      return { ok: true, eventType };
+      return { ok: true, reconstructed: reconstructed || undefined, eventType };
     } catch (err) {
       await this.store.unmarkWebhookEvent(eventId).catch(() => undefined);
+      const safeErrMsg = err instanceof Error ? err.message.slice(0, 180) : 'erro interno de persistência';
+      await this.emitMonitoringAlert({
+        type: 'webhook_processing_error',
+        severity: 'critical',
+        uid,
+        paymentId: safePaymentIdStr || null,
+        subscriptionId,
+        message: `Falha ao persistir evento ${eventType} (marcador revertido para retry automático): ${safeErrMsg}`,
+      });
+      if (isConfirmedWebhookEvent && paymentObj && safePaymentIdStr) {
+        const nowIso = new Date().toISOString();
+        await this.store
+          .savePendingRecoveryPayment({
+            id: `rec_${safePaymentIdStr}`,
+            eventId,
+            eventType,
+            asaasPaymentId: safePaymentIdStr,
+            asaasSubscriptionId: subscriptionId,
+            asaasCustomerId: customerId,
+            externalReference: externalRef || null,
+            buyerEmail: buyerEmail || subscription.userEmail || null,
+            resolvedUid: uid,
+            planId: subscription.planId,
+            paymentStatus:
+              eventType === 'PAYMENT_RECEIVED' || eventType === 'PAYMENT_DUNNING_RECEIVED'
+                ? 'RECEIVED'
+                : 'CONFIRMED',
+            billingType:
+              paymentObj.billingType === 'PIX' ||
+              paymentObj.billingType === 'CREDIT_CARD' ||
+              paymentObj.billingType === 'BOLETO'
+                ? paymentObj.billingType
+                : subscription.billingType || 'PIX',
+            value:
+              typeof paymentObj.value === 'number' && Number.isFinite(paymentObj.value)
+                ? paymentObj.value
+                : subscription.monthlyValue,
+            dueDate:
+              typeof paymentObj.dueDate === 'string' && paymentObj.dueDate.trim()
+                ? paymentObj.dueDate.trim()
+                : getTodayDateOnlySaoPaulo(),
+            confirmedDate:
+              (typeof paymentObj.confirmedDate === 'string' && paymentObj.confirmedDate) ||
+              (typeof paymentObj.paymentDate === 'string' && paymentObj.paymentDate) ||
+              nowIso.slice(0, 10),
+            invoiceUrl: sanitizeHttpsPaymentUrl(paymentObj.invoiceUrl) || null,
+            bankSlipUrl: sanitizeHttpsPaymentUrl(paymentObj.bankSlipUrl) || null,
+            reason: 'persistence_error',
+            status: 'pending',
+            attempts: 1,
+            lastError: safeErrMsg,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            resolvedAt: null,
+            resolvedBy: null,
+          })
+          .catch(() => undefined);
+      }
       throw err;
     }
   }

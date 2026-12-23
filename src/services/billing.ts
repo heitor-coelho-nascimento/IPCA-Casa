@@ -120,38 +120,69 @@ async function authorizedBillingRequest<T>(
   path: string,
   options: { method: 'GET' | 'POST'; body?: unknown }
 ): Promise<T> {
-  const idToken = await getFreshFirebaseIdToken();
-  if (!idToken) {
-    throw new BillingApiError(
-      'UNAUTHORIZED',
-      'Faça login em sua conta antes de acessar sua assinatura.',
-      401
-    );
+  const maxAttempts = options.method === 'GET' ? 3 : 1;
+  let lastError: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const idToken = await getFreshFirebaseIdToken();
+    if (!idToken) {
+      throw new BillingApiError(
+        'UNAUTHORIZED',
+        'Faça login em sua conta antes de acessar sua assinatura.',
+        401
+      );
+    }
+
+    try {
+      const res = await fetch(path, {
+        method: options.method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      });
+
+      const json = (await res.json().catch(() => ({}))) as {
+        code?: string;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        const apiErr = new BillingApiError(
+          json.code || 'BILLING_REQUEST_FAILED',
+          json.error || `Falha na operação de assinatura (HTTP ${res.status}).`,
+          res.status
+        );
+        if (attempt < maxAttempts && (res.status >= 500 || res.status === 429)) {
+          lastError = apiErr;
+          await new Promise((resolve) => setTimeout(resolve, 450 * attempt));
+          continue;
+        }
+        throw apiErr;
+      }
+
+      return json as T;
+    } catch (err) {
+      if (err instanceof BillingApiError) {
+        throw err;
+      }
+      lastError = err;
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 450 * attempt));
+        continue;
+      }
+      throw new BillingApiError(
+        'NETWORK_ERROR',
+        'Não foi possível conectar ao servidor de assinaturas. Verifique sua conexão e tente novamente.',
+        503
+      );
+    }
   }
 
-  const res = await fetch(path, {
-    method: options.method,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-
-  const json = (await res.json().catch(() => ({}))) as {
-    code?: string;
-    error?: string;
-  };
-
-  if (!res.ok) {
-    throw new BillingApiError(
-      json.code || 'BILLING_REQUEST_FAILED',
-      json.error || `Falha na operação de assinatura (HTTP ${res.status}).`,
-      res.status
-    );
-  }
-
-  return json as T;
+  throw lastError instanceof Error
+    ? lastError
+    : new BillingApiError('BILLING_REQUEST_FAILED', 'Falha ao consultar assinatura.', 500);
 }
 
 export async function fetchBillingHealth(): Promise<BillingHealthInfo> {

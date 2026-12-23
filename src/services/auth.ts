@@ -230,6 +230,9 @@ export class AuthService {
         };
       }
 
+      // Garante JWT atualizado com email_verified=true antes de gravar no Firestore
+      await fbUser.getIdToken(true).catch(() => undefined);
+
       const { FirestoreService } = await import('./firestore');
       const { user, isNewUser } = await FirestoreService.ensureUserBootstrapped(fbUser);
       return {

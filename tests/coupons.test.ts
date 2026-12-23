@@ -272,7 +272,6 @@ function createServiceBundle(envOverrides: Record<string, string | undefined> = 
   const store = new InMemoryBillingStore();
   const tracker = createCouponTestTracker();
   const env = {
-    ASAAS_ENV: 'sandbox',
     ASAAS_API_KEY: '$aact_hmlg_test_coupon_key',
     ASAAS_WEBHOOK_TOKEN: WEBHOOK_TOKEN,
     ...envOverrides,
@@ -1021,7 +1020,6 @@ describe('Sistema de Cupons de Desconto — IPCA Minha Casa', () => {
     const store = new InMemoryBillingStore();
     const tracker = createCouponTestTracker();
     const env = {
-      ASAAS_ENV: 'sandbox',
       ASAAS_API_KEY: '$aact_hmlg_http_coupon',
       ASAAS_WEBHOOK_TOKEN: 'whsec_http_coupon',
     };
@@ -1119,7 +1117,7 @@ describe('Sistema de Cupons de Desconto — IPCA Minha Casa', () => {
     }
 
     const unconfiguredAsaas = new AsaasClient(
-      resolveAsaasConfig({ ASAAS_ENV: 'sandbox', ASAAS_API_KEY: '' })
+      resolveAsaasConfig({ ASAAS_API_KEY: '' })
     );
     const service = new BillingService(store, unconfiguredAsaas);
 
