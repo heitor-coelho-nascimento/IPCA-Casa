@@ -4,6 +4,7 @@ import { PUBLIC_ROUTES, normalizeRoutePath } from './seo.js';
 export const VALID_DASHBOARD_TABS: readonly NavTab[] = [
   'visao-geral',
   'impacto-no-bolso',
+  'pix-ou-cartao',
   'ipca-oficial',
   'minha-cesta-familiar',
   'precos-e-historico',

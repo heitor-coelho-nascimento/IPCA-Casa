@@ -145,6 +145,9 @@ const SettingsView = lazy(() =>
 const PocketImpactView = lazy(() =>
   import('./views/PocketImpactView').then((m) => ({ default: m.PocketImpactView }))
 );
+const PixVsCardView = lazy(() =>
+  import('./views/PixVsCardView').then((m) => ({ default: m.PixVsCardView }))
+);
 const OfficialIPCAView = lazy(() =>
   import('./views/OfficialIPCAView').then((m) => ({ default: m.OfficialIPCAView }))
 );
@@ -3362,6 +3365,8 @@ export default function App() {
                 profileMode={activeProfileMode}
               />
             )}
+
+            {activeTab === 'pix-ou-cartao' && <PixVsCardView />}
 
             {activeTab === 'ipca-oficial' && (
               <OfficialIPCAView onNavigateTab={handleSelectDashboardTab} analyticsSurface="dashboard" />

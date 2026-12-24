@@ -449,6 +449,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <span>Impacto no Bolso (R$)</span>
             </button>
             <button
+              onClick={() => onNavigateTab('pix-ou-cartao')}
+              className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg bg-[#131b2e] text-[#ffffff] hover:bg-[#213145] text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
+              type="button"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">compare_arrows</span>
+              <span>PIX OU CARTÃO?</span>
+            </button>
+            <button
               onClick={() => onNavigateTab('analise-da-inflacao')}
               className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
               type="button"

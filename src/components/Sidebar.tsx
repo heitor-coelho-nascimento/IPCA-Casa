@@ -6,6 +6,7 @@ import { scrollToPageTop } from '../utils/scroll';
 export type NavTab =
   | 'visao-geral'
   | 'impacto-no-bolso'
+  | 'pix-ou-cartao'
   | 'ipca-oficial'
   | 'minha-cesta-familiar'
   | 'precos-e-historico'
@@ -86,6 +87,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const navItems = [
     { id: 'visao-geral' as NavTab, label: 'Visão geral', icon: 'grid_view' },
     { id: 'impacto-no-bolso' as NavTab, label: 'Impacto no seu Bolso', icon: 'payments', highlight: true },
+    { id: 'pix-ou-cartao' as NavTab, label: 'PIX OU CARTÃO?', icon: 'compare_arrows', highlight: true },
     { id: 'ipca-oficial' as NavTab, label: 'IPCA Oficial (IBGE)', icon: 'public' },
     { id: 'minha-cesta-familiar' as NavTab, label: modeCopy.basketNavLabel, icon: 'shopping_basket' },
     { id: 'precos-e-historico' as NavTab, label: 'Preços e histórico', icon: 'stacked_line_chart' },
@@ -146,7 +148,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {!collapsed && (
               <span className="text-[13px] truncate flex-1">{item.label}</span>
             )}
-            {!collapsed && item.highlight && !isActive && (
+            {!collapsed && item.id === 'impacto-no-bolso' && !isActive && (
               <span className="px-1.5 py-0.5 text-[9px] font-mono font-bold rounded bg-[#006a61] text-[#ffffff] uppercase tracking-wider shrink-0">
                 R$
               </span>
