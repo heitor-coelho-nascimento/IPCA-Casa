@@ -1514,17 +1514,19 @@ export class BillingService {
   ): Promise<BillingSnapshot> {
     const config = resolveAsaasConfig(this.env);
     const normalizedEmail = normalizeBillingEmail(authEmail);
-    if (normalizedEmail) {
-      await this.store.mapEmailToUid(normalizedEmail, uid).catch(() => undefined);
-    }
 
-    // 1) Sempre recupera automaticamente eventuais pagamentos confirmados pendentes na fila de recuperação
-    await this.recoverPendingPaymentsForUser(uid, normalizedEmail, 'snapshot_auto_recovery').catch(
-      () => undefined
-    );
+    // 1) Paraleliza mapeamento de e-mail e verificação da fila de recuperação de pagamentos
+    await Promise.all([
+      normalizedEmail
+        ? this.store.mapEmailToUid(normalizedEmail, uid).catch(() => undefined)
+        : Promise.resolve(),
+      this.recoverPendingPaymentsForUser(uid, normalizedEmail, 'snapshot_auto_recovery').catch(
+        () => undefined
+      ),
+    ]);
 
-    let subscription = await this.store.getUserSubscription(uid);
-    let [payments, orders] = await Promise.all([
+    let [subscription, payments, orders] = await Promise.all([
+      this.store.getUserSubscription(uid),
       this.store.listUserPayments(uid),
       this.store.listUserCheckoutOrders(uid),
     ]);
@@ -1546,8 +1548,8 @@ export class BillingService {
         this.autoReconcileLastAttemptMs.set(uid, nowMs);
         try {
           await this.reconcileUserSubscriptionInternal(uid, normalizedEmail || subscription?.userEmail);
-          subscription = await this.store.getUserSubscription(uid);
-          [payments, orders] = await Promise.all([
+          [subscription, payments, orders] = await Promise.all([
+            this.store.getUserSubscription(uid),
             this.store.listUserPayments(uid),
             this.store.listUserCheckoutOrders(uid),
           ]);
@@ -1572,7 +1574,8 @@ export class BillingService {
       }
     }
 
-    await this.auditSubscriptionConsistency(uid, subscription, payments).catch(() => undefined);
+    // Auditoria de consistência executa sem bloquear a resposta crítica de /api/billing/me
+    void this.auditSubscriptionConsistency(uid, subscription, payments).catch(() => undefined);
 
     const activeOrder =
       orders.find(
@@ -1615,9 +1618,10 @@ export class BillingService {
       );
     }
 
-    await this.store.mapEmailToUid(normalizedEmail, uid).catch(() => undefined);
-
-    const existingSub = await this.store.getUserSubscription(uid);
+    const [, existingSub] = await Promise.all([
+      this.store.mapEmailToUid(normalizedEmail, uid).catch(() => undefined),
+      this.store.getUserSubscription(uid),
+    ]);
     if (
       existingSub &&
       (existingSub.status === 'active' || existingSub.status === 'past_due_grace')
@@ -1628,8 +1632,10 @@ export class BillingService {
 
     const plan = COMMERCIAL_PLANS[input.planId];
     const nowIso = new Date().toISOString();
-    const userOrders = await this.store.listUserCheckoutOrders(uid);
-    const payments = await this.store.listUserPayments(uid);
+    const [userOrders, payments] = await Promise.all([
+      this.store.listUserCheckoutOrders(uid),
+      this.store.listUserPayments(uid),
+    ]);
 
     // 1) Se já existe cobrança pendente válida para o mesmo plano, retoma sem duplicar
     const openPending = userOrders.find(

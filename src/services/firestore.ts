@@ -12,6 +12,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -1493,12 +1494,41 @@ async function commitInChunks(ops: Array<(batch: WriteBatch) => void>): Promise<
 }
 
 const bootstrapInFlight = new Map<string, Promise<{ user: UserAccount; isNewUser: boolean }>>();
+const bootstrappedUserCache = new Map<
+  string,
+  { user: UserAccount; email: string; emailVerified: boolean; cachedAt: number }
+>();
+const termsAcceptedCache = new Map<string, boolean>();
+const BOOTSTRAP_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export function clearFirestoreSessionCache(): void {
+  bootstrapInFlight.clear();
+  bootstrappedUserCache.clear();
+  termsAcceptedCache.clear();
+}
 
 export class FirestoreService {
+  static clearSessionCache(): void {
+    clearFirestoreSessionCache();
+  }
+
   static async ensureUserBootstrapped(
     firebaseUser: User
   ): Promise<{ user: UserAccount; isNewUser: boolean }> {
     const uid = sanitizeFirestoreId(firebaseUser.uid, 'usr');
+    const normalizedEmail = (firebaseUser.email || '').trim().toLowerCase();
+    const emailVerified = Boolean(firebaseUser.emailVerified);
+
+    const cached = bootstrappedUserCache.get(uid);
+    if (
+      cached &&
+      Date.now() - cached.cachedAt < BOOTSTRAP_CACHE_TTL_MS &&
+      cached.email === normalizedEmail &&
+      cached.emailVerified === emailVerified
+    ) {
+      return { user: cached.user, isNewUser: false };
+    }
+
     const existingPromise = bootstrapInFlight.get(uid);
     if (existingPromise) {
       return existingPromise;
@@ -1509,7 +1539,14 @@ export class FirestoreService {
       let lastError: unknown = null;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
-          return await this.runBootstrap(firebaseUser, uid);
+          const result = await this.runBootstrap(firebaseUser, uid);
+          bootstrappedUserCache.set(uid, {
+            user: result.user,
+            email: normalizedEmail,
+            emailVerified,
+            cachedAt: Date.now(),
+          });
+          return result;
         } catch (err) {
           lastError = err;
           const msg = err instanceof Error ? err.message : String(err || '');
@@ -1567,17 +1604,26 @@ export class FirestoreService {
 
     const userDocRef = doc(db, 'users', uid);
     const privateDocRef = doc(db, 'users', uid, 'private', 'account');
+    const fallbackProfileId = sanitizeFirestoreId(`prof_${uid}`, 'prof');
+    const fallbackProfileRef = doc(db, 'users', uid, 'profiles', fallbackProfileId);
 
+    // Paraleliza leitura do documento raiz, PII isolada e perfil padrão em 1 único round-trip
     let userSnap;
+    let privSnap;
+    let fallbackProfSnap;
     try {
-      userSnap = await getDoc(userDocRef);
+      [userSnap, privSnap, fallbackProfSnap] = await Promise.all([
+        getDoc(userDocRef),
+        getDoc(privateDocRef).catch(() => null),
+        getDoc(fallbackProfileRef).catch(() => null),
+      ]);
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, `users/${uid}`);
     }
 
     if (!userSnap.exists()) {
-      const defaultProfileId = sanitizeFirestoreId(`prof_${uid}`, 'prof');
-      const profileDocRef = doc(db, 'users', uid, 'profiles', defaultProfileId);
+      const defaultProfileId = fallbackProfileId;
+      const profileDocRef = fallbackProfileRef;
 
       const batch = writeBatch(db);
       const userPublicPayload: Record<string, unknown> = {
@@ -1638,49 +1684,68 @@ export class FirestoreService {
 
     const existingData = userSnap.data();
     const defaultProfileId = sanitizeFirestoreId(
-      existingData.defaultProfileId || `prof_${uid}`,
+      existingData.defaultProfileId || fallbackProfileId,
       'prof'
     );
 
-    const updatePayload: Record<string, unknown> = {
-      displayName,
-      authProvider,
-      defaultProfileId,
-      updatedAt: serverTimestamp(),
-    };
-    if (avatarUrl) {
-      updatePayload.avatarUrl = avatarUrl;
+    const writeTasks: Array<Promise<unknown>> = [];
+
+    // Evita escrita redundante no documento raiz quando metadados não mudaram
+    const rootNeedsUpdate =
+      existingData.displayName !== displayName ||
+      existingData.authProvider !== authProvider ||
+      existingData.defaultProfileId !== defaultProfileId ||
+      (avatarUrl && existingData.avatarUrl !== avatarUrl);
+
+    if (rootNeedsUpdate) {
+      const updatePayload: Record<string, unknown> = {
+        displayName,
+        authProvider,
+        defaultProfileId,
+        updatedAt: serverTimestamp(),
+      };
+      if (avatarUrl) {
+        updatePayload.avatarUrl = avatarUrl;
+      }
+      writeTasks.push(
+        updateDoc(userDocRef, updatePayload).catch((error) =>
+          handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`)
+        )
+      );
     }
 
-    try {
-      await updateDoc(userDocRef, updatePayload);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
-    }
-
-    try {
-      const privSnap = await getDoc(privateDocRef);
-      if (!privSnap.exists()) {
-        await setDoc(privateDocRef, {
+    if (!privSnap || !privSnap.exists()) {
+      writeTasks.push(
+        setDoc(privateDocRef, {
           id: 'account',
           userId: uid,
           email,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
-      } else if (privSnap.data().email !== email) {
-        await updateDoc(privateDocRef, {
+        }).catch((error) =>
+          handleFirestoreError(error, OperationType.WRITE, `users/${uid}/private/account`)
+        )
+      );
+    } else if (privSnap.data().email !== email) {
+      writeTasks.push(
+        updateDoc(privateDocRef, {
           email,
           updatedAt: serverTimestamp(),
-        });
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `users/${uid}/private/account`);
+        }).catch((error) =>
+          handleFirestoreError(error, OperationType.WRITE, `users/${uid}/private/account`)
+        )
+      );
     }
 
-    try {
-      const defaultProfileRef = doc(db, 'users', uid, 'profiles', defaultProfileId);
-      const profSnap = await getDoc(defaultProfileRef);
+    const ensureDefaultProfile = async () => {
+      const defaultProfileRef =
+        defaultProfileId === fallbackProfileId
+          ? fallbackProfileRef
+          : doc(db!, 'users', uid, 'profiles', defaultProfileId);
+      const profSnap =
+        defaultProfileId === fallbackProfileId && fallbackProfSnap
+          ? fallbackProfSnap
+          : await getDoc(defaultProfileRef);
       if (!profSnap.exists()) {
         await setDoc(defaultProfileRef, {
           id: defaultProfileId,
@@ -1694,8 +1759,18 @@ export class FirestoreService {
           updatedAt: serverTimestamp(),
         });
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `users/${uid}/profiles/${defaultProfileId}`);
+    };
+
+    if (defaultProfileId !== fallbackProfileId || !fallbackProfSnap || !fallbackProfSnap.exists()) {
+      writeTasks.push(
+        ensureDefaultProfile().catch((error) =>
+          handleFirestoreError(error, OperationType.WRITE, `users/${uid}/profiles/${defaultProfileId}`)
+        )
+      );
+    }
+
+    if (writeTasks.length > 0) {
+      await Promise.all(writeTasks);
     }
 
     return {
@@ -1714,31 +1789,36 @@ export class FirestoreService {
     };
   }
 
-  static subscribeUserCollections(
+  /**
+   * Estágio C (Essencial): Assinaturas em tempo real apenas das coleções críticas
+   * para a renderização imediata do painel e do questionário (com limit defensivo).
+   */
+  static subscribeEssentialCollections(
     userId: string,
     handlers: {
       onProfiles: (profiles: FamilyProfile[]) => void;
       onBasketItems: (items: BasketItem[]) => void;
       onIncomeHistory: (records: IncomeRecord[]) => void;
-      onPriceHistory: (records: PriceRecord[]) => void;
       onConsumptionGroups: (groups: ConsumptionGroup[]) => void;
-      onStrategies: (strategies: {
-        plansA: SubstitutePlanA[];
-        plansB: EfficiencyPlanB[];
-        plansC: OpportunityPlanC[];
-        planC?: OpportunityPlanC;
-      }) => void;
-      onMonthlyClosures?: (closures: MonthlyClosure[]) => void;
+      onError?: (collectionName: string, error: unknown) => void;
     }
   ): () => void {
     if (!db) return () => {};
     const uid = sanitizeFirestoreId(userId, 'usr');
     const unsubs: Unsubscribe[] = [];
 
+    const reportSubError = (colName: string, path: string, error: unknown) => {
+      if (handlers.onError) {
+        handlers.onError(colName, error);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, path);
+    };
+
     const profilesPath = `users/${uid}/profiles`;
     unsubs.push(
       onSnapshot(
-        query(collection(db, profilesPath), where('userId', '==', uid)),
+        query(collection(db, profilesPath), where('userId', '==', uid), limit(25)),
         (snapshot) => {
           const profiles: FamilyProfile[] = snapshot.docs.map((d) => {
             const raw = d.data();
@@ -1801,14 +1881,14 @@ export class FirestoreService {
           });
           handlers.onProfiles(profiles);
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, profilesPath)
+        (error) => reportSubError('profiles', profilesPath, error)
       )
     );
 
     const basketPath = `users/${uid}/basketItems`;
     unsubs.push(
       onSnapshot(
-        query(collection(db, basketPath), where('userId', '==', uid)),
+        query(collection(db, basketPath), where('userId', '==', uid), limit(500)),
         (snapshot) => {
           const items: BasketItem[] = snapshot.docs.map((d) => {
             const raw = d.data();
@@ -1852,14 +1932,14 @@ export class FirestoreService {
           });
           handlers.onBasketItems(items);
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, basketPath)
+        (error) => reportSubError('basketItems', basketPath, error)
       )
     );
 
     const incomePath = `users/${uid}/incomeHistory`;
     unsubs.push(
       onSnapshot(
-        query(collection(db, incomePath), where('userId', '==', uid)),
+        query(collection(db, incomePath), where('userId', '==', uid), limit(240)),
         (snapshot) => {
           const records: IncomeRecord[] = snapshot.docs
             .map((d) => {
@@ -1896,14 +1976,81 @@ export class FirestoreService {
             .sort((a, b) => a.referenceDate.localeCompare(b.referenceDate));
           handlers.onIncomeHistory(records);
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, incomePath)
+        (error) => reportSubError('incomeHistory', incomePath, error)
       )
     );
+
+    const groupsPath = `users/${uid}/consumptionGroups`;
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, groupsPath), where('userId', '==', uid), limit(100)),
+        (snapshot) => {
+          const groups: ConsumptionGroup[] = snapshot.docs.map((d) => {
+            const raw = d.data();
+            return {
+              id: raw.id || d.id,
+              name: String(raw.name || ''),
+              description: String(raw.description || ''),
+              color: String(raw.color || '#000000'),
+              icon: String(raw.icon || 'category'),
+              profileMode: sanitizeProfileMode(raw.profileMode),
+              nationalWeightIBGE:
+                typeof raw.nationalWeightIBGE === 'number' ? raw.nationalWeightIBGE : undefined,
+              isCustom: typeof raw.isCustom === 'boolean' ? raw.isCustom : true,
+              active: typeof raw.active === 'boolean' ? raw.active : true,
+            };
+          });
+          handlers.onConsumptionGroups(groups);
+        },
+        (error) => reportSubError('consumptionGroups', groupsPath, error)
+      )
+    );
+
+    return () => {
+      for (const unsub of unsubs) {
+        try {
+          unsub();
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    };
+  }
+
+  /**
+   * Estágio D (Secundário / Assíncrono): Coleções analíticas pesadas
+   * carregadas em segundo plano sem bloquear a primeira tela do painel.
+   */
+  static subscribeSecondaryCollections(
+    userId: string,
+    handlers: {
+      onPriceHistory: (records: PriceRecord[]) => void;
+      onStrategies: (strategies: {
+        plansA: SubstitutePlanA[];
+        plansB: EfficiencyPlanB[];
+        plansC: OpportunityPlanC[];
+        planC?: OpportunityPlanC;
+      }) => void;
+      onMonthlyClosures?: (closures: MonthlyClosure[]) => void;
+      onError?: (collectionName: string, error: unknown) => void;
+    }
+  ): () => void {
+    if (!db) return () => {};
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const unsubs: Unsubscribe[] = [];
+
+    const reportSubError = (colName: string, path: string, error: unknown) => {
+      if (handlers.onError) {
+        handlers.onError(colName, error);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, path);
+    };
 
     const pricePath = `users/${uid}/priceHistory`;
     unsubs.push(
       onSnapshot(
-        query(collection(db, pricePath), where('userId', '==', uid)),
+        query(collection(db, pricePath), where('userId', '==', uid), limit(2000)),
         (snapshot) => {
           const records: PriceRecord[] = snapshot.docs
             .map((d) => {
@@ -1932,40 +2079,14 @@ export class FirestoreService {
             .sort((a, b) => a.referenceDate.localeCompare(b.referenceDate));
           handlers.onPriceHistory(records);
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, pricePath)
-      )
-    );
-
-    const groupsPath = `users/${uid}/consumptionGroups`;
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, groupsPath), where('userId', '==', uid)),
-        (snapshot) => {
-          const groups: ConsumptionGroup[] = snapshot.docs.map((d) => {
-            const raw = d.data();
-            return {
-              id: raw.id || d.id,
-              name: String(raw.name || ''),
-              description: String(raw.description || ''),
-              color: String(raw.color || '#000000'),
-              icon: String(raw.icon || 'category'),
-              profileMode: sanitizeProfileMode(raw.profileMode),
-              nationalWeightIBGE:
-                typeof raw.nationalWeightIBGE === 'number' ? raw.nationalWeightIBGE : undefined,
-              isCustom: typeof raw.isCustom === 'boolean' ? raw.isCustom : true,
-              active: typeof raw.active === 'boolean' ? raw.active : true,
-            };
-          });
-          handlers.onConsumptionGroups(groups);
-        },
-        (error) => handleFirestoreError(error, OperationType.LIST, groupsPath)
+        (error) => reportSubError('priceHistory', pricePath, error)
       )
     );
 
     const strategiesPath = `users/${uid}/strategies`;
     unsubs.push(
       onSnapshot(
-        query(collection(db, strategiesPath), where('userId', '==', uid)),
+        query(collection(db, strategiesPath), where('userId', '==', uid), limit(200)),
         (snapshot) => {
           const plansA: SubstitutePlanA[] = [];
           const plansB: EfficiencyPlanB[] = [];
@@ -2062,7 +2183,7 @@ export class FirestoreService {
 
           handlers.onStrategies({ plansA, plansB, plansC, planC: plansC[0] });
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, strategiesPath)
+        (error) => reportSubError('strategies', strategiesPath, error)
       )
     );
 
@@ -2070,7 +2191,7 @@ export class FirestoreService {
       const closuresPath = `users/${uid}/monthlyClosures`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, closuresPath), where('userId', '==', uid)),
+          query(collection(db, closuresPath), where('userId', '==', uid), limit(120)),
           (snapshot) => {
             const closures: MonthlyClosure[] = snapshot.docs
               .map((d) => {
@@ -2127,15 +2248,56 @@ export class FirestoreService {
               .sort((a, b) => a.monthKey.localeCompare(b.monthKey));
             handlers.onMonthlyClosures?.(closures);
           },
-          (error) => handleFirestoreError(error, OperationType.LIST, closuresPath)
+          (error) => reportSubError('monthlyClosures', closuresPath, error)
         )
       );
     }
 
     return () => {
       for (const unsub of unsubs) {
-        unsub();
+        try {
+          unsub();
+        } catch {
+          // ignore cleanup errors
+        }
       }
+    };
+  }
+
+  static subscribeUserCollections(
+    userId: string,
+    handlers: {
+      onProfiles: (profiles: FamilyProfile[]) => void;
+      onBasketItems: (items: BasketItem[]) => void;
+      onIncomeHistory: (records: IncomeRecord[]) => void;
+      onPriceHistory: (records: PriceRecord[]) => void;
+      onConsumptionGroups: (groups: ConsumptionGroup[]) => void;
+      onStrategies: (strategies: {
+        plansA: SubstitutePlanA[];
+        plansB: EfficiencyPlanB[];
+        plansC: OpportunityPlanC[];
+        planC?: OpportunityPlanC;
+      }) => void;
+      onMonthlyClosures?: (closures: MonthlyClosure[]) => void;
+      onError?: (collectionName: string, error: unknown) => void;
+    }
+  ): () => void {
+    const unsubEssential = this.subscribeEssentialCollections(userId, {
+      onProfiles: handlers.onProfiles,
+      onBasketItems: handlers.onBasketItems,
+      onIncomeHistory: handlers.onIncomeHistory,
+      onConsumptionGroups: handlers.onConsumptionGroups,
+      onError: handlers.onError,
+    });
+    const unsubSecondary = this.subscribeSecondaryCollections(userId, {
+      onPriceHistory: handlers.onPriceHistory,
+      onStrategies: handlers.onStrategies,
+      onMonthlyClosures: handlers.onMonthlyClosures,
+      onError: handlers.onError,
+    });
+    return () => {
+      unsubEssential();
+      unsubSecondary();
     };
   }
 
@@ -3260,6 +3422,7 @@ export class FirestoreService {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      termsAcceptedCache.set(`${uid}:${termsVersion}:${policyVersion}`, true);
       return {
         id: acceptanceId,
         userId: uid,
@@ -3280,7 +3443,9 @@ export class FirestoreService {
     const uid = sanitizeFirestoreId(userId, 'usr');
     const path = `users/${uid}/termsAcceptances`;
     try {
-      const snap = await getDocs(query(collection(db, path), where('userId', '==', uid)));
+      const snap = await getDocs(
+        query(collection(db, path), where('userId', '==', uid), limit(50))
+      );
       return snap.docs
         .map((d) => {
           const raw = d.data();
@@ -3309,14 +3474,23 @@ export class FirestoreService {
     policyVersion = POLICY_VERSION
   ): Promise<boolean> {
     if (!db) return true;
-    const records = await this.listTermsAcceptances(userId);
-    return records.some(
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const cacheKey = `${uid}:${termsVersion}:${policyVersion}`;
+    if (termsAcceptedCache.get(cacheKey) === true) {
+      return true;
+    }
+    const records = await this.listTermsAcceptances(uid);
+    const accepted = records.some(
       (r) =>
         r.acceptedTerms &&
         r.acceptedPrivacy &&
         r.termsVersion === termsVersion &&
         r.policyVersion === policyVersion
     );
+    if (accepted) {
+      termsAcceptedCache.set(cacheKey, true);
+    }
+    return accepted;
   }
 
   static async createPrivacyRequest(

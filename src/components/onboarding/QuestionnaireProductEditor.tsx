@@ -93,12 +93,12 @@ export const QuestionnaireProductEditor: React.FC<QuestionnaireProductEditorProp
           value={newUnit}
           onChange={(e) => setNewUnit(e.target.value)}
           placeholder="Unidade (kg, un, L)"
-          className="w-28 h-9 px-2.5 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30] bg-[#ffffff]"
+          className="w-full sm:w-28 h-10 sm:h-9 px-2.5 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30] bg-[#ffffff]"
         />
         <button
           type="button"
           onClick={handleAddCustomItem}
-          className="h-9 px-3.5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-semibold hover:bg-[#213145] transition-colors cursor-pointer shrink-0"
+          className="min-h-[40px] sm:min-h-0 sm:h-9 px-3.5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-semibold hover:bg-[#213145] transition-colors cursor-pointer shrink-0"
         >
           + Adicionar {itemLabelSingular}
         </button>
@@ -115,18 +115,18 @@ export const QuestionnaireProductEditor: React.FC<QuestionnaireProductEditorProp
               key={entry.id}
               className="p-3 rounded-xl border border-[#e5eeff] bg-[#ffffff] flex flex-col gap-2.5"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <div className="flex flex-wrap items-start sm:items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1 w-full sm:w-auto">
                   <input
                     type="text"
                     value={entry.name}
                     onChange={(e) => updateEntry(entry.id, { name: e.target.value })}
-                    className="h-8 px-2.5 rounded-md border border-[#c6c6cd] text-xs font-semibold text-[#0b1c30] min-w-[160px]"
+                    className="h-9 sm:h-8 px-2.5 rounded-md border border-[#c6c6cd] text-xs font-semibold text-[#0b1c30] w-full sm:w-auto sm:min-w-[160px] flex-1"
                   />
                   <select
                     value={entry.category}
                     onChange={(e) => updateEntry(entry.id, { category: e.target.value })}
-                    className="h-8 px-2 rounded-md border border-[#c6c6cd] text-xs text-[#45464d] bg-[#f8f9ff]"
+                    className="h-9 sm:h-8 px-2 rounded-md border border-[#c6c6cd] text-xs text-[#45464d] bg-[#f8f9ff] w-full sm:w-auto"
                   >
                     {categoryOptions.map((c) => (
                       <option key={c} value={c}>
@@ -143,13 +143,13 @@ export const QuestionnaireProductEditor: React.FC<QuestionnaireProductEditorProp
                   type="button"
                   onClick={() => removeEntry(entry.id)}
                   aria-label={`Remover ${entry.name}`}
-                  className="text-xs text-[#ba1a1a] hover:underline cursor-pointer shrink-0"
+                  className="text-xs text-[#ba1a1a] hover:underline cursor-pointer shrink-0 min-h-[32px] px-1"
                 >
                   Remover
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
                 <div className="flex flex-col gap-1">
                   <label className="text-[11px] font-mono text-[#76777d]">Qtd / mês</label>
                   <input
@@ -252,8 +252,8 @@ export const QuestionnaireProductEditor: React.FC<QuestionnaireProductEditorProp
               {(showSupplier || mode !== 'negocio') && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#f8f9ff]">
                   {showSupplier && (
-                    <div className="flex items-center gap-1.5 flex-1 min-w-[180px]">
-                      <span className="text-[11px] font-mono text-[#76777d]">Fornecedor:</span>
+                    <div className="flex items-center gap-1.5 flex-1 min-w-0 w-full sm:w-auto sm:min-w-[180px]">
+                      <span className="text-[11px] font-mono text-[#76777d] shrink-0">Fornecedor:</span>
                       <input
                         type="text"
                         list="onboarding-suppliers-datalist"
@@ -262,7 +262,7 @@ export const QuestionnaireProductEditor: React.FC<QuestionnaireProductEditorProp
                           updateEntry(entry.id, { supplierName: e.target.value })
                         }
                         placeholder="Opcional"
-                        className="h-7 px-2 rounded border border-[#c6c6cd] text-xs text-[#0b1c30] flex-1"
+                        className="h-8 sm:h-7 px-2 rounded border border-[#c6c6cd] text-xs text-[#0b1c30] flex-1 min-w-0"
                       />
                     </div>
                   )}

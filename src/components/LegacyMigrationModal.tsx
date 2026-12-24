@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { LegacyLocalBundle } from '../services/auth';
 import { UserAccount } from '../types';
 
@@ -23,6 +23,15 @@ export const LegacyMigrationModal: React.FC<LegacyMigrationModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [consentChecked, setConsentChecked] = useState(false);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !migrating) onPostpone();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, migrating, onPostpone]);
+
   if (!isOpen || !bundle || !targetUser || !bundle.hasFinancialData) return null;
 
   const handleMigrate = async () => {
@@ -43,15 +52,23 @@ export const LegacyMigrationModal: React.FC<LegacyMigrationModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b1c30]/60 backdrop-blur-sm p-4">
-      <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="legacy-migration-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !migrating) onPostpone();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b1c30]/60 backdrop-blur-sm p-3 sm:p-4"
+    >
+      <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full p-4 sm:p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-4 max-h-[90dvh] overflow-y-auto">
         <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#eff4ff]">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-[#dce9ff] text-[#497cff] flex items-center justify-center shrink-0">
               <span className="material-symbols-outlined text-[20px]">cloud_upload</span>
             </div>
-            <div>
-              <h3 className="text-base font-bold text-[#0b1c30]">
+            <div className="min-w-0">
+              <h3 id="legacy-migration-modal-title" className="text-base font-bold text-[#0b1c30] leading-snug">
                 Migração Segura de Registros Locais Antigos
               </h3>
               <span className="text-[11px] font-mono text-[#76777d]">
@@ -63,7 +80,8 @@ export const LegacyMigrationModal: React.FC<LegacyMigrationModalProps> = ({
             type="button"
             disabled={migrating}
             onClick={onPostpone}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] cursor-pointer disabled:opacity-40"
+            aria-label="Fechar janela de migração"
+            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] cursor-pointer shrink-0 disabled:opacity-40"
           >
             <span className="material-symbols-outlined text-[18px]">close</span>
           </button>
@@ -116,17 +134,17 @@ export const LegacyMigrationModal: React.FC<LegacyMigrationModalProps> = ({
             type="button"
             disabled={migrating}
             onClick={onDiscardLegacy}
-            className="h-9 px-3 rounded-lg border border-[#ffdad6] text-[#ba1a1a] hover:bg-[#ffdad6]/30 text-xs font-mono font-medium cursor-pointer disabled:opacity-40"
+            className="min-h-[44px] sm:h-9 px-3 rounded-lg border border-[#ffdad6] text-[#ba1a1a] hover:bg-[#ffdad6]/30 text-xs font-mono font-medium cursor-pointer disabled:opacity-40"
           >
             Descartar Dados Locais
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2">
             <button
               type="button"
               disabled={migrating}
               onClick={onPostpone}
-              className="h-9 px-3.5 rounded-lg bg-[#eff4ff] text-[#45464d] hover:bg-[#e5eeff] text-xs font-mono font-medium cursor-pointer disabled:opacity-40"
+              className="min-h-[44px] sm:h-9 px-3.5 rounded-lg bg-[#eff4ff] text-[#45464d] hover:bg-[#e5eeff] text-xs font-mono font-medium cursor-pointer disabled:opacity-40"
             >
               Decidir Depois
             </button>
@@ -134,7 +152,7 @@ export const LegacyMigrationModal: React.FC<LegacyMigrationModalProps> = ({
               type="button"
               disabled={!consentChecked || migrating}
               onClick={handleMigrate}
-              className="h-9 px-4 rounded-lg bg-[#006a61] text-[#ffffff] hover:bg-[#005049] text-xs font-mono font-semibold cursor-pointer disabled:opacity-40"
+              className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#006a61] text-[#ffffff] hover:bg-[#005049] text-xs font-mono font-semibold cursor-pointer disabled:opacity-40"
             >
               {migrating ? 'Migrando para Nuvem...' : 'Confirmar e Migrar'}
             </button>

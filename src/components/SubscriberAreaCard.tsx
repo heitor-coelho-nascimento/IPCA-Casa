@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   COMMERCIAL_PLANS,
   OVERDUE_GRACE_PERIOD_DAYS,
@@ -70,6 +70,20 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [penaltyPromptMsg, setPenaltyPromptMsg] = useState<string | null>(null);
   const [activePixPayment, setActivePixPayment] = useState<BillingPaymentRecord | null>(null);
+
+  useEffect(() => {
+    if (!activePixPayment && cancelModalMode === 'none') return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (activePixPayment) {
+        setActivePixPayment(null);
+      } else if (cancelModalMode !== 'none' && !canceling) {
+        setCancelModalMode('none');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activePixPayment, cancelModalMode, canceling]);
 
   if (isDemo) {
     return (
@@ -168,22 +182,22 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
       : 0;
 
   return (
-    <section className="bg-[#ffffff] rounded-2xl p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-6">
+    <section className="bg-[#ffffff] rounded-2xl p-4 sm:p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-5 sm:gap-6">
       {/* Cabeçalho */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#eff4ff]">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#eff4ff] flex items-center justify-center text-[#006a61]">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-[#eff4ff] flex items-center justify-center text-[#006a61] shrink-0">
             <span className="material-symbols-outlined text-[22px]">credit_card</span>
           </div>
-          <div>
-            <h2 className="text-lg font-bold text-[#0b1c30]">Área do Assinante & Faturamento</h2>
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-bold text-[#0b1c30]">Área do Assinante & Faturamento</h2>
             <p className="text-xs text-[#45464d]">
               Status da assinatura recorrente, progresso de ciclos, faturas e cancelamento via Asaas.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className={`px-2.5 py-1 rounded font-mono text-[11px] font-bold ${statusBadge.className}`}>
             {statusBadge.label}
           </span>
@@ -191,7 +205,7 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
             type="button"
             onClick={() => void onRefresh()}
             disabled={loading}
-            className="h-8 px-3 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-xs font-mono font-semibold text-[#0b1c30] cursor-pointer disabled:opacity-50"
+            className="min-h-[40px] sm:h-8 px-3 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-xs font-mono font-semibold text-[#0b1c30] cursor-pointer disabled:opacity-50"
           >
             {loading ? 'Atualizando...' : 'Recarregar'}
           </button>
@@ -373,7 +387,7 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                   type="button"
                   onClick={handleReconcileClick}
                   disabled={reconciling}
-                  className="h-9 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-mono font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  className="min-h-[40px] sm:h-9 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-mono font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <span
                     className={`material-symbols-outlined text-[16px] ${
@@ -395,7 +409,7 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                 <button
                   type="button"
                   onClick={() => onGoToCheckout(subscription.planId)}
-                  className="h-9 px-4 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer"
+                  className="min-h-[40px] sm:h-9 px-4 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer"
                 >
                   {effectiveStatus === 'pending_payment'
                     ? 'Trocar Forma de Pagamento / Finalizar'
@@ -414,7 +428,7 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                     setPenaltyPromptMsg(null);
                     setCancelModalMode('choose');
                   }}
-                  className="h-9 px-4 rounded-lg bg-[#ffdad6]/50 hover:bg-[#ffdad6] text-[#ba1a1a] text-xs font-mono font-semibold cursor-pointer"
+                  className="min-h-[40px] sm:h-9 px-4 rounded-lg bg-[#ffdad6]/50 hover:bg-[#ffdad6] text-[#ba1a1a] text-xs font-mono font-semibold cursor-pointer"
                 >
                   Gerenciar Cancelamento
                 </button>
@@ -429,8 +443,8 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
           <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-[#45464d]">
             Histórico de Faturas e Pagamentos
           </h3>
-          <div className="overflow-x-auto border border-[#eff4ff] rounded-xl">
-            <table className="w-full text-left border-collapse text-xs">
+          <div className="overflow-x-auto scroll-touch-x border border-[#eff4ff] rounded-xl">
+            <table className="w-full min-w-[580px] text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-[#f8f9ff] text-[#45464d] font-mono text-[11px] border-b border-[#eff4ff]">
                   <th className="py-2.5 px-3">Vencimento</th>
@@ -528,15 +542,18 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 bg-[#213145]/60 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setActivePixPayment(null);
+          }}
+          className="fixed inset-0 bg-[#213145]/60 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4"
         >
-          <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-4">
-            <div className="flex items-center justify-between pb-2 border-b border-[#eff4ff]">
+          <div className="bg-[#ffffff] rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#eff4ff]">
               <h3 className="text-sm font-bold text-[#0b1c30]">Pagamento Pix da Mensalidade</h3>
               <button
                 type="button"
                 onClick={() => setActivePixPayment(null)}
-                className="text-xs font-mono text-[#76777d] hover:text-[#0b1c30] cursor-pointer"
+                className="min-h-[36px] px-2.5 rounded-lg text-xs font-mono text-[#76777d] hover:text-[#0b1c30] hover:bg-[#eff4ff] cursor-pointer"
               >
                 Fechar ✕
               </button>
@@ -545,7 +562,7 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
               <img
                 src={`data:image/png;base64,${activePixPayment.pixEncodedImage}`}
                 alt="QR Code Pix"
-                className="w-48 h-48 mx-auto rounded-xl border border-[#dce9ff] p-2"
+                className="w-44 h-44 sm:w-48 sm:h-48 max-w-full mx-auto rounded-xl border border-[#dce9ff] p-2 object-contain"
               />
             )}
             {activePixPayment.pixPayload && (
@@ -555,14 +572,14 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                   readOnly
                   value={activePixPayment.pixPayload}
                   aria-label="Código Pix"
-                  className="h-9 px-3 rounded-lg border border-[#c6c6cd] font-mono text-[11px]"
+                  className="h-10 sm:h-9 px-3 rounded-lg border border-[#c6c6cd] font-mono text-[11px]"
                 />
                 <button
                   type="button"
                   onClick={() =>
                     void handleCopyText(activePixPayment.pixPayload || '', 'Código Pix')
                   }
-                  className="h-9 rounded-lg bg-[#000000] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer"
+                  className="min-h-[44px] sm:h-9 rounded-lg bg-[#000000] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer"
                 >
                   Copiar Pix Copia e Cola
                 </button>
@@ -577,10 +594,13 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 bg-[#213145]/60 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !canceling) setCancelModalMode('none');
+          }}
+          className="fixed inset-0 bg-[#213145]/60 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4"
         >
-          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[#eff4ff]">
+          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
               <h3 className="text-base font-bold text-[#0b1c30]">
                 {cancelModalMode === 'confirm_early_penalty'
                   ? 'Confirmar Multa Contratual (Plano Anual)'
@@ -588,8 +608,9 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
               </h3>
               <button
                 type="button"
+                disabled={canceling}
                 onClick={() => setCancelModalMode('none')}
-                className="text-xs font-mono text-[#76777d] hover:text-[#0b1c30] cursor-pointer"
+                className="min-h-[36px] px-2.5 rounded-lg text-xs font-mono text-[#76777d] hover:text-[#0b1c30] hover:bg-[#eff4ff] cursor-pointer disabled:opacity-50"
               >
                 Fechar ✕
               </button>
@@ -608,7 +629,7 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                     value={cancelReason}
                     onChange={(e) => setCancelReason(e.target.value)}
                     placeholder="Ex: Pausa temporária no acompanhamento"
-                    className="h-9 px-3 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30]"
+                    className="h-10 sm:h-9 px-3 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30]"
                   />
                 </label>
                 {cancelError && (
@@ -616,11 +637,11 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                     {cancelError}
                   </div>
                 )}
-                <div className="flex justify-end gap-2 pt-2">
+                <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
                   <button
                     type="button"
                     onClick={() => setCancelModalMode('none')}
-                    className="h-9 px-4 rounded-lg bg-[#eff4ff] text-[#0b1c30] text-xs font-semibold cursor-pointer"
+                    className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#eff4ff] text-[#0b1c30] text-xs font-semibold cursor-pointer"
                   >
                     Manter Assinatura
                   </button>
@@ -628,7 +649,7 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                     type="button"
                     disabled={canceling}
                     onClick={() => void executeCancel('immediate_or_early')}
-                    className="h-9 px-4 rounded-lg bg-[#ba1a1a] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer disabled:opacity-50"
+                    className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#ba1a1a] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer disabled:opacity-50"
                   >
                     {canceling ? 'Cancelando...' : 'Confirmar Cancelamento'}
                   </button>
@@ -653,7 +674,7 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                     type="button"
                     disabled={canceling}
                     onClick={() => void executeCancel('end_of_term')}
-                    className="self-start h-8 px-3.5 rounded-lg bg-[#006a61] text-[#ffffff] font-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                    className="self-stretch sm:self-start min-h-[40px] sm:h-8 px-3.5 rounded-lg bg-[#006a61] text-[#ffffff] font-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                   >
                     {canceling ? 'Salvando...' : 'Não renovar ao final dos 12 meses'}
                   </button>
@@ -670,7 +691,7 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                     type="button"
                     disabled={canceling}
                     onClick={() => void executeCancel('immediate_or_early', false)}
-                    className="self-start h-8 px-3.5 rounded-lg bg-[#ba1a1a] text-[#ffffff] font-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                    className="self-stretch sm:self-start min-h-[40px] sm:h-8 px-3.5 rounded-lg bg-[#ba1a1a] text-[#ffffff] font-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                   >
                     {canceling ? 'Consultando regra...' : 'Solicitar Rescisão Antecipada'}
                   </button>
@@ -694,11 +715,11 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                     {cancelError}
                   </div>
                 )}
-                <div className="flex justify-end gap-2">
+                <div className="flex flex-col-reverse sm:flex-row justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => setCancelModalMode('choose')}
-                    className="h-9 px-4 rounded-lg bg-[#eff4ff] text-[#0b1c30] text-xs font-semibold cursor-pointer"
+                    className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#eff4ff] text-[#0b1c30] text-xs font-semibold cursor-pointer"
                   >
                     Voltar
                   </button>
@@ -706,7 +727,7 @@ export const SubscriberAreaCard: React.FC<SubscriberAreaCardProps> = ({
                     type="button"
                     disabled={canceling}
                     onClick={() => void executeCancel('immediate_or_early', true)}
-                    className="h-9 px-4 rounded-lg bg-[#ba1a1a] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer disabled:opacity-50"
+                    className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#ba1a1a] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer disabled:opacity-50"
                   >
                     {canceling ? 'Processando...' : 'Confirmar Rescisão e Interromper Cobranças'}
                   </button>

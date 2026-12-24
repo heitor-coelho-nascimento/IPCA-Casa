@@ -16,7 +16,7 @@ export const MethodologyPublicPage: React.FC<MethodologyPublicPageProps> = ({
   };
 
   return (
-    <main className="max-w-[1200px] mx-auto w-full px-6 lg:px-12 py-12 flex flex-col gap-10">
+    <main className="max-w-[1200px] mx-auto w-full px-4 sm:px-6 lg:px-12 py-8 sm:py-12 flex flex-col gap-8 sm:gap-10">
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs font-mono text-[#76777d]">
         <a href="/" onClick={(e) => handleLink(e, '/')} className="hover:text-[#0b1c30] underline">
           Início
@@ -29,10 +29,10 @@ export const MethodologyPublicPage: React.FC<MethodologyPublicPageProps> = ({
         <span className="font-mono text-xs uppercase tracking-wider font-bold text-[#497cff]">
           Fundamentação Econométrica e Estatística
         </span>
-        <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold text-[#0b1c30] tracking-tight leading-tight">
+        <h1 className="text-[clamp(1.75rem,5vw,3rem)] font-extrabold text-[#0b1c30] tracking-tight leading-tight">
           Metodologia do IPCA-Casa: Índice de Laspeyres e Poder de Compra
         </h1>
-        <p className="text-base text-[#45464d] leading-relaxed">
+        <p className="text-sm sm:text-base text-[#45464d] leading-relaxed">
           Todas as análises exibidas pelo IPCA-Casa seguem fórmulas econométricas auditáveis. Não aplicamos pesos arbitrários nem aproximações obscuras: cada indicador deriva diretamente dos preços e gastos cadastrados na cesta do domicílio.
         </p>
       </header>
@@ -123,7 +123,7 @@ export const MethodologyPublicPage: React.FC<MethodologyPublicPageProps> = ({
           <a
             href="/ipca-oficial"
             onClick={(e) => handleLink(e, '/ipca-oficial')}
-            className="px-4 py-2 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] transition-colors"
+            className="min-h-[44px] inline-flex items-center px-4 py-2.5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] transition-colors"
           >
             Consultar IPCA Oficial Atualizado
           </a>
@@ -131,14 +131,14 @@ export const MethodologyPublicPage: React.FC<MethodologyPublicPageProps> = ({
             href="https://www.ibge.gov.br/estatisticas/economicas/precos-e-custos/9256-ipca.html"
             target="_blank"
             rel="noopener noreferrer"
-            className="px-4 py-2 rounded-lg bg-[#ffffff] text-[#0b1c30] border border-[#c6c6cd] hover:bg-[#f8f9ff] transition-colors"
+            className="min-h-[44px] inline-flex items-center px-4 py-2.5 rounded-lg bg-[#ffffff] text-[#0b1c30] border border-[#c6c6cd] hover:bg-[#f8f9ff] transition-colors"
           >
             Página Oficial IPCA / IBGE ↗
           </a>
           <button
             type="button"
             onClick={onOpenRegister}
-            className="px-4 py-2 rounded-lg bg-[#ffffff] text-[#006a61] border border-[#006a61]/30 hover:bg-[#86f2e4]/20 transition-colors cursor-pointer"
+            className="min-h-[44px] px-4 py-2.5 rounded-lg bg-[#ffffff] text-[#006a61] border border-[#006a61]/30 hover:bg-[#86f2e4]/20 transition-colors cursor-pointer"
           >
             Criar Conta e Aplicar no Meu Orçamento
           </button>

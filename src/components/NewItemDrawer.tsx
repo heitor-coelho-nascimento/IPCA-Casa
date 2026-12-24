@@ -156,6 +156,17 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
     setSaving(false);
   }, [editingItem, isOpen, propGroups, modeCopy.mode]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !saving) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, saving, onClose]);
+
   // Multiplicador centralizado em src/services/units.ts (convenção explícita de 30 dias e ÷ 12 para anual)
   const freqInfo = frequencyToMonthlyMultiplier(frequency);
 
@@ -271,12 +282,20 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-[#0b1c30]/50 backdrop-blur-xs z-50 transition-opacity duration-300 flex justify-end">
-      <div className="h-full w-full max-w-lg bg-[#ffffff] shadow-2xl flex flex-col justify-between overflow-hidden animate-in slide-in-from-right duration-200">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={editingItem ? 'Editar item da cesta' : 'Novo item da cesta'}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
+      className="fixed inset-0 bg-[#0b1c30]/50 backdrop-blur-xs z-50 transition-opacity duration-300 flex justify-end"
+    >
+      <div className="h-full h-[100dvh] w-full max-w-lg bg-[#ffffff] shadow-2xl flex flex-col justify-between overflow-hidden animate-in slide-in-from-right duration-200">
         {/* Drawer Header */}
-        <div className="p-6 bg-[#eff4ff] flex items-center justify-between border-b border-[#e5eeff]">
-          <div className="flex flex-col">
-            <span className="text-xl font-bold text-[#0b1c30]">
+        <div className="p-4 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] bg-[#eff4ff] flex items-center justify-between gap-3 border-b border-[#e5eeff]">
+          <div className="flex flex-col min-w-0">
+            <span className="text-lg sm:text-xl font-bold text-[#0b1c30]">
               {editingItem
                 ? isBiz
                   ? 'Editar Insumo ou Custo'
@@ -295,7 +314,9 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#dce9ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
+            disabled={saving}
+            aria-label="Fechar formulário de item"
+            className="w-10 h-10 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#dce9ff] hover:text-[#0b1c30] transition-colors cursor-pointer shrink-0 disabled:opacity-50"
             type="button"
           >
             <span className="material-symbols-outlined text-[20px]">close</span>
@@ -303,7 +324,7 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
         </div>
 
         {/* Drawer Body */}
-        <form id="itemDrawerForm" onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
+        <form id="itemDrawerForm" onSubmit={handleSubmit} className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 flex flex-col gap-4">
           {errorMsg && (
             <div className="p-3 bg-[#ffdad6] text-[#ba1a1a] rounded-lg text-xs font-semibold flex items-center gap-2">
               <span className="material-symbols-outlined text-[18px]">error</span>
@@ -316,11 +337,11 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
             <label className="font-mono text-xs font-semibold text-[#0b1c30] uppercase tracking-wider">
               Como você prefere informar?
             </label>
-            <div className="grid grid-cols-2 gap-2 bg-[#eff4ff] p-1 rounded-xl">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2 bg-[#eff4ff] p-1 rounded-xl">
               <button
                 type="button"
                 onClick={() => setEntryMode('consumo')}
-                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                className={`min-h-[40px] sm:min-h-0 py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                   entryMode === 'consumo'
                     ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm'
                     : 'text-[#45464d] hover:text-[#0b1c30]'
@@ -334,7 +355,7 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setEntryMode('fixo')}
-                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                className={`min-h-[40px] sm:min-h-0 py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                   entryMode === 'fixo'
                     ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm'
                     : 'text-[#45464d] hover:text-[#0b1c30]'
@@ -655,11 +676,11 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
             <label className="font-mono text-xs font-semibold text-[#0b1c30] uppercase tracking-wider">
               {isBiz ? 'Importância na operação' : 'Importância no seu orçamento'}
             </label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setClassification('Essencial')}
-                className={`py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
+                className={`min-h-[40px] sm:min-h-0 py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
                   classification === 'Essencial'
                     ? 'border-[#006a61] bg-[#86f2e4]/20 text-[#006a61] font-bold'
                     : 'border-[#c6c6cd]/30 bg-[#eff4ff] text-[#45464d]'
@@ -677,7 +698,7 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setClassification('Supérfluo')}
-                className={`py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
+                className={`min-h-[40px] sm:min-h-0 py-2 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
                   classification === 'Supérfluo'
                     ? 'border-[#497cff] bg-[#dce9ff]/40 text-[#497cff] font-bold'
                     : 'border-[#c6c6cd]/30 bg-[#eff4ff] text-[#45464d]'
@@ -700,7 +721,7 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
             <button
               type="button"
               onClick={() => setShowAdvanced(!showAdvanced)}
-              className="text-xs font-semibold text-[#45464d] hover:text-[#0b1c30] flex items-center gap-1 cursor-pointer py-1"
+              className="min-h-[36px] text-xs font-semibold text-[#45464d] hover:text-[#0b1c30] flex items-center gap-1 cursor-pointer py-1"
             >
               <span className="material-symbols-outlined text-[18px]">
                 {showAdvanced ? 'expand_less' : 'tune'}
@@ -714,14 +735,14 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
                   <label className="font-mono text-xs font-semibold text-[#0b1c30] uppercase tracking-wider">
                     Período de Comparação
                   </label>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
                       <span className="text-[10px] text-[#76777d] block font-mono">Data Anterior:</span>
                       <input
                         type="date"
                         value={oldPriceDate}
                         onChange={(e) => setOldPriceDate(e.target.value)}
-                        className="w-full h-9 px-2 bg-[#ffffff] rounded-lg text-[#0b1c30] text-xs font-mono border border-[#c6c6cd]/30"
+                        className="w-full h-10 sm:h-9 px-2 bg-[#ffffff] rounded-lg text-[#0b1c30] text-xs font-mono border border-[#c6c6cd]/30"
                       />
                     </div>
                     <div>
@@ -730,7 +751,7 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
                         type="date"
                         value={currentPriceDate}
                         onChange={(e) => setCurrentPriceDate(e.target.value)}
-                        className="w-full h-9 px-2 bg-[#ffffff] rounded-lg text-[#0b1c30] text-xs font-mono border border-[#c6c6cd]/30"
+                        className="w-full h-10 sm:h-9 px-2 bg-[#ffffff] rounded-lg text-[#0b1c30] text-xs font-mono border border-[#c6c6cd]/30"
                       />
                     </div>
                   </div>
@@ -760,11 +781,11 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
         </form>
 
         {/* Drawer Footer Actions */}
-        <div className="p-6 bg-[#eff4ff] flex items-center justify-end gap-3 border-t border-[#e5eeff]">
+        <div className="p-4 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] bg-[#eff4ff] flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 sm:gap-3 border-t border-[#e5eeff]">
           <button
             type="button"
             onClick={onClose}
-            className="h-10 px-4 rounded-lg text-[#45464d] hover:bg-[#e5eeff] hover:text-[#0b1c30] text-sm font-medium transition-colors cursor-pointer"
+            className="min-h-[44px] sm:h-10 px-4 rounded-lg text-[#45464d] hover:bg-[#e5eeff] hover:text-[#0b1c30] text-sm font-medium transition-colors cursor-pointer"
           >
             Cancelar
           </button>
@@ -772,7 +793,7 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
             type="submit"
             form="itemDrawerForm"
             disabled={saving}
-            className="h-10 px-6 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-sm font-semibold shadow-md transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            className="min-h-[44px] sm:h-10 px-6 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-sm font-semibold shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-[18px]">{saving ? 'sync' : 'check'}</span>
             <span>{saving ? 'Salvando...' : editingItem ? 'Atualizar Item' : 'Salvar na Cesta'}</span>

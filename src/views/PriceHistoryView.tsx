@@ -127,6 +127,19 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
   // Confirmação de Exclusão
   const [recordToDelete, setRecordToDelete] = useState<PriceHistory | null>(null);
 
+  useEffect(() => {
+    if (!isPriceModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSavingRecord) {
+        setIsPriceModalOpen(false);
+        setEditingRecord(null);
+        setModalError(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isPriceModalOpen, isSavingRecord]);
+
   const handleSelectItem = (id: string) => {
     setSelectedItemId(id);
     const item = calculatedItems.find((i) => i.id === id);
@@ -322,16 +335,16 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
       : selectedItem?.currentPrice || 0;
 
   return (
-    <div className="flex flex-col w-full px-6 lg:px-12 py-8 max-w-[1440px] mx-auto gap-8">
+    <div className="flex flex-col w-full px-4 sm:px-6 lg:px-12 py-6 sm:py-8 max-w-[1440px] mx-auto gap-6 sm:gap-8">
       {/* Sub-Header / Demo Warning */}
       <div className="p-3 bg-[#eff4ff] rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border border-[#e5eeff]">
         <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-[#006a61] animate-pulse" />
+          <span className="w-2 h-2 rounded-full bg-[#006a61] animate-pulse shrink-0" />
           <span className="font-mono text-xs uppercase tracking-wider text-[#45464d] font-semibold">
             {isDemo ? 'Histórico Demonstrativo de Exemplo' : `Série Temporal Auditada • ${modeCopy.badgeLabel}`}
           </span>
         </div>
-        <div className="flex items-center gap-4 text-xs font-mono text-[#45464d]">
+        <div className="flex items-center gap-3 text-xs font-mono text-[#45464d] flex-wrap">
           <span className="material-symbols-outlined text-[16px] text-[#006a61]">history_edu</span>
           <span>Rastreabilidade de Cotações: Ativa</span>
           <span className="hidden md:inline">•</span>
@@ -346,7 +359,7 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
             <span className="material-symbols-outlined text-[18px]">timeline</span>
             <span>Rastreabilidade de Preços & Cotações</span>
           </div>
-          <h1 className="text-3xl font-bold text-[#0b1c30] tracking-tight mt-1">
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#0b1c30] tracking-tight mt-1">
             Histórico de Preços
           </h1>
           <p className="text-xs text-[#45464d] mt-1 max-w-2xl">
@@ -358,7 +371,7 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
           type="button"
           onClick={openNewRecordModal}
           disabled={!selectedItem}
-          className="h-10 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all shadow-sm flex items-center gap-2 cursor-pointer shrink-0 disabled:opacity-50"
+          className="min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer shrink-0 disabled:opacity-50 w-full sm:w-auto"
         >
           <span className="material-symbols-outlined text-[18px]">add_chart</span>
           <span>Registrar Nova Cotação</span>
@@ -445,8 +458,8 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
           {selectedItem ? (
             <>
               {/* Highlight KPI Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                <div className="bg-[#ffffff] rounded-xl p-4 shadow-sm border border-[#eff4ff] flex flex-col">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="bg-[#ffffff] rounded-xl p-4 shadow-sm border border-[#eff4ff] flex flex-col min-w-0">
                   <span className="font-mono text-xs text-[#45464d]">Preço Atual</span>
                   <span className="text-xl font-bold font-mono text-[#0b1c30] mt-1">
                     R$ {formatMoneyBR(selectedItem.currentPrice)}
@@ -500,7 +513,7 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
               </div>
 
               {/* Price Timeline Visual */}
-              <div className="bg-[#ffffff] rounded-xl p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4 min-w-0">
+              <div className="bg-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4 min-w-0">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <h3 className="text-base font-bold text-[#0b1c30]">
@@ -556,7 +569,7 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
                         : 'Nenhuma cotação histórica registrada ainda. Use "Registrar Nova Cotação" para construir a linha do tempo.'}
                     </div>
                   ) : (
-                    <div className="w-full min-w-0 overflow-x-auto pb-1 relative z-10">
+                    <div className="w-full min-w-0 overflow-x-auto scroll-touch-x pb-1 relative z-10">
                       <div className="min-w-full w-max min-h-[156px] flex items-end justify-around gap-4 sm:gap-5 px-2 sm:px-4 pt-4 pb-2">
                         {comparableEntries.map((entry, idx) => {
                           const spread = maxPrice - minPrice;
@@ -598,8 +611,8 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
                 </div>
 
                 {/* Detailed Table of Records */}
-                <div className="mt-2 overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
+                <div className="mt-2 overflow-x-auto scroll-touch-x rounded-xl border border-[#eff4ff]">
+                  <table className="w-full min-w-[680px] text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-[#eff4ff] text-[#45464d] font-mono uppercase tracking-wider">
                         <th className="py-2.5 px-4 font-semibold">Data da Cotação</th>
@@ -685,16 +698,18 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => openEditRecordModal(record)}
-                                    className="w-7 h-7 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
+                                    className="w-10 h-10 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
                                     title="Editar cotação"
+                                    aria-label="Editar cotação"
                                   >
                                     <span className="material-symbols-outlined text-[16px]">edit</span>
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => setRecordToDelete(record)}
-                                    className="w-7 h-7 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] transition-colors cursor-pointer"
+                                    className="w-10 h-10 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] transition-colors cursor-pointer"
                                     title="Excluir cotação"
+                                    aria-label="Excluir cotação"
                                   >
                                     <span className="material-symbols-outlined text-[16px]">delete</span>
                                   </button>
@@ -721,14 +736,26 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
 
       {/* Modal Adicionar / Editar Cotação */}
       {isPriceModalOpen && selectedItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="bg-[#ffffff] rounded-2xl p-6 max-w-md w-full shadow-2xl flex flex-col gap-4 border border-[#eff4ff]">
-            <div className="flex items-center justify-between pb-3 border-b border-[#eff4ff]">
-              <div>
-                <h3 className="text-base font-bold text-[#0b1c30]">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="price-history-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingRecord) {
+              setIsPriceModalOpen(false);
+              setEditingRecord(null);
+              setModalError(null);
+            }
+          }}
+        >
+          <div className="bg-[#ffffff] rounded-2xl p-4 sm:p-6 max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl flex flex-col gap-4 border border-[#eff4ff]">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
+              <div className="min-w-0">
+                <h3 id="price-history-modal-title" className="text-base font-bold text-[#0b1c30]">
                   {editingRecord ? 'Editar Cotação Histórica' : 'Registrar Nova Cotação'}
                 </h3>
-                <p className="text-xs text-[#45464d]">
+                <p className="text-xs text-[#45464d] truncate">
                   Item: <strong className="text-[#0b1c30]">{selectedItem.name}</strong>
                 </p>
               </div>
@@ -739,7 +766,8 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
                   setEditingRecord(null);
                   setModalError(null);
                 }}
-                className="w-8 h-8 rounded-lg hover:bg-[#eff4ff] flex items-center justify-center text-[#76777d] cursor-pointer"
+                aria-label="Fechar janela"
+                className="w-11 h-11 sm:w-8 sm:h-8 rounded-lg hover:bg-[#eff4ff] flex items-center justify-center text-[#76777d] cursor-pointer shrink-0"
               >
                 <span className="material-symbols-outlined text-[20px]">close</span>
               </button>
@@ -752,7 +780,7 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
             )}
 
             <form onSubmit={handleSavePrice} className="flex flex-col gap-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1.5">
                   <label className="font-mono text-xs text-[#45464d] uppercase tracking-wider font-semibold">
                     Preço Pago (R$)
@@ -782,7 +810,7 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1.5">
                   <label className="font-mono text-xs text-[#45464d] uppercase tracking-wider font-semibold">
                     Tamanho da Embalagem
@@ -862,7 +890,7 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#eff4ff]">
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 sm:gap-3 pt-3 border-t border-[#eff4ff]">
                 <button
                   type="button"
                   onClick={() => {
@@ -870,14 +898,14 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
                     setEditingRecord(null);
                     setModalError(null);
                   }}
-                  className="h-9 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] font-mono text-xs font-semibold cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] font-mono text-xs font-semibold cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingRecord}
-                  className="h-9 px-5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] font-mono text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-60"
+                  className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] font-mono text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-60"
                 >
                   {isSavingRecord
                     ? 'Salvando...'

@@ -31,25 +31,25 @@ export const DemoReadOnlyModal: React.FC<DemoReadOnlyModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="demo-readonly-modal-title"
-      className="fixed inset-0 z-50 bg-[#0b1c30]/55 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[#0b1c30]/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-[#ffffff] rounded-2xl border border-[#dce9ff] shadow-2xl p-6 flex flex-col gap-5"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#ffffff] rounded-2xl border border-[#dce9ff] shadow-2xl p-5 sm:p-6 flex flex-col gap-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <div className="w-11 h-11 rounded-xl bg-[#eff4ff] border border-[#dce9ff] text-[#006a61] flex items-center justify-center text-xl shrink-0">
               🔒
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="text-[11px] font-mono uppercase tracking-wider font-bold text-[#006a61]">
                 Ambiente de Demonstração
               </div>
               <h2
                 id="demo-readonly-modal-title"
-                className="text-lg font-bold text-[#0b1c30] leading-snug"
+                className="text-base sm:text-lg font-bold text-[#0b1c30] leading-snug"
               >
                 Alterações bloqueadas no modo demo
               </h2>
@@ -59,7 +59,7 @@ export const DemoReadOnlyModal: React.FC<DemoReadOnlyModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Fechar aviso"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
+            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer shrink-0"
           >
             <span className="material-symbols-outlined text-[18px]">close</span>
           </button>
@@ -80,14 +80,14 @@ export const DemoReadOnlyModal: React.FC<DemoReadOnlyModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="h-10 px-4 rounded-xl bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-sm font-semibold transition-colors cursor-pointer"
+            className="min-h-[44px] sm:h-10 px-4 rounded-xl bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-sm font-semibold transition-colors cursor-pointer"
           >
             Continuar explorando
           </button>
           <button
             type="button"
             onClick={onExplorePlans}
-            className="h-10 px-5 rounded-xl bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-sm font-semibold transition-colors shadow-xs cursor-pointer"
+            className="min-h-[44px] sm:h-10 px-5 rounded-xl bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-sm font-semibold transition-colors shadow-xs cursor-pointer"
           >
             Conhecer planos
           </button>

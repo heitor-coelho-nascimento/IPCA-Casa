@@ -46,6 +46,15 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
     }
   }, [propGroups, isOpen, modeCopy.mode]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !saving) onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, saving, onClose]);
+
   if (!isOpen) return null;
 
   const handleStartEdit = (group: ConsumptionGroup) => {
@@ -160,14 +169,24 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      <div className="bg-[#ffffff] rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-6 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between pb-3 border-b border-[#eff4ff]">
-          <div className="flex items-center gap-2.5">
-            <span className="material-symbols-outlined text-[24px] text-[#006a61]">category</span>
-            <div>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="category-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4 backdrop-blur-xs"
+    >
+      <div className="bg-[#ffffff] rounded-2xl max-w-2xl w-full p-4 sm:p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-5 sm:gap-6 max-h-[90dvh] overflow-y-auto">
+        <div className="flex items-start sm:items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <span className="material-symbols-outlined text-[24px] text-[#006a61] shrink-0">category</span>
+            <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-base font-bold text-[#0b1c30]">Gerenciador de Grupos e Categorias</h3>
+                <h3 id="category-modal-title" className="text-base font-bold text-[#0b1c30]">
+                  Gerenciador de Grupos e Categorias
+                </h3>
                 <span className="px-2 py-0.5 rounded bg-[#eff4ff] text-[10px] font-mono font-semibold text-[#006a61]">
                   {modeCopy.badgeLabel}
                 </span>
@@ -177,8 +196,10 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] cursor-pointer"
+            aria-label="Fechar gerenciador de categorias"
+            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] cursor-pointer shrink-0 disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-[20px]">close</span>
           </button>
@@ -269,14 +290,14 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
           </span>
           <div className="divide-y divide-[#eff4ff] border border-[#eff4ff] rounded-xl overflow-hidden max-h-64 overflow-y-auto">
             {groups.map((grp) => (
-              <div key={grp.id} className="p-3 flex items-center justify-between hover:bg-[#eff4ff]/40 transition-colors">
-                <div className="flex items-center gap-3">
+              <div key={grp.id} className="p-3 flex items-center justify-between gap-2 hover:bg-[#eff4ff]/40 transition-colors">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
                   <div className="w-4 h-4 rounded-full shrink-0" style={{ backgroundColor: grp.color || '#565e74' }} />
-                  <div className="flex flex-col">
-                    <span className="text-xs font-semibold text-[#0b1c30]">
+                  <div className="flex flex-col min-w-0 flex-1">
+                    <span className="text-xs font-semibold text-[#0b1c30] break-words">
                       {grp.name} {grp.isCustom && <span className="font-mono text-[10px] text-[#006a61] bg-[#86f2e4]/30 px-1.5 py-0.2 rounded font-normal">Personalizada</span>}
                     </span>
-                    <span className="text-[11px] text-[#76777d] truncate max-w-sm">{grp.description}</span>
+                    <span className="text-[11px] text-[#76777d] truncate">{grp.description}</span>
                   </div>
                 </div>
 
@@ -284,7 +305,8 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleStartEdit(grp)}
-                    className="w-7 h-7 rounded flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] cursor-pointer"
+                    aria-label={`Editar categoria ${grp.name}`}
+                    className="w-9 h-9 sm:w-7 sm:h-7 rounded flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] cursor-pointer"
                     title="Editar nome ou descrição"
                   >
                     <span className="material-symbols-outlined text-[16px]">edit</span>
@@ -293,7 +315,8 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleDeleteGroup(grp.id)}
-                      className="w-7 h-7 rounded flex items-center justify-center text-[#ba1a1a] hover:bg-[#ffdad6] cursor-pointer"
+                      aria-label={`Excluir categoria ${grp.name}`}
+                      className="w-9 h-9 sm:w-7 sm:h-7 rounded flex items-center justify-center text-[#ba1a1a] hover:bg-[#ffdad6] cursor-pointer"
                       title="Excluir categoria"
                     >
                       <span className="material-symbols-outlined text-[16px]">delete</span>
@@ -305,19 +328,19 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#eff4ff] flex-wrap">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-[#eff4ff]">
           <button
             type="button"
             disabled={saving}
             onClick={handleRestoreDefaultsClick}
-            className="h-9 px-3 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#45464d] text-xs font-mono font-medium cursor-pointer disabled:opacity-50"
+            className="min-h-[42px] sm:h-9 px-3 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#45464d] text-xs font-mono font-medium cursor-pointer disabled:opacity-50"
           >
             Restaurar Categorias Padrão ({modeCopy.shortTitle})
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="h-9 px-5 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-semibold cursor-pointer"
+            className="min-h-[42px] sm:h-9 px-5 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-semibold cursor-pointer"
           >
             Fechar
           </button>

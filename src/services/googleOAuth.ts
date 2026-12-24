@@ -29,13 +29,47 @@ export async function startGoogleOAuthPopup(): Promise<GoogleLoginResult> {
       };
     }
 
-    const { FirestoreService } = await import('./firestore');
-    const { user, isNewUser } = await FirestoreService.ensureUserBootstrapped(firebaseUser);
-    return {
-      success: true,
-      session: { user },
-      isNewUser,
+    const nowIso = new Date().toISOString();
+    const fallbackEmail = firebaseUser.email.trim().toLowerCase();
+    const fallbackUser = {
+      id: firebaseUser.uid,
+      email: fallbackEmail,
+      displayName: firebaseUser.displayName?.trim() || fallbackEmail.split('@')[0] || 'Usuário',
+      avatarUrl:
+        typeof firebaseUser.photoURL === 'string' && firebaseUser.photoURL.trim().startsWith('https://')
+          ? firebaseUser.photoURL.trim()
+          : undefined,
+      authProvider: 'google' as const,
+      emailVerified: true,
+      createdAt: nowIso,
+      lastLoginAt: nowIso,
+      profileId: `prof_${firebaseUser.uid}`,
     };
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const { user, isNewUser } = await Promise.race([
+        import('./firestore').then(({ FirestoreService }) =>
+          FirestoreService.ensureUserBootstrapped(firebaseUser)
+        ),
+        new Promise<{ user: typeof fallbackUser; isNewUser: boolean }>((resolve) => {
+          timer = setTimeout(() => resolve({ user: fallbackUser, isNewUser: false }), 8000);
+        }),
+      ]);
+      return {
+        success: true,
+        session: { user },
+        isNewUser,
+      };
+    } catch {
+      return {
+        success: true,
+        session: { user: fallbackUser },
+        isNewUser: false,
+      };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
   } catch (err) {
     return {
       success: false,

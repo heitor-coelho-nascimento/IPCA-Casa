@@ -42,6 +42,15 @@ export const QuickPriceModal: React.FC<QuickPriceModalProps> = ({
     setSaving(false);
   }, [isOpen, items]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !saving) onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, saving, onClose]);
+
   if (!isOpen) return null;
 
   const currentItem = items.find((i) => i.id === selectedItemId) || items[0];
@@ -77,23 +86,35 @@ export const QuickPriceModal: React.FC<QuickPriceModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-[#213145]/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-[#ffffff] rounded-2xl max-w-md w-full shadow-2xl flex flex-col overflow-hidden">
-        <div className="p-5 bg-[#eff4ff] flex items-center justify-between border-b border-[#e5eeff]">
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-[22px] text-[#006a61]">edit_calendar</span>
-            <span className="font-bold text-lg text-[#0b1c30]">Atualizar Preço Unitário</span>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="quick-price-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
+      className="fixed inset-0 bg-[#213145]/40 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
+    >
+      <div className="bg-[#ffffff] rounded-2xl max-w-md w-full max-h-[90dvh] shadow-2xl flex flex-col overflow-hidden">
+        <div className="p-4 sm:p-5 bg-[#eff4ff] flex items-center justify-between gap-2 border-b border-[#e5eeff]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="material-symbols-outlined text-[22px] text-[#006a61] shrink-0">edit_calendar</span>
+            <span id="quick-price-modal-title" className="font-bold text-base sm:text-lg text-[#0b1c30] truncate">
+              Atualizar Preço Unitário
+            </span>
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#dce9ff] cursor-pointer"
+            aria-label="Fechar atualização de preço"
+            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#dce9ff] cursor-pointer shrink-0 disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-[20px]">close</span>
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-4">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-6 overflow-y-auto flex flex-col gap-4">
           {errorMsg && (
             <div className="p-3 rounded-lg bg-[#ffdad6]/60 border border-[#ba1a1a]/30 text-xs font-mono text-[#ba1a1a]">
               {errorMsg}
@@ -128,7 +149,7 @@ export const QuickPriceModal: React.FC<QuickPriceModalProps> = ({
               </div>
 
               {currentItem && (
-                <div className="p-3 bg-[#eff4ff] rounded-xl text-xs flex justify-between">
+                <div className="p-3 bg-[#eff4ff] rounded-xl text-xs flex flex-wrap justify-between gap-2">
                   <div>
                     <span className="text-[#45464d]">Preço Anterior:</span>
                     <span className="font-mono font-semibold text-[#0b1c30] ml-1">
@@ -187,11 +208,11 @@ export const QuickPriceModal: React.FC<QuickPriceModalProps> = ({
             </>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg text-sm text-[#45464d] hover:bg-[#eff4ff] cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 px-4 py-2 rounded-lg text-sm text-[#45464d] hover:bg-[#eff4ff] cursor-pointer"
             >
               Cancelar
             </button>
@@ -199,7 +220,7 @@ export const QuickPriceModal: React.FC<QuickPriceModalProps> = ({
               <button
                 type="submit"
                 disabled={saving}
-                className="px-5 py-2 rounded-lg bg-[#000000] text-[#ffffff] text-sm font-semibold hover:bg-[#213145] transition-colors cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] sm:min-h-0 px-5 py-2 rounded-lg bg-[#000000] text-[#ffffff] text-sm font-semibold hover:bg-[#213145] transition-colors cursor-pointer disabled:opacity-50"
               >
                 {saving ? 'Salvando...' : 'Salvar Cotação'}
               </button>

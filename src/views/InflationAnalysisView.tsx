@@ -51,6 +51,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
   const [filterGroup, setFilterGroup] = useState('ALL');
   const [filterText, setFilterText] = useState('');
   const [localTimeframe, setLocalTimeframe] = useState<AnalysisTimeframe>('12M');
+  const [selectedScatterId, setSelectedScatterId] = useState<string | null>(null);
 
   const currentTimeframe = activeTimeframe ?? localTimeframe;
   const handleTimeframeClick = (tf: AnalysisTimeframe) => {
@@ -191,6 +192,14 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
     });
   }, [calculatedItems]);
 
+  const selectedScatterPoint = useMemo(() => {
+    if (scatterPlotData.length === 0) return null;
+    if (selectedScatterId) {
+      return scatterPlotData.find((p) => p.item.id === selectedScatterId) ?? scatterPlotData[0];
+    }
+    return scatterPlotData[0];
+  }, [scatterPlotData, selectedScatterId]);
+
   const availableGroupOptions = useMemo(
     () => Array.from(new Set(calculatedItems.map((it) => it.group))),
     [calculatedItems]
@@ -221,16 +230,16 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
   return (
     <div className="flex flex-col w-full">
       {/* Top Banner / Simulation Indicator */}
-      <div className="w-full bg-[#dce9ff] px-6 lg:px-12 py-2 flex items-center justify-between border-b border-[#c6c6cd]/30">
-        <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-[#497cff] animate-pulse" />
+      <div className="w-full bg-[#dce9ff] px-4 sm:px-6 lg:px-12 py-2 flex items-center justify-between gap-2 border-b border-[#c6c6cd]/30">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-2 h-2 rounded-full bg-[#497cff] animate-pulse shrink-0" />
           <span className="font-mono text-xs text-[#45464d] font-medium">
             {isDemo
               ? 'Modo demonstração — valores fictícios de consumo e preços para fins de auditoria e cálculo de Laspeyres.'
               : 'Modo Real — Cálculos auditáveis da cesta cadastrada.'}
           </span>
         </div>
-        <div className="hidden sm:flex items-center gap-4 text-xs font-mono">
+        <div className="hidden sm:flex items-center gap-4 text-xs font-mono shrink-0">
           <span className="text-[#45464d]">
             SIDRA/IBGE Oficial:{' '}
             {ibgeData?.latestMonthLabel || 'Sincronizando...'} ({ibgeSourceStatusLabel})
@@ -241,7 +250,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
         </div>
       </div>
 
-      <div className="px-6 lg:px-12 py-8 flex flex-col gap-8 max-w-[1440px] mx-auto w-full">
+      <div className="px-4 sm:px-6 lg:px-12 py-6 sm:py-8 flex flex-col gap-6 sm:gap-8 max-w-[1440px] mx-auto w-full">
         {/* Header Section with Metadata & Actions */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="flex flex-col gap-1">
@@ -254,7 +263,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
                 {isDemo ? 'Cesta de Demonstração (Valores Fictícios)' : modeCopy.modeTitle}
               </span>
             </div>
-            <h1 className="text-3xl lg:text-4xl font-bold text-[#0b1c30] tracking-tight">
+            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold text-[#0b1c30] tracking-tight">
               {isBiz
                 ? 'O Que Puxou a Alta nos Custos'
                 : isStudent
@@ -270,12 +279,12 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 self-start md:self-auto">
-            <div className="bg-[#eff4ff] rounded-lg p-1 flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            <div className="bg-[#eff4ff] rounded-lg p-1 flex flex-wrap items-center gap-1 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => handleTimeframeClick('12M')}
-                className={`px-3 py-1.5 rounded-lg font-mono text-xs transition-colors cursor-pointer ${
+                className={`flex-1 sm:flex-initial min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg font-mono text-xs transition-colors cursor-pointer ${
                   currentTimeframe === '12M' ? 'bg-[#ffffff] text-[#0b1c30] font-bold shadow-sm' : 'text-[#45464d] hover:text-[#0b1c30]'
                 }`}
               >
@@ -284,7 +293,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleTimeframeClick('YTD')}
-                className={`px-3 py-1.5 rounded-lg font-mono text-xs transition-colors cursor-pointer ${
+                className={`flex-1 sm:flex-initial min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg font-mono text-xs transition-colors cursor-pointer ${
                   currentTimeframe === 'YTD' ? 'bg-[#ffffff] text-[#0b1c30] font-bold shadow-sm' : 'text-[#45464d] hover:text-[#0b1c30]'
                 }`}
               >
@@ -293,7 +302,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleTimeframeClick('1M')}
-                className={`px-3 py-1.5 rounded-lg font-mono text-xs transition-colors cursor-pointer ${
+                className={`flex-1 sm:flex-initial min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg font-mono text-xs transition-colors cursor-pointer ${
                   currentTimeframe === '1M' ? 'bg-[#ffffff] text-[#0b1c30] font-bold shadow-sm' : 'text-[#45464d] hover:text-[#0b1c30]'
                 }`}
               >
@@ -304,7 +313,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('relatorios')}
-              className="flex items-center gap-1.5 bg-[#000000] text-[#ffffff] px-4 py-2 rounded-lg font-mono text-xs hover:bg-[#213145] transition-colors shadow-sm cursor-pointer"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 flex items-center justify-center gap-1.5 bg-[#000000] text-[#ffffff] px-4 py-2 rounded-lg font-mono text-xs hover:bg-[#213145] transition-colors shadow-sm cursor-pointer"
             >
               <span className="material-symbols-outlined text-[16px]">file_download</span>
               <span>Exportar Dossiê</span>
@@ -313,7 +322,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
         </div>
 
         {/* 1. KPI Analytical Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           {/* Card 1: IPCA-Casa */}
           <div className="bg-[#ffffff] rounded-xl p-5 shadow-sm flex flex-col justify-between relative overflow-hidden border border-[#eff4ff]">
             <div
@@ -336,7 +345,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
             </div>
             <div className="my-4 flex items-baseline gap-2">
               <span
-                className={`text-4xl font-bold tracking-tight tabular-nums font-mono ${
+                className={`text-3xl sm:text-4xl font-bold tracking-tight tabular-nums font-mono ${
                   ipcaCasa12M > 0 ? 'text-[#ba1a1a]' : ipcaCasa12M < 0 ? 'text-[#006a61]' : 'text-[#0b1c30]'
                 }`}
               >
@@ -365,7 +374,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
               <span className="material-symbols-outlined text-[#497cff] text-[22px]">account_balance</span>
             </div>
             <div className="my-4 flex items-baseline gap-2">
-              <span className="text-4xl font-bold text-[#0b1c30] tracking-tight tabular-nums font-mono">
+              <span className="text-3xl sm:text-4xl font-bold text-[#0b1c30] tracking-tight tabular-nums font-mono">
                 {formatSignedPercent(officialRate)}
               </span>
               <span className="text-xs font-mono text-[#76777d]">{officialUnit}</span>
@@ -408,7 +417,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
             </div>
             <div className="my-4 flex items-baseline gap-2">
               <span
-                className={`text-4xl font-bold tracking-tight tabular-nums font-mono ${
+                className={`text-3xl sm:text-4xl font-bold tracking-tight tabular-nums font-mono ${
                   effectiveSpreadPP > 0 ? 'text-[#ba1a1a]' : effectiveSpreadPP < 0 ? 'text-[#006a61]' : 'text-[#0b1c30]'
                 }`}
               >
@@ -474,7 +483,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
               <span className="material-symbols-outlined text-[#006a61] text-[22px]">category</span>
             </div>
             <div className="my-4 flex items-baseline gap-2">
-              <span className="text-4xl font-bold text-[#0b1c30] tracking-tight tabular-nums font-mono">
+              <span className="text-3xl sm:text-4xl font-bold text-[#0b1c30] tracking-tight tabular-nums font-mono">
                 {calculatedItems.length}
               </span>
               <span className="text-xs font-mono text-[#76777d]">
@@ -497,15 +506,16 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
         {/* 2. Interactive Educational Accordion / Mathematical Formula */}
         <div className="bg-[#ffffff] rounded-xl shadow-sm overflow-hidden border border-[#eff4ff]">
           <button
+            type="button"
             onClick={() => setShowFormula(!showFormula)}
-            className="w-full px-6 py-4 flex items-center justify-between bg-[#eff4ff] hover:bg-[#e5eeff] transition-colors text-left"
+            className="w-full px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#eff4ff] hover:bg-[#e5eeff] transition-colors text-left cursor-pointer"
           >
-            <div className="flex items-center gap-3">
-              <span className="w-8 h-8 rounded-lg bg-[#dce9ff] flex items-center justify-center text-[#0b1c30]">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
+              <span className="w-8 h-8 rounded-lg bg-[#dce9ff] flex items-center justify-center text-[#0b1c30] shrink-0">
                 <span className="material-symbols-outlined text-[18px]">functions</span>
               </span>
-              <div className="flex flex-col">
-                <span className="text-base font-semibold text-[#0b1c30]">
+              <div className="flex flex-col min-w-0">
+                <span className="text-sm sm:text-base font-semibold text-[#0b1c30]">
                   Como calculamos sua inflação — Índice de Laspeyres Ponderado
                 </span>
                 <span className="text-xs text-[#45464d]">
@@ -513,7 +523,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
                 </span>
               </div>
             </div>
-            <div className="flex items-center gap-1 text-[#45464d] font-mono text-xs">
+            <div className="flex items-center gap-1 text-[#45464d] font-mono text-xs shrink-0 self-end sm:self-center">
               <span>{showFormula ? 'Recolher fórmula' : 'Ver demonstração algorítmica'}</span>
               <span className={`material-symbols-outlined text-[20px] transition-transform ${showFormula ? 'rotate-180' : ''}`}>
                 expand_more
@@ -522,7 +532,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
           </button>
 
           {showFormula && (
-            <div className="p-6 bg-[#ffffff] flex flex-col gap-6 border-t border-[#eff4ff]">
+            <div className="p-4 sm:p-6 bg-[#ffffff] flex flex-col gap-6 border-t border-[#eff4ff]">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-center">
                 {/* Visual Formula Box */}
                 <div className="bg-[#131b2e] text-[#ffffff] rounded-xl p-6 flex flex-col gap-4">
@@ -611,22 +621,22 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
         {/* 3. Advanced Visualizations (Waterfall & Scatter Plot) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Left: Decomposição por Grupo (7 colunas) */}
-          <div className="lg:col-span-7 bg-[#ffffff] rounded-xl p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
+          <div className="lg:col-span-7 bg-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 gap-2 border-b border-[#eff4ff]">
               <div>
                 <div className="flex items-center gap-2">
                   <span
-                    className={`w-2.5 h-2.5 rounded-sm ${
+                    className={`w-2.5 h-2.5 rounded-sm shrink-0 ${
                       ipcaCasa12M < 0 ? 'bg-[#006a61]' : 'bg-[#ba1a1a]'
                     }`}
                   />
-                  <h2 className="text-lg font-semibold text-[#0b1c30]">Decomposição de Contribuição por Grupo</h2>
+                  <h2 className="text-base sm:text-lg font-semibold text-[#0b1c30]">Decomposição de Contribuição por Grupo</h2>
                 </div>
                 <p className="text-xs text-[#45464d] mt-0.5">
                   Quantos pontos percentuais (p.p.) cada setor injetou no IPCA-Casa ({formatSignedPercent(ipcaCasa12M)})
                 </p>
               </div>
-              <span className="font-mono text-xs bg-[#eff4ff] text-[#0b1c30] px-2 py-1 rounded font-semibold">
+              <span className="font-mono text-xs bg-[#eff4ff] text-[#0b1c30] px-2 py-1 rounded font-semibold self-start sm:self-auto shrink-0">
                 Total: {formatSignedPP(ipcaCasa12M)}
               </span>
             </div>
@@ -648,7 +658,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
                   );
                   return (
                     <div key={gc.group} className="flex flex-col gap-1">
-                      <div className="flex items-center justify-between text-xs gap-2">
+                      <div className="flex flex-wrap items-center justify-between text-xs gap-1.5">
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="material-symbols-outlined text-[16px] text-[#45464d] shrink-0">
                             {gc.icon}
@@ -734,11 +744,11 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
           </div>
 
           {/* Right: Dynamic Scatter Plot (5 colunas) */}
-          <div className="lg:col-span-5 bg-[#ffffff] rounded-xl p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
+          <div className="lg:col-span-5 bg-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
             <div className="flex flex-col pb-2">
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-semibold text-[#0b1c30]">Variação vs. Peso no Orçamento</h2>
-                <span className="material-symbols-outlined text-[#76777d] text-[20px]">bubble_chart</span>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base sm:text-lg font-semibold text-[#0b1c30]">Variação vs. Peso no Orçamento</h2>
+                <span className="material-symbols-outlined text-[#76777d] text-[20px] shrink-0">bubble_chart</span>
               </div>
               <p className="text-xs text-[#45464d] mt-0.5">
                 Identificação dinâmica dos <em>Verdadeiros Vilões</em> (alto peso × alta variação) vs <em>Ruídos de Gôndola</em>.
@@ -771,6 +781,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
               ) : (
                 scatterPlotData.map(({ item, rank, xPercent, yPercent, dotColor, badgeLabel }) => {
                   const change = item.priceChangePercent ?? 0;
+                  const isActiveNode = selectedScatterPoint?.item.id === item.id;
                   const tooltipAlign =
                     xPercent > 65
                       ? 'right-0'
@@ -780,19 +791,24 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
                   return (
                     <div
                       key={item.id}
-                      className="absolute z-10 hover:z-30"
+                      className={`absolute ${isActiveNode ? 'z-20' : 'z-10'} hover:z-30`}
                       style={{ left: `${xPercent}%`, bottom: `${yPercent}%` }}
                     >
-                      <div className="group relative cursor-pointer -translate-x-1/2 translate-y-1/2">
-                        <div
-                          className={`rounded-full text-[#ffffff] flex items-center justify-center shadow ${dotColor} ${
+                      <button
+                        type="button"
+                        onClick={() => setSelectedScatterId(item.id)}
+                        aria-label={`Selecionar ${item.name} (${formatSignedPP(item.weightedContribution)})`}
+                        className="group relative w-8 h-8 -translate-x-1/2 translate-y-1/2 flex items-center justify-center cursor-pointer focus-visible:outline-none"
+                      >
+                        <span
+                          className={`rounded-full text-[#ffffff] flex items-center justify-center shadow transition-transform ${dotColor} ${
                             rank === 1 ? 'w-5 h-5' : 'w-4 h-4'
-                          }`}
+                          } ${isActiveNode ? 'ring-2 ring-offset-1 ring-[#0b1c30] scale-110' : ''}`}
                         >
                           <span className="text-[8px] font-bold font-mono">{rank}</span>
-                        </div>
-                        <div
-                          className={`absolute bottom-full mb-1.5 hidden group-hover:flex flex-col bg-[#131b2e] text-[#ffffff] p-2 rounded shadow-lg whitespace-nowrap z-30 text-[11px] ${tooltipAlign}`}
+                        </span>
+                        <span
+                          className={`absolute bottom-full mb-1.5 hidden sm:group-hover:flex flex-col bg-[#131b2e] text-[#ffffff] p-2 rounded shadow-lg whitespace-nowrap z-30 text-[11px] text-left pointer-events-none ${tooltipAlign}`}
                         >
                           <span className="font-bold">{item.name}</span>
                           <span>
@@ -801,35 +817,59 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
                           <span className="text-[#dae2fd] font-semibold">
                             {formatSignedPP(item.weightedContribution)} ({badgeLabel})
                           </span>
-                        </div>
-                      </div>
+                        </span>
+                      </button>
                     </div>
                   );
                 })
               )}
 
               {/* Axes indicators */}
-              <div className="flex justify-between text-[10px] font-mono text-[#76777d] z-10 pointer-events-none">
+              <div className="flex justify-between text-[10px] font-mono text-[#76777d] z-10 pointer-events-none gap-2">
                 <span>Δ Preço Nominal (%) →</span>
                 <span>Alta Severidade</span>
               </div>
-              <div className="flex justify-between items-end text-[10px] font-mono text-[#76777d] z-10 pointer-events-none">
+              <div className="flex justify-between items-end text-[10px] font-mono text-[#76777d] z-10 pointer-events-none gap-2">
                 <span>↑ Peso no Bolso (%)</span>
-                <span>
+                <span className="text-right">
                   {scatterPlotData.length > 0
-                    ? `Top ${scatterPlotData.length} nós — passe o mouse`
+                    ? `Top ${scatterPlotData.length} nós — toque ou passe o mouse`
                     : 'Aguardando preços'}
                 </span>
               </div>
             </div>
 
+            {selectedScatterPoint && (
+              <div className="mt-3 p-2.5 rounded-lg bg-[#eff4ff] border border-[#e5eeff] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-5 h-5 rounded-full text-[#ffffff] font-mono text-[10px] font-bold flex items-center justify-center shrink-0 ${selectedScatterPoint.dotColor}`}
+                  >
+                    {selectedScatterPoint.rank}
+                  </span>
+                  <div className="min-w-0">
+                    <span className="font-semibold text-[#0b1c30] block truncate">
+                      {selectedScatterPoint.item.name}
+                    </span>
+                    <span className="font-mono text-[11px] text-[#45464d]">
+                      Peso {selectedScatterPoint.item.weightPercent.toFixed(1).replace('.', ',')}% • ΔP{' '}
+                      {formatSignedPercent(selectedScatterPoint.item.priceChangePercent ?? 0, 1)}
+                    </span>
+                  </div>
+                </div>
+                <span className="font-mono font-bold text-[#0b1c30] bg-[#ffffff] px-2 py-0.5 rounded border border-[#dce9ff] shrink-0">
+                  {formatSignedPP(selectedScatterPoint.item.weightedContribution)} • {selectedScatterPoint.badgeLabel}
+                </span>
+              </div>
+            )}
+
             <div className="mt-4 flex flex-col gap-1 text-xs text-[#45464d] font-mono">
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#ba1a1a]" />
+                <span className="w-2.5 h-2.5 rounded-full bg-[#ba1a1a] shrink-0" />
                 <span><strong>Vilão Real:</strong> Alta nominal somada a orçamento expressivo.</span>
               </div>
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#565e74]" />
+                <span className="w-2.5 h-2.5 rounded-full bg-[#565e74] shrink-0" />
                 <span><strong>Efeito Manchete:</strong> Sobe muito em %, mas pesa pouco nos gastos.</span>
               </div>
             </div>
@@ -968,25 +1008,25 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
 
         {/* 5. Master Analytical Table */}
         <div className="bg-[#ffffff] rounded-xl shadow-sm overflow-hidden flex flex-col border border-[#eff4ff]">
-          <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#eff4ff]">
+          <div className="p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#eff4ff]">
             <div>
-              <h2 className="text-lg font-semibold text-[#0b1c30]">Tabela Analítica Completa de Itens</h2>
+              <h2 className="text-base sm:text-lg font-semibold text-[#0b1c30]">Tabela Analítica Completa de Itens</h2>
               <p className="text-xs text-[#45464d] mt-0.5">
                 Amostra detalhada dos itens cadastrados na cesta, ordenados pelo impacto ponderado Laspeyres.
               </p>
             </div>
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
               <input
                 type="text"
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
                 placeholder="Filtrar por nome ou grupo..."
-                className="h-9 px-3 bg-[#eff4ff] text-xs rounded-lg text-[#0b1c30] focus:outline-none w-48"
+                className="min-h-[40px] sm:min-h-0 sm:h-9 px-3 bg-[#eff4ff] text-xs rounded-lg text-[#0b1c30] focus:outline-none w-full sm:w-48"
               />
               <select
                 value={filterGroup}
                 onChange={(e) => setFilterGroup(e.target.value)}
-                className="h-9 px-3 bg-[#eff4ff] text-xs text-[#0b1c30] rounded-lg focus:outline-none cursor-pointer"
+                className="min-h-[40px] sm:min-h-0 sm:h-9 px-3 bg-[#eff4ff] text-xs text-[#0b1c30] rounded-lg focus:outline-none cursor-pointer w-full sm:w-auto"
               >
                 <option value="ALL">Todos os Grupos</option>
                 {availableGroupOptions.map((grp) => (
@@ -998,8 +1038,8 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
             </div>
           </div>
 
-          <div className="w-full overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+          <div className="w-full overflow-x-auto scroll-touch-x">
+            <table className="w-full min-w-[780px] text-left border-collapse">
               <thead>
                 <tr className="bg-[#eff4ff] text-[#45464d] font-mono text-xs uppercase tracking-wider">
                   <th className="py-3 px-4">Produto / Serviço</th>
@@ -1118,12 +1158,12 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
         </div>
 
         {/* Final Takeaway Strategy Card */}
-        <div className="bg-[#e5eeff] rounded-xl p-6 flex flex-col md:flex-row items-center justify-between gap-4 border border-[#d3e4fe]">
-          <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-xl bg-[#ffdad6]/60 flex items-center justify-center text-[#ba1a1a] shrink-0">
-              <span className="material-symbols-outlined text-[28px]">insights</span>
+        <div className="bg-[#e5eeff] rounded-xl p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 border border-[#d3e4fe]">
+          <div className="flex items-start sm:items-center gap-3 sm:gap-4">
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-[#ffdad6]/60 flex items-center justify-center text-[#ba1a1a] shrink-0">
+              <span className="material-symbols-outlined text-[24px] sm:text-[28px]">insights</span>
             </div>
-            <div className="flex flex-col">
+            <div className="flex flex-col min-w-0">
               <span className="text-base font-bold text-[#0b1c30]">Diagnóstico de Blindagem Inflacionária</span>
               <p className="text-xs text-[#45464d] max-w-2xl mt-0.5 leading-relaxed">
                 {calculatedItems.length === 0 ? (
@@ -1159,7 +1199,7 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
           <button
             type="button"
             onClick={() => onNavigateTab('estrategias-de-economia')}
-            className="shrink-0 bg-[#000000] text-[#ffffff] px-5 py-2.5 rounded-lg font-mono text-xs hover:bg-[#213145] transition-colors cursor-pointer"
+            className="w-full md:w-auto min-h-[44px] sm:min-h-0 shrink-0 bg-[#000000] text-[#ffffff] px-5 py-2.5 rounded-lg font-mono text-xs hover:bg-[#213145] transition-colors cursor-pointer"
           >
             Ver Estratégias de Economia
           </button>

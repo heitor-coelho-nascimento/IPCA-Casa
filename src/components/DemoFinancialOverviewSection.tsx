@@ -73,30 +73,30 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
       className="flex flex-col gap-6"
     >
       {/* Identity & Actions Card */}
-      <div className="bg-[#ffffff] rounded-2xl border border-[#dce9ff] p-5 sm:p-6 shadow-[0_6px_24px_-16px_rgba(11,28,48,0.16)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="flex items-start gap-3.5">
-          <div className="w-12 h-12 rounded-xl bg-[#eff4ff] border border-[#dce9ff] flex items-center justify-center text-2xl shrink-0">
+      <div className="bg-[#ffffff] rounded-2xl border border-[#dce9ff] p-4 sm:p-6 shadow-[0_6px_24px_-16px_rgba(11,28,48,0.16)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="flex items-start gap-3 sm:gap-3.5 min-w-0">
+          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-[#eff4ff] border border-[#dce9ff] flex items-center justify-center text-2xl shrink-0">
             {profileEmoji}
           </div>
-          <div className="flex flex-col gap-1">
-            <div className="text-[11px] font-mono uppercase tracking-wider font-bold text-[#006a61]">
+          <div className="flex flex-col gap-1 min-w-0">
+            <div className="text-[11px] font-mono uppercase tracking-wider font-bold text-[#006a61] break-words">
               {meta.environmentHeaderLabel} · {meta.referencePeriod}
             </div>
-            <h2 className="text-xl sm:text-2xl font-extrabold text-[#0b1c30] tracking-tight leading-tight">
+            <h2 className="text-lg sm:text-2xl font-extrabold text-[#0b1c30] tracking-tight leading-tight break-words">
               {meta.entityName}
             </h2>
-            <p className="text-xs sm:text-sm text-[#45464d]">
+            <p className="text-xs sm:text-sm text-[#45464d] break-words">
               {meta.activitySubtitle} · {meta.salaryLabel}:{' '}
               <strong className="font-mono text-[#0b1c30]">{formatBRL(meta.salaryAmount)}</strong>
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
           <button
             type="button"
             onClick={() => onBlockedWrite('Cadastrar nova receita ou despesa')}
-            className="h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="min-h-[40px] sm:h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <span className="material-symbols-outlined text-[16px]">lock</span>
             <span>Nova movimentação</span>
@@ -104,7 +104,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
           <button
             type="button"
             onClick={onChangeDemoProfile}
-            className="h-9 px-3.5 rounded-lg bg-[#ffffff] border border-[#c6c6cd] hover:border-[#0b1c30] text-[#0b1c30] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="min-h-[40px] sm:h-9 px-3.5 rounded-lg bg-[#ffffff] border border-[#c6c6cd] hover:border-[#0b1c30] text-[#0b1c30] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <span className="material-symbols-outlined text-[16px]">swap_horiz</span>
             <span>Trocar perfil demonstrativo</span>
@@ -112,7 +112,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
           <button
             type="button"
             onClick={onGoToPlans}
-            className="h-9 px-4 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-xs font-semibold transition-colors cursor-pointer"
+            className="min-h-[40px] sm:h-9 px-4 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-xs font-semibold transition-colors cursor-pointer"
           >
             Conhecer planos
           </button>
@@ -120,7 +120,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
       </div>
 
       {/* Primary KPI Grid — Exact Balances & Cash Summary */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5 sm:gap-4">
         <div className="bg-[#ffffff] rounded-xl border border-[#eff4ff] p-4 flex flex-col justify-between gap-2">
           <span className="text-[11px] font-mono uppercase tracking-wider text-[#76777d]">
             Saldo inicial
@@ -203,7 +203,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
       </div>
 
       {/* Read-Only Interactive Filter Bar */}
-      <div className="bg-[#ffffff] rounded-xl border border-[#eff4ff] p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+      <div className="bg-[#ffffff] rounded-xl border border-[#eff4ff] p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-mono font-semibold text-[#45464d] mr-1">Filtrar:</span>
           {(
@@ -217,7 +217,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
               key={opt.id}
               type="button"
               onClick={() => setStatusFilter(opt.id)}
-              className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+              className={`min-h-[38px] sm:h-8 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 statusFilter === opt.id
                   ? 'bg-[#0b1c30] text-[#ffffff]'
                   : 'bg-[#eff4ff] text-[#45464d] hover:text-[#0b1c30]'
@@ -240,7 +240,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
               key={opt.id}
               type="button"
               onClick={() => setTypeFilter(opt.id)}
-              className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+              className={`min-h-[38px] sm:h-8 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 typeFilter === opt.id
                   ? 'bg-[#006a61] text-[#ffffff]'
                   : 'bg-[#f8f9ff] border border-[#eff4ff] text-[#45464d] hover:text-[#0b1c30]'
@@ -251,8 +251,8 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
           ))}
         </div>
 
-        <div className="relative w-full md:w-64">
-          <span className="material-symbols-outlined absolute left-2.5 top-2 text-[16px] text-[#76777d]">
+        <div className="relative w-full lg:w-64">
+          <span className="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-[16px] text-[#76777d]">
             search
           </span>
           <input
@@ -261,14 +261,14 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Buscar movimentação ou categoria..."
             aria-label="Buscar movimentação demonstrativa"
-            className="w-full h-8 pl-8 pr-7 rounded-lg bg-[#f8f9ff] border border-[#dce9ff] text-xs text-[#0b1c30] placeholder:text-[#76777d] focus:outline-none focus:border-[#006a61]"
+            className="w-full h-10 sm:h-8 pl-8 pr-8 rounded-lg bg-[#f8f9ff] border border-[#dce9ff] text-xs text-[#0b1c30] placeholder:text-[#76777d] focus:outline-none focus:border-[#006a61]"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
               aria-label="Limpar busca demonstrativa"
-              className="absolute right-2 top-1.5 text-[#76777d] hover:text-[#0b1c30] cursor-pointer"
+              className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center text-[#76777d] hover:text-[#0b1c30] cursor-pointer"
             >
               <span className="material-symbols-outlined text-[15px]">close</span>
             </button>
@@ -281,8 +281,8 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
         {/* Revenues Table */}
         {(typeFilter === 'all' || typeFilter === 'receita') && (
           <div className="bg-[#ffffff] rounded-2xl border border-[#eff4ff] overflow-hidden flex flex-col">
-            <div className="px-5 py-4 border-b border-[#eff4ff] flex items-center justify-between gap-3">
-              <div>
+            <div className="px-4 sm:px-5 py-4 border-b border-[#eff4ff] flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
                 <h3 className="text-base font-bold text-[#0b1c30]">
                   {demoEnvironment.key === 'negocios'
                     ? 'Receitas e Contas a Receber'
@@ -297,14 +297,14 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
               <button
                 type="button"
                 onClick={() => onBlockedWrite('Adicionar nova receita')}
-                className="h-8 px-2.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#45464d] text-[11px] font-semibold cursor-pointer"
+                className="min-h-[38px] sm:h-8 px-3 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#45464d] text-[11px] font-semibold cursor-pointer shrink-0"
               >
                 + Receita
               </button>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+            <div className="overflow-x-auto scroll-touch-x">
+              <table className="w-full min-w-[540px] text-left border-collapse">
                 <thead>
                   <tr className="bg-[#f8f9ff] text-[11px] font-mono uppercase tracking-wider text-[#76777d] border-b border-[#eff4ff]">
                     <th className="py-2.5 px-4">Descrição</th>
@@ -333,7 +333,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
                             {rev.category} · {formatIsoDateBR(rev.dueDate)}
                           </div>
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 whitespace-nowrap">
                           <span
                             className={`text-xs font-mono font-semibold ${
                               rev.status === 'Recebido' ? 'text-[#006a61]' : 'text-[#b45309]'
@@ -342,11 +342,11 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
                             {rev.status === 'Recebido' ? '● Recebido' : '○ Pendente'}
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-[#006a61]">
+                        <td className="py-3 px-4 text-right font-mono font-bold text-[#006a61] whitespace-nowrap">
                           {formatBRL(rev.amount)}
                         </td>
                         <td
-                          className="py-3 px-4 text-right"
+                          className="py-3 px-4 text-right whitespace-nowrap"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center gap-1">
@@ -354,7 +354,8 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
                               type="button"
                               onClick={() => setSelectedMovement(rev)}
                               title="Consultar detalhes"
-                              className="p-1.5 rounded-md text-[#45464d] hover:bg-[#eff4ff] hover:text-[#0b1c30] cursor-pointer"
+                              aria-label={`Consultar detalhes de ${rev.description}`}
+                              className="w-9 h-9 sm:w-auto sm:h-auto sm:p-1.5 rounded-md flex items-center justify-center text-[#45464d] hover:bg-[#eff4ff] hover:text-[#0b1c30] cursor-pointer"
                             >
                               <span className="material-symbols-outlined text-[16px]">visibility</span>
                             </button>
@@ -362,7 +363,8 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
                               type="button"
                               onClick={() => onBlockedWrite(`Editar "${rev.description}"`)}
                               title="Edição bloqueada na demonstração"
-                              className="p-1.5 rounded-md text-[#76777d] hover:bg-[#eff4ff] cursor-pointer"
+                              aria-label={`Editar ${rev.description}`}
+                              className="w-9 h-9 sm:w-auto sm:h-auto sm:p-1.5 rounded-md flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] cursor-pointer"
                             >
                               <span className="material-symbols-outlined text-[16px]">edit</span>
                             </button>
@@ -380,8 +382,8 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
         {/* Expenses Table */}
         {(typeFilter === 'all' || typeFilter === 'despesa') && (
           <div className="bg-[#ffffff] rounded-2xl border border-[#eff4ff] overflow-hidden flex flex-col">
-            <div className="px-5 py-4 border-b border-[#eff4ff] flex items-center justify-between gap-3">
-              <div>
+            <div className="px-4 sm:px-5 py-4 border-b border-[#eff4ff] flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
                 <h3 className="text-base font-bold text-[#0b1c30]">
                   {demoEnvironment.key === 'negocios'
                     ? 'Despesas e Contas a Pagar'
@@ -396,14 +398,14 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
               <button
                 type="button"
                 onClick={() => onBlockedWrite('Adicionar nova despesa')}
-                className="h-8 px-2.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#45464d] text-[11px] font-semibold cursor-pointer"
+                className="min-h-[38px] sm:h-8 px-3 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#45464d] text-[11px] font-semibold cursor-pointer shrink-0"
               >
                 + Despesa
               </button>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+            <div className="overflow-x-auto scroll-touch-x">
+              <table className="w-full min-w-[540px] text-left border-collapse">
                 <thead>
                   <tr className="bg-[#f8f9ff] text-[11px] font-mono uppercase tracking-wider text-[#76777d] border-b border-[#eff4ff]">
                     <th className="py-2.5 px-4">Descrição</th>
@@ -437,7 +439,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
                             </div>
                           )}
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 whitespace-nowrap">
                           <span
                             className={`text-xs font-mono font-semibold ${
                               exp.status === 'Pago' ? 'text-[#0b1c30]' : 'text-[#b45309]'
@@ -446,11 +448,11 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
                             {exp.status === 'Pago' ? '● Pago' : '○ Pendente'}
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-[#ba1a1a]">
+                        <td className="py-3 px-4 text-right font-mono font-bold text-[#ba1a1a] whitespace-nowrap">
                           {formatBRL(exp.amount)}
                         </td>
                         <td
-                          className="py-3 px-4 text-right"
+                          className="py-3 px-4 text-right whitespace-nowrap"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center gap-1">
@@ -458,7 +460,8 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
                               type="button"
                               onClick={() => setSelectedMovement(exp)}
                               title="Consultar detalhes"
-                              className="p-1.5 rounded-md text-[#45464d] hover:bg-[#eff4ff] hover:text-[#0b1c30] cursor-pointer"
+                              aria-label={`Consultar detalhes de ${exp.description}`}
+                              className="w-9 h-9 sm:w-auto sm:h-auto sm:p-1.5 rounded-md flex items-center justify-center text-[#45464d] hover:bg-[#eff4ff] hover:text-[#0b1c30] cursor-pointer"
                             >
                               <span className="material-symbols-outlined text-[16px]">visibility</span>
                             </button>
@@ -466,7 +469,8 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
                               type="button"
                               onClick={() => onBlockedWrite(`Excluir "${exp.description}"`)}
                               title="Exclusão bloqueada na demonstração"
-                              className="p-1.5 rounded-md text-[#76777d] hover:bg-[#eff4ff] cursor-pointer"
+                              aria-label={`Excluir ${exp.description}`}
+                              className="w-9 h-9 sm:w-auto sm:h-auto sm:p-1.5 rounded-md flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] cursor-pointer"
                             >
                               <span className="material-symbols-outlined text-[16px]">delete</span>
                             </button>
@@ -525,7 +529,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
       {/* Charts Section: Cash Flow Evolution + Category Expense Distribution */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         {/* Chart 1: Financial Evolution / Cash Flow */}
-        <div className="bg-[#ffffff] rounded-2xl border border-[#eff4ff] p-5 sm:p-6 flex flex-col gap-4">
+        <div className="bg-[#ffffff] rounded-2xl border border-[#eff4ff] p-4 sm:p-6 flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-bold text-[#0b1c30]">
@@ -537,7 +541,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
                 Receitas, despesas e saldo final até {meta.referencePeriod} (realizado e projetado)
               </p>
             </div>
-            <div className="flex items-center gap-3 text-[11px] font-mono text-[#45464d]">
+            <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-[#45464d]">
               <span className="flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#006a61] inline-block" /> Receitas
               </span>
@@ -550,47 +554,49 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
             </div>
           </div>
 
-          <div className="grid grid-cols-5 gap-2 sm:gap-4 items-end h-52 pt-4 pb-2 border-b border-[#eff4ff]">
-            {demoEnvironment.cashFlowEvolution.map((pt) => {
-              const revH = Math.max(8, Math.round((pt.revenues / maxEvolutionValue) * 140));
-              const expH = Math.max(8, Math.round((pt.expenses / maxEvolutionValue) * 140));
-              const balH = Math.max(8, Math.round((Math.max(0, pt.closingBalance) / maxEvolutionValue) * 140));
+          <div className="overflow-x-auto scroll-touch-x pb-1">
+            <div className="grid grid-cols-5 gap-3 sm:gap-4 items-end h-52 min-w-[420px] pt-4 pb-2 border-b border-[#eff4ff]">
+              {demoEnvironment.cashFlowEvolution.map((pt) => {
+                const revH = Math.max(8, Math.round((pt.revenues / maxEvolutionValue) * 140));
+                const expH = Math.max(8, Math.round((pt.expenses / maxEvolutionValue) * 140));
+                const balH = Math.max(8, Math.round((Math.max(0, pt.closingBalance) / maxEvolutionValue) * 140));
 
-              return (
-                <div key={pt.monthCode} className="flex flex-col items-center gap-2 h-full justify-end">
-                  <div className="flex items-end gap-1 sm:gap-1.5 h-[148px]">
-                    <div
-                      title={`Receitas (${pt.label}): ${formatBRL(pt.revenues)}`}
-                      style={{ height: `${revH}px` }}
-                      className="w-2.5 sm:w-4 rounded-t-md bg-[#006a61]"
-                    />
-                    <div
-                      title={`Despesas (${pt.label}): ${formatBRL(pt.expenses)}`}
-                      style={{ height: `${expH}px` }}
-                      className="w-2.5 sm:w-4 rounded-t-md bg-[#ba1a1a]/80"
-                    />
-                    <div
-                      title={`Saldo (${pt.label}): ${formatBRL(pt.closingBalance)}`}
-                      style={{ height: `${balH}px` }}
-                      className="w-2.5 sm:w-4 rounded-t-md bg-[#497cff]"
-                    />
-                  </div>
-                  <div className="text-center">
-                    <div className="text-[10px] sm:text-[11px] font-mono font-semibold text-[#0b1c30] leading-tight">
-                      {pt.label}
+                return (
+                  <div key={pt.monthCode} className="flex flex-col items-center gap-2 h-full justify-end">
+                    <div className="flex items-end gap-1.5 h-[148px]">
+                      <div
+                        title={`Receitas (${pt.label}): ${formatBRL(pt.revenues)}`}
+                        style={{ height: `${revH}px` }}
+                        className="w-3 sm:w-4 rounded-t-md bg-[#006a61]"
+                      />
+                      <div
+                        title={`Despesas (${pt.label}): ${formatBRL(pt.expenses)}`}
+                        style={{ height: `${expH}px` }}
+                        className="w-3 sm:w-4 rounded-t-md bg-[#ba1a1a]/80"
+                      />
+                      <div
+                        title={`Saldo (${pt.label}): ${formatBRL(pt.closingBalance)}`}
+                        style={{ height: `${balH}px` }}
+                        className="w-3 sm:w-4 rounded-t-md bg-[#497cff]"
+                      />
                     </div>
-                    <div className="text-[10px] font-mono text-[#006a61]">
-                      {formatBRL(pt.closingBalance)}
+                    <div className="text-center">
+                      <div className="text-[11px] font-mono font-semibold text-[#0b1c30] leading-tight whitespace-nowrap">
+                        {pt.label}
+                      </div>
+                      <div className="text-[10px] font-mono text-[#006a61] whitespace-nowrap">
+                        {formatBRL(pt.closingBalance)}
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         </div>
 
         {/* Chart 2: Category Expense Distribution */}
-        <div className="bg-[#ffffff] rounded-2xl border border-[#eff4ff] p-5 sm:p-6 flex flex-col gap-4">
+        <div className="bg-[#ffffff] rounded-2xl border border-[#eff4ff] p-4 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-bold text-[#0b1c30]">
@@ -636,8 +642,8 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
       {demoEnvironment.key === 'negocios' && demoEnvironment.clients && demoEnvironment.dre && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
           {/* Clients Card */}
-          <div className="xl:col-span-5 bg-[#ffffff] rounded-2xl border border-[#eff4ff] p-5 sm:p-6 flex flex-col gap-4">
-            <div className="flex items-center justify-between gap-2">
+          <div className="xl:col-span-5 bg-[#ffffff] rounded-2xl border border-[#eff4ff] p-4 sm:p-6 flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-base font-bold text-[#0b1c30]">Carteira de Clientes</h3>
                 <p className="text-xs text-[#45464d]">
@@ -647,7 +653,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
               <button
                 type="button"
                 onClick={() => onBlockedWrite('Cadastrar novo cliente')}
-                className="h-8 px-2.5 rounded-lg bg-[#eff4ff] text-xs font-semibold text-[#45464d] hover:text-[#0b1c30] cursor-pointer"
+                className="min-h-[38px] sm:h-8 px-3 rounded-lg bg-[#eff4ff] text-xs font-semibold text-[#45464d] hover:text-[#0b1c30] cursor-pointer"
               >
                 + Cliente
               </button>
@@ -657,16 +663,16 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
               {demoEnvironment.clients.map((client) => (
                 <div
                   key={client.id}
-                  className="p-3.5 rounded-xl bg-[#f8f9ff] border border-[#eff4ff] flex items-center justify-between gap-3"
+                  className="p-3.5 rounded-xl bg-[#f8f9ff] border border-[#eff4ff] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
                 >
-                  <div>
-                    <div className="text-sm font-bold text-[#0b1c30]">{client.name}</div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-[#0b1c30] break-words">{client.name}</div>
                     <div className="text-xs text-[#45464d]">{client.serviceType}</div>
                     <div className="text-[11px] font-mono text-[#76777d] mt-0.5">
                       Vencimento: {formatIsoDateBR(client.dueDate)}
                     </div>
                   </div>
-                  <div className="text-right">
+                  <div className="sm:text-right shrink-0">
                     <div className="font-mono font-bold text-sm text-[#0b1c30]">
                       {formatBRL(client.contractedAmount)}
                     </div>
@@ -684,7 +690,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
           </div>
 
           {/* Accrual DRE Card */}
-          <div className="xl:col-span-7 bg-[#ffffff] rounded-2xl border border-[#dce9ff] p-5 sm:p-6 flex flex-col gap-4">
+          <div className="xl:col-span-7 bg-[#ffffff] rounded-2xl border border-[#dce9ff] p-4 sm:p-6 flex flex-col gap-4">
             <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#eff4ff] pb-3">
               <div>
                 <div className="text-[11px] font-mono uppercase tracking-wider font-bold text-[#006a61]">
@@ -809,7 +815,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
       )}
 
       {/* Discrete Conversion Banner */}
-      <div className="rounded-2xl bg-[#131b2e] text-[#ffffff] p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="rounded-2xl bg-[#131b2e] text-[#ffffff] p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex flex-col gap-1">
           <div className="text-sm sm:text-base font-bold text-[#ffffff]">
             Agora imagine ter esse controle sobre suas próprias finanças.
@@ -821,7 +827,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
         <button
           type="button"
           onClick={onGoToPlans}
-          className="h-10 px-5 rounded-xl bg-[#86f2e4] hover:bg-[#ffffff] text-[#0b1c30] text-xs sm:text-sm font-bold shrink-0 transition-colors cursor-pointer"
+          className="min-h-[44px] w-full md:w-auto px-5 rounded-xl bg-[#86f2e4] hover:bg-[#ffffff] text-[#0b1c30] text-xs sm:text-sm font-bold shrink-0 transition-colors cursor-pointer"
         >
           Conhecer planos
         </button>

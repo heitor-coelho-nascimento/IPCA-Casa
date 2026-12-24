@@ -54,6 +54,15 @@ export const AnalyticsConsentBanner: React.FC<AnalyticsConsentBannerProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!modalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setModalOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [modalOpen]);
+
   const persistConsentDecision = async (
     next: { analytics: boolean; marketing: boolean },
     source: ConsentPreferenceState['source']
@@ -95,7 +104,7 @@ export const AnalyticsConsentBanner: React.FC<AnalyticsConsentBannerProps> = ({
       {bannerVisible && !modalOpen && (
         <aside
           aria-label="Preferências de cookies e privacidade"
-          className="fixed bottom-4 right-4 left-4 sm:left-auto sm:max-w-lg z-50 bg-[#ffffff] border border-[#dce9ff] rounded-2xl shadow-xl p-4 sm:p-5 flex flex-col gap-3"
+          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 left-4 sm:left-auto sm:max-w-lg z-50 bg-[#ffffff] border border-[#dce9ff] rounded-2xl shadow-xl p-4 sm:p-5 flex flex-col gap-3"
         >
           <div className="flex items-start gap-2.5">
             <span className="material-symbols-outlined text-[20px] text-[#006a61] shrink-0 mt-0.5">
@@ -124,7 +133,7 @@ export const AnalyticsConsentBanner: React.FC<AnalyticsConsentBannerProps> = ({
             <button
               type="button"
               onClick={() => setModalOpen(true)}
-              className="px-3 py-2 rounded-lg text-xs font-medium text-[#0b1c30] bg-[#eff4ff] hover:bg-[#dce9ff] transition-colors cursor-pointer"
+              className="min-h-[40px] sm:min-h-0 px-3 py-2 rounded-lg text-xs font-medium text-[#0b1c30] bg-[#eff4ff] hover:bg-[#dce9ff] transition-colors cursor-pointer"
             >
               Gerenciar preferências
             </button>
@@ -136,14 +145,14 @@ export const AnalyticsConsentBanner: React.FC<AnalyticsConsentBannerProps> = ({
                   'banner'
                 )
               }
-              className="px-3.5 py-2 rounded-lg border border-[#c6c6cd] bg-[#ffffff] text-[#0b1c30] hover:bg-[#eff4ff] text-xs font-mono font-semibold transition-colors cursor-pointer"
+              className="min-h-[40px] sm:min-h-0 px-3.5 py-2 rounded-lg border border-[#c6c6cd] bg-[#ffffff] text-[#0b1c30] hover:bg-[#eff4ff] text-xs font-mono font-semibold transition-colors cursor-pointer"
             >
               Recusar opcionais
             </button>
             <button
               type="button"
               onClick={() => persistConsentDecision({ analytics: true, marketing: true }, 'banner')}
-              className="px-3.5 py-2 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-colors cursor-pointer"
+              className="min-h-[40px] sm:min-h-0 px-3.5 py-2 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-colors cursor-pointer"
             >
               Aceitar todos
             </button>
@@ -156,11 +165,14 @@ export const AnalyticsConsentBanner: React.FC<AnalyticsConsentBannerProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="cmp-modal-title"
-          className="fixed inset-0 bg-[#213145]/50 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setModalOpen(false);
+          }}
+          className="fixed inset-0 bg-[#213145]/50 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
         >
-          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full shadow-2xl p-6 flex flex-col gap-4 border border-[#eff4ff] max-h-[90vh] overflow-y-auto">
+          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full shadow-2xl p-5 sm:p-6 flex flex-col gap-4 border border-[#eff4ff] max-h-[90dvh] overflow-y-auto">
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#eff4ff]">
-              <div>
+              <div className="min-w-0">
                 <h2 id="cmp-modal-title" className="text-base font-bold text-[#0b1c30]">
                   Gerenciar Preferências de Cookies e Privacidade
                 </h2>
@@ -172,7 +184,7 @@ export const AnalyticsConsentBanner: React.FC<AnalyticsConsentBannerProps> = ({
                 type="button"
                 aria-label="Fechar preferências de cookies"
                 onClick={() => setModalOpen(false)}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] cursor-pointer"
+                className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] cursor-pointer shrink-0"
               >
                 ✕
               </button>
@@ -243,24 +255,24 @@ export const AnalyticsConsentBanner: React.FC<AnalyticsConsentBannerProps> = ({
               </label>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#eff4ff]">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-3 pt-3 border-t border-[#eff4ff]">
               <button
                 type="button"
                 onClick={() => {
                   setModalOpen(false);
                   onOpenPrivacy();
                 }}
-                className="text-xs text-[#006a61] underline font-medium cursor-pointer"
+                className="min-h-[36px] text-xs text-[#006a61] underline font-medium cursor-pointer text-left"
               >
                 Ler Política de Privacidade
               </button>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
                 <button
                   type="button"
                   onClick={() =>
                     persistConsentDecision({ analytics: false, marketing: false }, 'modal')
                   }
-                  className="px-3 py-2 rounded-lg border border-[#c6c6cd] text-xs font-mono font-semibold text-[#0b1c30] hover:bg-[#eff4ff] cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-3 py-2 rounded-lg border border-[#c6c6cd] text-xs font-mono font-semibold text-[#0b1c30] hover:bg-[#eff4ff] cursor-pointer"
                 >
                   Recusar opcionais
                 </button>
@@ -272,7 +284,7 @@ export const AnalyticsConsentBanner: React.FC<AnalyticsConsentBannerProps> = ({
                       'modal'
                     )
                   }
-                  className="px-3.5 py-2 rounded-lg bg-[#006a61] text-[#ffffff] hover:bg-[#005049] text-xs font-mono font-semibold cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-lg bg-[#006a61] text-[#ffffff] hover:bg-[#005049] text-xs font-mono font-semibold cursor-pointer"
                 >
                   Salvar preferências
                 </button>

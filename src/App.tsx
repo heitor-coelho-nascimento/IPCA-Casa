@@ -8,6 +8,11 @@ import { LandingPageView } from './views/LandingPageView';
 import type { OnboardingBundle } from './components/OnboardingModal';
 import { isFirebaseConfigured, sanitizeFirestoreId } from './lib/firebaseConfig';
 import {
+  reloadCurrentFirebaseUser,
+  subscribeFirebaseAuthState,
+  waitForFirebaseAuthReady,
+} from './lib/firebaseAuthOnly';
+import {
   BasketItem,
   BillingPlanId,
   BillingSnapshot,
@@ -52,8 +57,10 @@ import {
 } from './services/consent';
 import { runLocalDataRetentionSweep } from './services/retention';
 import {
+  BillingApiError,
   BillingHealthInfo,
   cancelMySubscription,
+  clearBillingClientCache,
   clearPendingCheckoutPlan,
   createOrResumeCheckoutOrder,
   fetchBillingHealth,
@@ -62,6 +69,15 @@ import {
   reconcileMySubscription,
   savePendingCheckoutPlan,
 } from './services/billing';
+import {
+  BillingConnectionRecoveryView,
+  DashboardContentSkeleton,
+} from './components/DashboardSkeleton';
+import {
+  markPerf,
+  measurePerf,
+  reportPerfSummaryInDev,
+} from './utils/performance';
 import { formatIsoDateBR, getMonthsAgoIsoDate, getTodayIsoDate } from './utils/dates';
 import { buildDuplicateSignature } from './utils/csvImport';
 import { resolveProfileMode } from './utils/profileMode';
@@ -306,6 +322,11 @@ export default function App() {
   const [billingSnapshot, setBillingSnapshot] = useState<BillingSnapshot | null>(null);
   const [billingLoading, setBillingLoading] = useState<boolean>(false);
   const [billingLoadedUid, setBillingLoadedUid] = useState<string | null>(null);
+  const [billingStatus, setBillingStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [billingError, setBillingError] = useState<string | null>(null);
+  const billingRequestSeqRef = useRef(0);
+  const billingAbortRef = useRef<AbortController | null>(null);
+  const firestoreHealthCheckedRef = useRef(false);
   const [billingHealth, setBillingHealth] = useState<BillingHealthInfo | null>(null);
   const [selectedCheckoutPlan, setSelectedCheckoutPlan] = useState<BillingPlanId>(() => {
     const saved = readPendingCheckoutPlan();
@@ -338,7 +359,7 @@ export default function App() {
   const [localProfiles, setLocalProfiles] = useState<FamilyProfile[]>([SHELL_FALLBACK_PROFILE]);
   const [localItems, setLocalItems] = useState<BasketItem[]>([]);
 
-  // Estados Cloud Firestore (Sincronizados em Tempo Real para Google e E-mail/Senha verificado)
+  // Estados Cloud Firestore (Sincronizados em Tempo Real em estágios Essencial -> Secundário)
   const [activeCloudProfileId, setActiveCloudProfileId] = useState<string>('');
   const [cloudProfiles, setCloudProfiles] = useState<FamilyProfile[]>([]);
   const [cloudItems, setCloudItems] = useState<BasketItem[]>([]);
@@ -352,6 +373,7 @@ export default function App() {
   const [cloudProfilesReady, setCloudProfilesReady] = useState(false);
   const [cloudItemsReady, setCloudItemsReady] = useState(false);
   const [cloudIncomeReady, setCloudIncomeReady] = useState(false);
+  const [secondaryCollectionsEnabled, setSecondaryCollectionsEnabled] = useState(false);
 
   // Período selecionado
   const [selectedTimeframe, setSelectedTimeframe] = useState<'12M' | 'YTD' | '1M'>('12M');
@@ -562,18 +584,31 @@ export default function App() {
     }
     let active = true;
     let unsubAuth: (() => void) | undefined;
+    markPerf('auth_session_start');
 
-    import('./lib/firebaseAuthOnly')
-      .then(({ subscribeFirebaseAuthState }) => {
-        if (!active) return;
-        unsubAuth = subscribeFirebaseAuthState(async (firebaseUser) => {
+    // Rede de segurança: garante que a inicialização nunca trave indefinidamente se IndexedDB/rede oscilar
+    void waitForFirebaseAuthReady(5000).then(() => {
+      if (active) {
+        markPerf('auth_ready_resolved');
+      }
+    });
+
+    unsubAuth = subscribeFirebaseAuthState(async (firebaseUser) => {
           if (!active) return;
 
           if (!firebaseUser || !firebaseUser.email) {
+            billingAbortRef.current?.abort();
+            clearBillingClientCache();
+            void import('./services/firestore')
+              .then(({ clearFirestoreSessionCache }) => clearFirestoreSessionCache())
+              .catch(() => {});
             scannedLegacyUidRef.current = null;
             setFirebaseUid(null);
             setBillingSnapshot(null);
             setBillingLoadedUid(null);
+            setBillingStatus('idle');
+            setBillingError(null);
+            setSecondaryCollectionsEnabled(false);
             setCloudProfiles([]);
             setCloudItems([]);
             setCloudIncomeHistory([]);
@@ -600,13 +635,16 @@ export default function App() {
           }
 
           let activeFirebaseUser = firebaseUser;
+          let justVerifiedEmail = false;
           if (activeFirebaseUser.emailVerified === false) {
             try {
-              const { reloadCurrentFirebaseUser } = await import('./lib/firebaseAuthOnly');
               const reloaded = await reloadCurrentFirebaseUser();
               if (!active) return;
               if (reloaded) {
                 activeFirebaseUser = reloaded;
+                if (reloaded.emailVerified) {
+                  justVerifiedEmail = true;
+                }
               }
             } catch {
               // Segue com estado atual caso reload falhe por rede transitória
@@ -615,6 +653,9 @@ export default function App() {
 
           if (activeFirebaseUser.emailVerified === false) {
             setFirebaseUid(null);
+            setBillingStatus('idle');
+            setBillingError(null);
+            setSecondaryCollectionsEnabled(false);
             setCloudProfiles([]);
             setCloudItems([]);
             setCloudIncomeHistory([]);
@@ -638,10 +679,14 @@ export default function App() {
             return;
           }
 
-          // Garante JWT atualizado com email_verified=true antes de gravar no Firestore ou consultar /api/billing/me
-          await activeFirebaseUser.getIdToken(true).catch(() => undefined);
-          if (!active) return;
+          // Força atualização do JWT apenas quando emailVerified acabou de mudar para true;
+          // evita round-trip redundante ao STS em sessões já verificadas.
+          if (justVerifiedEmail) {
+            await activeFirebaseUser.getIdToken(true).catch(() => undefined);
+            if (!active) return;
+          }
 
+          const uid = activeFirebaseUser.uid;
           const fallbackEmail = (activeFirebaseUser.email || '').trim().toLowerCase();
           const fallbackDisplayName =
             activeFirebaseUser.displayName?.trim() ||
@@ -657,80 +702,37 @@ export default function App() {
           )
             ? 'google'
             : 'password';
+          const fallbackProfileId = sanitizeFirestoreId(`prof_${uid}`, 'prof');
+          const nowIso = new Date().toISOString();
 
-          let bootstrappedUser: UserAccount;
-          try {
-            const [{ testFirestoreConnection }, { FirestoreService }] = await Promise.all([
-              import('./lib/firebase'),
-              import('./services/firestore'),
-            ]);
-            if (!active) return;
-            testFirestoreConnection().catch(() => {});
-            const { user } = await FirestoreService.ensureUserBootstrapped(activeFirebaseUser);
-            if (!active) return;
-            bootstrappedUser = user;
+          const immediateVerifiedUser: UserAccount = {
+            id: uid,
+            email: fallbackEmail,
+            displayName: fallbackDisplayName,
+            avatarUrl: fallbackAvatar,
+            authProvider: fallbackProvider,
+            emailVerified: true,
+            createdAt: nowIso,
+            lastLoginAt: nowIso,
+            profileId: fallbackProfileId,
+          };
 
-            const pendingTerms = readPendingTermsAcceptance();
-            if (pendingTerms) {
-              await FirestoreService.recordTermsAcceptance(user.id, pendingTerms).catch(() => {});
-              clearPendingTermsAcceptance();
-              if (active) setNeedsTermsAcceptanceGate(false);
-            } else {
-              try {
-                const hasAccepted = await FirestoreService.hasAcceptedTermsVersion(
-                  user.id,
-                  TERMS_VERSION,
-                  POLICY_VERSION
-                );
-                if (active) setNeedsTermsAcceptanceGate(!hasAccepted);
-              } catch {
-                // Em caso de falha transitória, não trava o carregamento e tentará na próxima sessão
-              }
-            }
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : 'erro desconhecido';
-            console.error(`Erro ao inicializar sessão no Cloud Firestore (${msg})`);
-            if (!active) return;
-            // Nunca abandona um usuário autenticado/verificado como deslogado: mantém sessão ativa
-            // para permitir verificação e liberação de assinatura no backend enquanto tenta sincronizar perfil em segundo plano.
-            const nowIso = new Date().toISOString();
-            bootstrappedUser = {
-              id: activeFirebaseUser.uid,
-              email: fallbackEmail,
-              displayName: fallbackDisplayName,
-              avatarUrl: fallbackAvatar,
-              authProvider: fallbackProvider,
-              emailVerified: true,
-              createdAt: nowIso,
-              lastLoginAt: nowIso,
-              profileId: `prof_${activeFirebaseUser.uid}`,
-            };
-            window.setTimeout(() => {
-              if (!active) return;
-              void import('./services/firestore')
-                .then(({ FirestoreService }) =>
-                  FirestoreService.ensureUserBootstrapped(activeFirebaseUser)
-                )
-                .then(({ user: recoveredUser }) => {
-                  if (active) {
-                    setCurrentUser(recoveredUser);
-                    setActiveCloudProfileId((prevId) => prevId || recoveredUser.profileId);
-                  }
-                })
-                .catch(() => undefined);
-            }, 3000);
-          }
-
-          setFirebaseUid(bootstrappedUser.id);
+          // Estágio A imediato: libera sessão autenticada em paralelo ao bootstrap Firestore,
+          // iniciando /api/billing/me sem esperar 4+ chamadas sequenciais no banco.
+          setFirebaseUid(uid);
           setIsDemo(false);
           setPendingVerificationEmail(null);
-          setCurrentUser(bootstrappedUser);
-          setActiveCloudProfileId((prevId) => prevId || bootstrappedUser.profileId);
+          setCurrentUser((prev) => (prev?.id === uid ? prev : immediateVerifiedUser));
+          setActiveCloudProfileId((prevId) => prevId || fallbackProfileId);
           setIsAuthInitializing(false);
           setIsAuthModalOpen(false);
-          runLegacyScanForUser(bootstrappedUser.id);
+          runLegacyScanForUser(uid);
 
-          // Se o usuário retornou após validar o e-mail com um plano selecionado, registra o pedido e retoma o checkout
+          markPerf('auth_session_ready');
+          measurePerf('auth_session_duration', 'auth_session_start', 'auth_session_ready');
+
+          // Transição automática pós-login sem exigir F5 quando a URL ainda está em /login, /cadastro ou /recuperar-senha
+          const currentCleanPath = normalizeRoutePath(window.location.pathname);
           const savedPendingPlan = readPendingCheckoutPlan();
           if (savedPendingPlan) {
             clearPendingCheckoutPlan();
@@ -740,7 +742,9 @@ export default function App() {
               .then(({ snapshot: snap }) => {
                 if (!active) return;
                 setBillingSnapshot(snap);
-                setBillingLoadedUid(bootstrappedUser.id);
+                setBillingLoadedUid(uid);
+                setBillingStatus('ready');
+                setBillingError(null);
                 if (snap.access.hasPremiumAccess) {
                   navigateUrl('/painel/visao-geral', true);
                 } else {
@@ -750,14 +754,72 @@ export default function App() {
               .catch(() => {
                 if (active) navigateUrl('/checkout', true);
               });
+          } else if (
+            currentCleanPath === '/login' ||
+            currentCleanPath === '/cadastro' ||
+            currentCleanPath === '/recuperar-senha'
+          ) {
+            setActiveTab('visao-geral');
+            navigateUrl('/painel/visao-geral', true);
           }
+
+          // Bootstrap do perfil no Firestore e verificação de termos em paralelo (sem travar /api/billing/me)
+          void (async () => {
+            try {
+              const [{ testFirestoreConnection }, { FirestoreService }] = await Promise.all([
+                import('./lib/firebase'),
+                import('./services/firestore'),
+              ]);
+              if (!active) return;
+
+              if (!firestoreHealthCheckedRef.current) {
+                firestoreHealthCheckedRef.current = true;
+                testFirestoreConnection().catch(() => {});
+              }
+
+              const pendingTerms = readPendingTermsAcceptance();
+              const [bootstrapResult] = await Promise.all([
+                FirestoreService.ensureUserBootstrapped(activeFirebaseUser),
+                pendingTerms
+                  ? FirestoreService.recordTermsAcceptance(uid, pendingTerms)
+                      .then(() => {
+                        clearPendingTermsAcceptance();
+                        if (active) setNeedsTermsAcceptanceGate(false);
+                      })
+                      .catch(() => {})
+                  : FirestoreService.hasAcceptedTermsVersion(uid, TERMS_VERSION, POLICY_VERSION)
+                      .then((hasAccepted) => {
+                        if (active) setNeedsTermsAcceptanceGate(!hasAccepted);
+                      })
+                      .catch(() => {
+                        // Em caso de falha transitória, não trava o carregamento
+                      }),
+              ]);
+
+              if (!active) return;
+              setCurrentUser(bootstrapResult.user);
+              setActiveCloudProfileId((prevId) => prevId || bootstrapResult.user.profileId);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'erro desconhecido';
+              console.warn(`Sincronização inicial do perfil no Cloud Firestore adiada (${msg})`);
+              if (!active) return;
+              window.setTimeout(() => {
+                if (!active) return;
+                void import('./services/firestore')
+                  .then(({ FirestoreService }) =>
+                    FirestoreService.ensureUserBootstrapped(activeFirebaseUser)
+                  )
+                  .then(({ user: recoveredUser }) => {
+                    if (active) {
+                      setCurrentUser(recoveredUser);
+                      setActiveCloudProfileId((prevId) => prevId || recoveredUser.profileId);
+                    }
+                  })
+                  .catch(() => undefined);
+              }, 3000);
+            }
+          })();
         });
-      })
-      .catch((err) => {
-        const msg = err instanceof Error ? err.message : 'erro desconhecido';
-        console.warn(`Falha ao carregar módulo de autenticação Firebase (${msg})`);
-        if (active) setIsAuthInitializing(false);
-      });
 
     return () => {
       active = false;
@@ -765,9 +827,17 @@ export default function App() {
     };
   }, [runLegacyScanForUser, navigateUrl]);
 
+  const hasPremiumCloudAccess = Boolean(
+    isFirebaseMode && billingSnapshot?.access?.hasPremiumAccess
+  );
+  const essentialCloudDataReady = !isFirebaseMode || (cloudProfilesReady && cloudItemsReady && cloudIncomeReady);
+
   // Sincronização em segundo plano do IBGE executada SOMENTE no painel autenticado/demo
+  // e após os dados essenciais (ou imediatamente na aba IPCA Oficial) para não disputar o caminho crítico do login
   useEffect(() => {
     if (!isAuthenticatedDashboard || ibgeMetadata) return;
+    if (isFirebaseMode && !isDemo && !hasPremiumCloudAccess) return;
+    if (isFirebaseMode && !isDemo && !essentialCloudDataReady && activeTab !== 'ipca-oficial') return;
     let active = true;
 
     IBGEService.getMetadata()
@@ -782,7 +852,15 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [isAuthenticatedDashboard, ibgeMetadata]);
+  }, [
+    isAuthenticatedDashboard,
+    ibgeMetadata,
+    isFirebaseMode,
+    isDemo,
+    hasPremiumCloudAccess,
+    essentialCloudDataReady,
+    activeTab,
+  ]);
 
   // Analytics de visualização de abas do painel
   useEffect(() => {
@@ -790,47 +868,106 @@ export default function App() {
     trackViewDashboard(activeTab, isDemo ? 'demo' : 'authenticated');
   }, [isAuthenticatedDashboard, activeTab, isDemo]);
 
-  // Carregamento da situação da assinatura verificada no backend
-  const refreshBillingSnapshot = useCallback(async () => {
-    if (!firebaseUid || !isFirebaseConfigured()) {
-      setBillingSnapshot(null);
-      return;
-    }
-    setBillingLoading(true);
-    try {
-      const snap = await fetchMyBillingSnapshot();
-      setBillingSnapshot(snap);
-      setBillingLoadedUid(firebaseUid);
-      if (
-        snap.activeOrder?.planId &&
-        ['awaiting_payment_method', 'pending_payment', 'expired', 'refused'].includes(
-          snap.activeOrder.status
-        ) &&
-        !readPendingCheckoutPlan()
-      ) {
-        setSelectedCheckoutPlan(snap.activeOrder.planId);
+  // Carregamento da situação da assinatura verificada no backend (com AbortController, timeout e recuperação)
+  const refreshBillingSnapshot = useCallback(
+    async (options?: { force?: boolean }) => {
+      if (!firebaseUid || !isFirebaseConfigured()) {
+        setBillingSnapshot(null);
+        setBillingStatus('idle');
+        setBillingError(null);
+        return;
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'erro desconhecido';
-      console.warn(`Falha ao consultar assinatura no backend (${msg})`);
-      addToast(
-        'error',
-        'Não foi possível confirmar o status da assinatura agora. Clique em "Já paguei — Verificar no Asaas" ou recarregue a página.'
-      );
-      setBillingLoadedUid(firebaseUid);
-    } finally {
-      setBillingLoading(false);
-    }
-  }, [firebaseUid, addToast]);
+
+      billingAbortRef.current?.abort();
+      const controller = new AbortController();
+      billingAbortRef.current = controller;
+      const reqSeq = ++billingRequestSeqRef.current;
+
+      setBillingLoading(true);
+      setBillingStatus((prev) => (prev === 'ready' ? 'ready' : 'loading'));
+      setBillingError(null);
+
+      try {
+        const snap = await fetchMyBillingSnapshot({
+          force: options?.force,
+          signal: controller.signal,
+        });
+        if (reqSeq !== billingRequestSeqRef.current || controller.signal.aborted) {
+          return;
+        }
+        setBillingSnapshot(snap);
+        setBillingLoadedUid(firebaseUid);
+        setBillingStatus('ready');
+        setBillingError(null);
+        if (
+          snap.activeOrder?.planId &&
+          ['awaiting_payment_method', 'pending_payment', 'expired', 'refused'].includes(
+            snap.activeOrder.status
+          ) &&
+          !readPendingCheckoutPlan()
+        ) {
+          setSelectedCheckoutPlan(snap.activeOrder.planId);
+        }
+      } catch (err) {
+        if (reqSeq !== billingRequestSeqRef.current || controller.signal.aborted) {
+          return;
+        }
+        if (err instanceof BillingApiError && err.code === 'REQUEST_ABORTED') {
+          return;
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível confirmar o status da assinatura agora.';
+        console.warn(`Falha ao consultar assinatura no backend (${msg})`);
+
+        // Nunca rebaixa uma sessão já confirmada nem classifica erro de rede como ausência de assinatura
+        setBillingError(msg);
+        setBillingSnapshot((existingSnap) => {
+          if (existingSnap) {
+            setBillingStatus('ready');
+            addToast(
+              'error',
+              'Não foi possível atualizar o status da assinatura agora. Tente novamente em instantes.'
+            );
+            return existingSnap;
+          }
+          setBillingStatus('error');
+          return null;
+        });
+      } finally {
+        if (reqSeq === billingRequestSeqRef.current) {
+          setBillingLoading(false);
+        }
+      }
+    },
+    [firebaseUid, addToast]
+  );
 
   useEffect(() => {
     if (!firebaseUid || !isFirebaseConfigured()) {
+      billingAbortRef.current?.abort();
       setBillingSnapshot(null);
       setBillingLoadedUid(null);
+      setBillingStatus('idle');
+      setBillingError(null);
       return;
     }
     void refreshBillingSnapshot();
+    return () => {
+      billingAbortRef.current?.abort();
+    };
   }, [firebaseUid, refreshBillingSnapshot]);
+
+  // Recuperação automática quando o navegador voltar a ficar online após erro de conexão no billing
+  useEffect(() => {
+    if (typeof window === 'undefined' || billingStatus !== 'error' || !firebaseUid) return;
+    const handleOnline = () => {
+      void refreshBillingSnapshot({ force: true });
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [billingStatus, firebaseUid, refreshBillingSnapshot]);
 
   // Health check do gateway Asaas para checkout e área do assinante
   useEffect(() => {
@@ -847,9 +984,11 @@ export default function App() {
   const handleSilentRefreshBilling = useCallback(async () => {
     if (!firebaseUid || !isFirebaseConfigured()) return;
     try {
-      const updated = await fetchMyBillingSnapshot();
+      const updated = await fetchMyBillingSnapshot({ force: true });
       setBillingSnapshot(updated);
       setBillingLoadedUid(firebaseUid);
+      setBillingStatus('ready');
+      setBillingError(null);
       if (updated.access.hasPremiumAccess) {
         addToast('success', 'Pagamento confirmado! Seu acesso ao painel foi liberado.');
       }
@@ -865,6 +1004,8 @@ export default function App() {
       if (firebaseUid) {
         setBillingLoadedUid(firebaseUid);
       }
+      setBillingStatus('ready');
+      setBillingError(null);
       if (updated.access.hasPremiumAccess) {
         addToast('success', 'Status sincronizado: assinatura ativa.');
       } else if (!updated.asaasConfigured) {
@@ -895,6 +1036,7 @@ export default function App() {
       if (firebaseUid) {
         setBillingLoadedUid(firebaseUid);
       }
+      setBillingStatus('ready');
       addToast('info', res.message);
     },
     [firebaseUid, addToast]
@@ -911,6 +1053,7 @@ export default function App() {
           .then(({ snapshot: snap }) => {
             setBillingSnapshot(snap);
             if (firebaseUid) setBillingLoadedUid(firebaseUid);
+            setBillingStatus('ready');
           })
           .catch(() => {
             // Falha transitória não bloqueia navegação; o checkout recriará o pedido na etapa seguinte
@@ -927,18 +1070,20 @@ export default function App() {
     [currentUser, isDemo, firebaseUid, navigateUrl]
   );
 
-  // Listeners em tempo real do Cloud Firestore para o titular autenticado
+  // Estágio C: Listeners essenciais do Cloud Firestore (somente após assinatura ativa confirmada)
   useEffect(() => {
-    if (!firebaseUid || !isFirebaseConfigured()) {
+    if (!firebaseUid || !isFirebaseConfigured() || !hasPremiumCloudAccess) {
+      setSecondaryCollectionsEnabled(false);
       return;
     }
     let active = true;
-    let unsubscribe: (() => void) | undefined;
+    let unsubscribeEssential: (() => void) | undefined;
+    markPerf('firestore_essential_start');
 
     import('./services/firestore')
       .then(({ FirestoreService }) => {
         if (!active) return;
-        unsubscribe = FirestoreService.subscribeUserCollections(firebaseUid, {
+        unsubscribeEssential = FirestoreService.subscribeEssentialCollections(firebaseUid, {
           onProfiles: (remoteProfiles) => {
             setCloudProfiles(remoteProfiles);
             setCloudProfilesReady(true);
@@ -951,11 +1096,101 @@ export default function App() {
             setCloudIncomeHistory(remoteIncome);
             setCloudIncomeReady(true);
           },
-          onPriceHistory: (remotePrices) => {
-            setCloudPriceHistory(remotePrices);
-          },
           onConsumptionGroups: (remoteGroups) => {
             setCloudConsumptionGroups(remoteGroups);
+          },
+          onError: (collectionName) => {
+            if (!active) return;
+            console.warn(`Sincronização temporariamente indisponível na coleção ${collectionName}`);
+            // Garante que o skeleton não fique preso indefinidamente em caso de falha transitória
+            if (collectionName === 'profiles') setCloudProfilesReady(true);
+            if (collectionName === 'basketItems') setCloudItemsReady(true);
+            if (collectionName === 'incomeHistory') setCloudIncomeReady(true);
+          },
+        });
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : 'erro desconhecido';
+        console.error(`Erro ao conectar listeners essenciais do Cloud Firestore (${msg})`);
+        if (active) {
+          setCloudProfilesReady(true);
+          setCloudItemsReady(true);
+          setCloudIncomeReady(true);
+        }
+      });
+
+    return () => {
+      active = false;
+      unsubscribeEssential?.();
+    };
+  }, [firebaseUid, hasPremiumCloudAccess]);
+
+  // Marca desempenho do Estágio C e agenda Estágio D (coleções secundárias) fora do caminho crítico
+  useEffect(() => {
+    if (!hasPremiumCloudAccess) return;
+
+    const needsSecondaryImmediately =
+      activeTab === 'precos-e-historico' ||
+      activeTab === 'estrategias-de-economia' ||
+      activeTab === 'relatorios' ||
+      activeTab === 'configuracoes';
+
+    if (needsSecondaryImmediately) {
+      setSecondaryCollectionsEnabled(true);
+      return;
+    }
+
+    if (!essentialCloudDataReady) return;
+
+    markPerf('dashboard_essential_ready');
+    measurePerf('dashboard_essential_duration', 'firestore_essential_start', 'dashboard_essential_ready');
+    measurePerf('time_to_dashboard_ready', 'auth_session_start', 'dashboard_essential_ready');
+    reportPerfSummaryInDev();
+
+    if (secondaryCollectionsEnabled) return;
+
+    let cancelled = false;
+    const enableSecondary = () => {
+      if (!cancelled) setSecondaryCollectionsEnabled(true);
+    };
+
+    const idleWindow =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+            cancelIdleCallback?: (id: number) => void;
+          })
+        : null;
+
+    if (idleWindow && typeof idleWindow.requestIdleCallback === 'function') {
+      const idleId = idleWindow.requestIdleCallback(enableSecondary, { timeout: 300 });
+      return () => {
+        cancelled = true;
+        idleWindow.cancelIdleCallback?.(idleId);
+      };
+    }
+
+    const timer = globalThis.setTimeout(enableSecondary, 80);
+    return () => {
+      cancelled = true;
+      globalThis.clearTimeout(timer);
+    };
+  }, [hasPremiumCloudAccess, essentialCloudDataReady, activeTab, secondaryCollectionsEnabled]);
+
+  // Estágio D: Listeners secundários (histórico de preços, estratégias e fechamentos mensais)
+  useEffect(() => {
+    if (!firebaseUid || !isFirebaseConfigured() || !hasPremiumCloudAccess || !secondaryCollectionsEnabled) {
+      return;
+    }
+    let active = true;
+    let unsubscribeSecondary: (() => void) | undefined;
+
+    import('./services/firestore')
+      .then(({ FirestoreService }) => {
+        if (!active) return;
+        unsubscribeSecondary = FirestoreService.subscribeSecondaryCollections(firebaseUid, {
+          onPriceHistory: (remotePrices) => {
+            setCloudPriceHistory(remotePrices);
           },
           onStrategies: ({ plansA, plansB, plansC }) => {
             setCloudPlansA(plansA);
@@ -965,18 +1200,22 @@ export default function App() {
           onMonthlyClosures: (remoteClosures) => {
             setCloudMonthlyClosures(remoteClosures);
           },
+          onError: (collectionName) => {
+            if (!active) return;
+            console.warn(`Sincronização secundária indisponível na coleção ${collectionName}`);
+          },
         });
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : 'erro desconhecido';
-        console.error(`Erro ao conectar listeners do Cloud Firestore (${msg})`);
+        console.warn(`Erro ao conectar listeners secundários do Cloud Firestore (${msg})`);
       });
 
     return () => {
       active = false;
-      unsubscribe?.();
+      unsubscribeSecondary?.();
     };
-  }, [firebaseUid]);
+  }, [firebaseUid, hasPremiumCloudAccess, secondaryCollectionsEnabled]);
 
   // Perfis efetivos no modo atual (demonstração é 100% isolada e imutável)
   const profiles = useMemo<FamilyProfile[]>(() => {
@@ -1343,6 +1582,8 @@ export default function App() {
         .then(({ snapshot: snap }) => {
           setBillingSnapshot(snap);
           setBillingLoadedUid(user.id);
+          setBillingStatus('ready');
+          setBillingError(null);
           if (snap.access.hasPremiumAccess) {
             setActiveTab('visao-geral');
             navigateUrl('/painel/visao-geral', true);
@@ -1363,8 +1604,13 @@ export default function App() {
     navigateUrl(`/painel/${requestedTab}`, true);
   };
 
-  // Handler de Logout completo
+  // Handler de Logout completo (limpa todos os caches privados de sessão e aborta requisições pendentes)
   const handleLogout = async () => {
+    billingAbortRef.current?.abort();
+    clearBillingClientCache();
+    void import('./services/firestore')
+      .then(({ clearFirestoreSessionCache }) => clearFirestoreSessionCache())
+      .catch(() => {});
     try {
       await AuthService.logout();
     } catch (err) {
@@ -1377,6 +1623,9 @@ export default function App() {
     setPendingPlanIntent(null);
     setBillingSnapshot(null);
     setBillingLoadedUid(null);
+    setBillingStatus('idle');
+    setBillingError(null);
+    setSecondaryCollectionsEnabled(false);
     setFirebaseUid(null);
     setCurrentUser(null);
     setPendingVerificationEmail(null);
@@ -1414,12 +1663,20 @@ export default function App() {
 
   // Handler após exclusão definitiva da conta pelo titular (LGPD Art. 18, VI)
   const handleAccountDeleted = useCallback(() => {
+    billingAbortRef.current?.abort();
+    clearBillingClientCache();
+    void import('./services/firestore')
+      .then(({ clearFirestoreSessionCache }) => clearFirestoreSessionCache())
+      .catch(() => {});
     scannedLegacyUidRef.current = null;
     autoPromptedOnboardingRef.current.clear();
     clearPendingCheckoutPlan();
     setPendingPlanIntent(null);
     setBillingSnapshot(null);
     setBillingLoadedUid(null);
+    setBillingStatus('idle');
+    setBillingError(null);
+    setSecondaryCollectionsEnabled(false);
     setFirebaseUid(null);
     setCurrentUser(null);
     setPendingVerificationEmail(null);
@@ -2717,6 +2974,8 @@ export default function App() {
                 onSnapshotUpdated={(snap) => {
                   setBillingSnapshot(snap);
                   if (firebaseUid) setBillingLoadedUid(firebaseUid);
+                  setBillingStatus('ready');
+                  setBillingError(null);
                 }}
                 onEnterPanel={() => {
                   setActiveTab('visao-geral');
@@ -2794,7 +3053,7 @@ export default function App() {
               onClose={() => {
                 setIsAuthModalOpen(false);
                 setAuthModalError(null);
-                if (isAuthOrProtectedAlias) {
+                if (isAuthOrProtectedAlias && !currentUser) {
                   navigateUrl('/', true);
                 }
               }}
@@ -2838,13 +3097,34 @@ export default function App() {
 
   // CONTROLE DE ACESSO PREMIUM PARA CONTAS AUTENTICADAS (/painel*, EXCETO /demo)
   const isWaitingInitialBilling = Boolean(
-    isFirebaseMode && firebaseUid && billingLoadedUid !== firebaseUid
+    isFirebaseMode &&
+      firebaseUid &&
+      billingLoadedUid !== firebaseUid &&
+      billingStatus !== 'error'
   );
   if (isFirebaseMode && !isDemo && isWaitingInitialBilling) {
     return (
       <>
         <SeoHeadManager currentPath={effectiveSeoPath} />
         <PageChunkFallback label="Validando situação da assinatura no servidor..." />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  // Falha transitória de rede ou timeout na consulta da assinatura: exibe recuperação clara sem falso paywall
+  if (isFirebaseMode && !isDemo && billingStatus === 'error' && !billingSnapshot) {
+    return (
+      <>
+        <SeoHeadManager currentPath={effectiveSeoPath} />
+        <BillingConnectionRecoveryView
+          userEmail={currentUser?.email}
+          errorMessage={billingError}
+          retrying={billingLoading}
+          onRetry={() => void refreshBillingSnapshot({ force: true })}
+          onReconcile={handleReconcileBilling}
+          onLogout={handleLogout}
+        />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </>
     );
@@ -2872,9 +3152,15 @@ export default function App() {
 
   // AMBIENTE DO DASHBOARD (LOGADO COM ASSINATURA ATIVA OU MODO DEMONSTRAÇÃO - SEMPRE NOINDEX)
   const effectiveSummary = summary!;
+  const isHydratingEssentialCloudData = Boolean(
+    isFirebaseMode && !isDemo && (!cloudProfilesReady || !cloudItemsReady || !cloudIncomeReady)
+  );
+  const isAwaitingInitialQuestionnaire = Boolean(
+    isFirebaseMode && !isDemo && !isHydratingEssentialCloudData && isOnboardingOpen && !isOnboardingEditMode
+  );
 
   return (
-    <div className="flex min-h-screen bg-[#f8f9ff] text-[#0b1c30]">
+    <div className="flex min-h-screen min-h-[100dvh] bg-[#f8f9ff] text-[#0b1c30]">
       <SeoHeadManager currentPath={effectiveSeoPath} />
 
       <Suspense fallback={<div className="hidden md:block w-72 shrink-0 bg-[#ffffff] border-r border-[#eff4ff]" />}>
@@ -2905,12 +3191,12 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0">
         {/* Banner de Tolerância de 5 Dias em Caso de Fatura Vencida */}
         {!isDemo && billingSnapshot?.access?.inGracePeriod && billingSnapshot.access.graceUntil && (
-          <div className="bg-[#fef3c7] border-b border-[#f59e0b]/40 text-[#92400e] px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+          <div className="bg-[#fef3c7] border-b border-[#f59e0b]/40 text-[#92400e] px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
+              <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5 sm:mt-0" aria-hidden="true">
                 warning
               </span>
-              <span>
+              <span className="break-words">
                 Fatura vencida em tolerância de 5 dias corridos (acesso mantido até{' '}
                 <strong>{formatIsoDateBR(billingSnapshot.access.graceUntil)}</strong>).
               </span>
@@ -2918,7 +3204,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleSelectDashboardTab('assinatura')}
-              className="px-3 py-1 rounded-lg bg-[#92400e] text-[#ffffff] text-[11px] font-bold hover:opacity-90 cursor-pointer"
+              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#92400e] text-[#ffffff] text-[11px] font-bold hover:opacity-90 cursor-pointer"
             >
               Regularizar na Área do Assinante
             </button>
@@ -2928,12 +3214,12 @@ export default function App() {
         {/* Banner Permanente e Discreto de Demonstração (Somente Leitura) */}
         {isDemo && activeDemoEnv && (
           <div className="bg-[#131b2e] text-[#ffffff] px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs border-b border-[#213145]">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
               <span className="font-mono font-bold uppercase tracking-wider text-[#86f2e4]">
                 🔒 AMBIENTE DE DEMONSTRAÇÃO
               </span>
               <span className="text-[#497cff]">•</span>
-              <span className="font-semibold text-[#ffffff]">
+              <span className="font-semibold text-[#ffffff] break-words">
                 {activeDemoEnv.meta.environmentHeaderLabel}
               </span>
               <span className="text-[#dce9ff] hidden md:inline">
@@ -2944,7 +3230,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleChangeDemoProfile}
-                className="px-2.5 py-1 rounded-lg bg-[#213145] hover:bg-[#2c3f58] text-[#ffffff] text-[11px] font-semibold transition-colors cursor-pointer"
+                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#213145] hover:bg-[#2c3f58] text-[#ffffff] text-[11px] font-semibold transition-colors cursor-pointer"
               >
                 Trocar perfil demonstrativo
               </button>
@@ -2956,7 +3242,7 @@ export default function App() {
                     setSelectedDemoProfile(null);
                     navigateUrl('/painel/visao-geral', true);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-[11px] font-semibold transition-colors cursor-pointer"
+                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-[11px] font-semibold transition-colors cursor-pointer"
                 >
                   Voltar à Minha Conta
                 </button>
@@ -2964,7 +3250,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleGoToPlansFromDemo}
-                  className="px-2.5 py-1 rounded-lg bg-[#86f2e4] hover:bg-[#ffffff] text-[#0b1c30] text-[11px] font-bold transition-colors cursor-pointer"
+                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#86f2e4] hover:bg-[#ffffff] text-[#0b1c30] text-[11px] font-bold transition-colors cursor-pointer"
                 >
                   Conhecer planos
                 </button>
@@ -2972,7 +3258,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="px-2.5 py-1 rounded-lg border border-[#2c3f58] text-[#dce9ff] hover:text-[#ffffff] text-[11px] font-medium transition-colors cursor-pointer"
+                className="min-h-[36px] px-3 py-1.5 rounded-lg border border-[#2c3f58] text-[#dce9ff] hover:text-[#ffffff] text-[11px] font-medium transition-colors cursor-pointer"
               >
                 Sair
               </button>
@@ -3026,10 +3312,19 @@ export default function App() {
           />
         </Suspense>
 
-        {/* Visão Ativa */}
+        {/* Visão Ativa (Estágio B: exibe skeleton progressivo enquanto dados essenciais hidratam ou questionário inicial prepara o perfil) */}
         <main className="flex-1 pb-16">
           <ErrorBoundary fallbackTitle="Falha ao carregar a visão do painel">
-            <Suspense fallback={<PageChunkFallback label="Carregando módulo analítico..." />}>
+            {isHydratingEssentialCloudData || isAwaitingInitialQuestionnaire ? (
+              <DashboardContentSkeleton
+                label={
+                  isAwaitingInitialQuestionnaire
+                    ? 'Complete o questionário inicial para pré-configurar sua renda e despesas...'
+                    : 'Sincronizando seus dados financeiros...'
+                }
+              />
+            ) : (
+            <Suspense fallback={<DashboardContentSkeleton label="Carregando módulo analítico..." />}>
             {activeTab === 'visao-geral' && (
               <OverviewView
                 summary={effectiveSummary}
@@ -3190,7 +3485,7 @@ export default function App() {
             )}
 
             {activeTab === 'assinatura' && (
-              <div className="px-6 lg:px-12 py-8 max-w-[1200px] mx-auto w-full">
+              <div className="px-4 sm:px-6 lg:px-12 py-6 sm:py-8 max-w-[1200px] mx-auto w-full">
                 <SubscriberAreaCard
                   snapshot={billingSnapshot}
                   loading={billingLoading}
@@ -3311,30 +3606,31 @@ export default function App() {
               />
             )}
           </Suspense>
+            )}
         </ErrorBoundary>
 
           {/* Faixa discreta de privacidade e termos no rodapé do painel */}
-          <footer className="max-w-[1440px] mx-auto px-6 lg:px-12 pt-4 pb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#76777d]">
+          <footer className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-12 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#76777d]">
             <span>IPCA-Casa • Privacidade e Governança de Dados (LGPD)</span>
-            <div className="flex flex-wrap items-center gap-4">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <button
                 type="button"
                 onClick={openCookiePreferencesModal}
-                className="hover:text-[#0b1c30] underline cursor-pointer"
+                className="py-1 hover:text-[#0b1c30] underline cursor-pointer"
               >
                 Preferências de Cookies
               </button>
               <button
                 type="button"
                 onClick={() => setDashboardLegalDoc('privacy')}
-                className="hover:text-[#0b1c30] underline cursor-pointer"
+                className="py-1 hover:text-[#0b1c30] underline cursor-pointer"
               >
                 Política de Privacidade
               </button>
               <button
                 type="button"
                 onClick={() => setDashboardLegalDoc('terms')}
-                className="hover:text-[#0b1c30] underline cursor-pointer"
+                className="py-1 hover:text-[#0b1c30] underline cursor-pointer"
               >
                 Termos de Uso
               </button>
@@ -3501,9 +3797,9 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="lgpd-terms-gate-title"
-          className="fixed inset-0 bg-[#213145]/75 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 bg-[#213145]/75 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
         >
-          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full shadow-2xl border border-[#eff4ff] p-6 flex flex-col gap-4">
+          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto shadow-2xl border border-[#eff4ff] p-4 sm:p-6 flex flex-col gap-4">
             <div>
               <span className="font-mono text-[11px] uppercase tracking-wider font-bold text-[#006a61]">
                 Atualização de Governança e Privacidade (LGPD)
@@ -3520,14 +3816,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setDashboardLegalDoc('privacy')}
-                className="px-3 py-1.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-xs font-mono font-semibold text-[#0b1c30] cursor-pointer"
+                className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-xs font-mono font-semibold text-[#0b1c30] cursor-pointer"
               >
                 Ler Política de Privacidade
               </button>
               <button
                 type="button"
                 onClick={() => setDashboardLegalDoc('terms')}
-                className="px-3 py-1.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-xs font-mono font-semibold text-[#0b1c30] cursor-pointer"
+                className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-xs font-mono font-semibold text-[#0b1c30] cursor-pointer"
               >
                 Ler Termos de Uso
               </button>
@@ -3552,12 +3848,12 @@ export default function App() {
               </span>
             </label>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#eff4ff]">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2 pt-2 border-t border-[#eff4ff]">
               <button
                 type="button"
                 disabled={termsGateSaving}
                 onClick={handleLogout}
-                className="h-9 px-4 rounded-lg bg-[#eff4ff] text-[#45464d] hover:text-[#ba1a1a] text-xs font-semibold cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#eff4ff] text-[#45464d] hover:text-[#ba1a1a] text-xs font-semibold cursor-pointer"
               >
                 Cancelar e Sair
               </button>
@@ -3565,7 +3861,7 @@ export default function App() {
                 type="button"
                 disabled={termsGateSaving || !termsGateCheckbox}
                 onClick={handleConfirmTermsGate}
-                className="h-9 px-4 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer disabled:opacity-50"
+                className="w-full sm:w-auto min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer disabled:opacity-50"
               >
                 {termsGateSaving ? 'Registrando aceite...' : 'Concordar e Continuar'}
               </button>
@@ -3579,11 +3875,16 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="dashboard-legal-doc-title"
-          className="fixed inset-0 bg-[#213145]/70 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 bg-[#213145]/70 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setDashboardLegalDoc(null);
+            }
+          }}
         >
-          <div className="bg-[#f8f9ff] rounded-2xl max-w-4xl w-full max-h-[88vh] shadow-2xl border border-[#eff4ff] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 bg-[#ffffff] border-b border-[#eff4ff] flex items-center justify-between gap-3">
-              <h2 id="dashboard-legal-doc-title" className="text-sm font-bold text-[#0b1c30]">
+          <div className="bg-[#f8f9ff] rounded-2xl max-w-4xl w-full max-h-[90dvh] shadow-2xl border border-[#eff4ff] flex flex-col overflow-hidden">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-[#ffffff] border-b border-[#eff4ff] flex items-center justify-between gap-3 shrink-0">
+              <h2 id="dashboard-legal-doc-title" className="text-sm font-bold text-[#0b1c30] truncate">
                 {dashboardLegalDoc === 'privacy'
                   ? 'Política de Privacidade — IPCA-Casa'
                   : 'Termos de Uso — IPCA-Casa'}
@@ -3591,12 +3892,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setDashboardLegalDoc(null)}
-                className="h-8 px-3 rounded-lg bg-[#000000] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer"
+                className="min-h-[40px] sm:h-8 px-3.5 rounded-lg bg-[#000000] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer shrink-0"
               >
                 Fechar
               </button>
             </div>
-            <div className="overflow-y-auto flex-1">
+            <div className="overflow-y-auto flex-1 min-h-0">
               <Suspense fallback={<PageChunkFallback />}>
                 {dashboardLegalDoc === 'privacy' ? (
                   <PrivacyPublicPage

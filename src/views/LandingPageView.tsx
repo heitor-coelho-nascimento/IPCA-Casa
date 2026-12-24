@@ -41,16 +41,16 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
   };
 
   return (
-    <main className="flex-1 flex flex-col items-center justify-center px-6 lg:px-16 py-12 max-w-[1340px] mx-auto w-full gap-16">
+    <main className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 lg:px-16 py-8 sm:py-12 max-w-[1340px] mx-auto w-full gap-10 sm:gap-14 lg:gap-16">
       {/* Hero Section */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center w-full">
-        <div className="lg:col-span-7 flex flex-col gap-6 text-left">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 sm:gap-12 items-center w-full">
+        <div className="lg:col-span-7 flex flex-col gap-5 sm:gap-6 text-left min-w-0">
           <div className="inline-flex items-center gap-2 self-start text-[#006a61] font-mono text-xs font-bold uppercase tracking-wider">
-            <span className="w-2 h-2 rounded-full bg-[#006a61]" aria-hidden="true" />
+            <span className="w-2 h-2 rounded-full bg-[#006a61] shrink-0" aria-hidden="true" />
             <span>Para Famílias, Pequenos Negócios e Estudantes</span>
           </div>
 
-          <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-[#0b1c30] tracking-tight leading-[1.1]">
+          <h1 className="text-[clamp(1.85rem,5.5vw,3.75rem)] font-extrabold text-[#0b1c30] tracking-tight leading-[1.1]">
             Descubra quanto a inflação pesa no seu orçamento em{' '}
             <span className="underline decoration-[#497cff] decoration-4 underline-offset-8">
               Reais (R$)
@@ -58,7 +58,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             , no que você realmente compra.
           </h1>
 
-          <p className="text-base text-[#45464d] leading-relaxed max-w-xl">
+          <p className="text-sm sm:text-base text-[#45464d] leading-relaxed max-w-xl">
             O índice divulgado nos jornais mede uma média nacional que raramente reflete suas contas. O{' '}
             <strong>IPCA-Casa</strong> registra os itens e insumos que você paga no dia a dia, compara a variação dos preços ao longo dos meses com o IPCA oficial do IBGE e traduz tudo em impacto real no seu bolso.
           </p>
@@ -121,7 +121,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         </div>
 
         {/* Right Column: Interactive Live Mini-Simulator */}
-        <div className="lg:col-span-5 bg-[#ffffff] rounded-3xl p-7 shadow-xl border border-[#eff4ff] flex flex-col gap-6 relative">
+        <div className="lg:col-span-5 bg-[#ffffff] rounded-3xl p-4 sm:p-6 lg:p-7 shadow-xl border border-[#eff4ff] flex flex-col gap-5 sm:gap-6 relative min-w-0">
           <div className="flex items-center justify-between pb-3 border-b border-[#eff4ff]">
             <div>
               <span className="text-xs font-mono font-bold text-[#006a61] uppercase tracking-wider block">
@@ -197,15 +197,15 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           </div>
 
           <div className="p-4 bg-[#eff4ff] rounded-2xl flex flex-col gap-3 border border-[#e5eeff]">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
               <span className="text-xs text-[#45464d] font-medium">Impacto Mensal no Bolso:</span>
-              <span className="text-2xl font-bold font-mono text-[#ba1a1a] tabular-nums">
+              <span className="text-xl sm:text-2xl font-bold font-mono text-[#ba1a1a] tabular-nums">
                 -R$ {monthlyLoss.toFixed(2).replace('.', ',')}
                 <span className="text-xs font-normal text-[#76777d]">/mês</span>
               </span>
             </div>
 
-            <div className="flex items-center justify-between pt-2 border-t border-[#e5eeff] text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#e5eeff] text-xs">
               <span className="text-[#45464d] font-medium">Corrosão em 12 Meses:</span>
               <span className="font-bold font-mono text-[#0b1c30] tabular-nums">
                 -R$ {annualLoss.toFixed(2).replace('.', ',')}
@@ -310,37 +310,37 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       {/* Comparative Visual + Internal Educational Cross-links */}
       <section
         aria-labelledby="comparativo-ibge-titulo"
-        className="w-full bg-[#ffffff] rounded-3xl p-6 lg:p-8 border border-[#eff4ff] shadow-sm grid grid-cols-1 lg:grid-cols-12 gap-8 items-center"
+        className="w-full bg-[#ffffff] rounded-3xl p-5 sm:p-6 lg:p-8 border border-[#eff4ff] shadow-sm grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-center"
       >
-        <div className="lg:col-span-6 flex flex-col gap-4">
+        <div className="lg:col-span-6 flex flex-col gap-4 min-w-0">
           <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#497cff]">
             Transparência Metodológica
           </span>
-          <h2 id="comparativo-ibge-titulo" className="text-2xl font-bold text-[#0b1c30]">
+          <h2 id="comparativo-ibge-titulo" className="text-xl sm:text-2xl font-bold text-[#0b1c30]">
             IPCA Oficial do IBGE vs. Inflação Percebida pela Família
           </h2>
           <p className="text-sm text-[#45464d] leading-relaxed">
             A média divulgada mensalmente pelo IBGE considera pesos fixos nacionais da Pesquisa de Orçamentos Familiares (POF). Já o IPCA-Casa pondera exatamente os itens que pesam no seu orçamento e mostra o reflexo direto no seu poder de compra.
           </p>
-          <div className="flex flex-wrap gap-3 pt-1">
+          <div className="flex flex-wrap gap-2.5 sm:gap-3 pt-1">
             <a
               href="/ipca-oficial"
               onClick={(e) => handleLinkClick(e, '/ipca-oficial')}
-              className="px-4 py-2.5 rounded-xl bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-colors"
+              className="min-h-[44px] inline-flex items-center px-4 py-2.5 rounded-xl bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-colors"
             >
               Ver IPCA Oficial do IBGE
             </a>
             <a
               href="/metodologia"
               onClick={(e) => handleLinkClick(e, '/metodologia')}
-              className="px-4 py-2.5 rounded-xl bg-[#eff4ff] text-[#0b1c30] hover:bg-[#dce9ff] text-xs font-semibold transition-colors"
+              className="min-h-[44px] inline-flex items-center px-4 py-2.5 rounded-xl bg-[#eff4ff] text-[#0b1c30] hover:bg-[#dce9ff] text-xs font-semibold transition-colors"
             >
               Conhecer Fórmulas (Laspeyres)
             </a>
             <a
               href="/privacidade"
               onClick={(e) => handleLinkClick(e, '/privacidade')}
-              className="px-4 py-2.5 rounded-xl bg-[#f8f9ff] text-[#45464d] hover:bg-[#eff4ff] text-xs font-semibold transition-colors"
+              className="min-h-[44px] inline-flex items-center px-4 py-2.5 rounded-xl bg-[#f8f9ff] text-[#45464d] hover:bg-[#eff4ff] text-xs font-semibold transition-colors"
             >
               Privacidade & LGPD
             </a>

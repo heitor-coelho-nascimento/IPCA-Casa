@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { ProfileMode } from '../types';
 import { getProfileModeCopy } from '../utils/profileMode';
+import { scrollToPageTop } from '../utils/scroll';
 
 export type NavTab =
   | 'visao-geral'
@@ -56,7 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const effectiveTab = activeTab || currentTab || 'visao-geral';
   const modeCopy = getProfileModeCopy(profileMode);
 
-  // Bloqueio de scroll do body e suporte a Escape quando o drawer mobile estiver aberto
+  // Bloqueio de scroll do body, suporte a Escape e fechamento ao redimensionar para desktop
   useEffect(() => {
     if (isMobileOpen) {
       const originalOverflow = document.body.style.overflow;
@@ -66,10 +67,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onCloseMobile?.();
         }
       };
+      const handleResize = () => {
+        if (window.innerWidth >= 768) {
+          onCloseMobile?.();
+        }
+      };
       window.addEventListener('keydown', handleKeyDown);
+      window.addEventListener('resize', handleResize);
       return () => {
         document.body.style.overflow = originalOverflow;
         window.removeEventListener('keydown', handleKeyDown);
+        window.removeEventListener('resize', handleResize);
       };
     }
     return undefined;
@@ -96,8 +104,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const renderNavList = (collapsed: boolean) => (
-    <nav className="p-3 sm:p-4 flex flex-col gap-1 overflow-y-auto max-h-[calc(100vh-210px)]">
+  const handleLogoClick = () => {
+    scrollToPageTop();
+    if (onCloseMobile) {
+      onCloseMobile();
+    }
+  };
+
+  const renderNavList = (collapsed: boolean, isMobile = false) => (
+    <nav
+      aria-label="Navegação do painel"
+      className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-4 flex flex-col gap-1"
+    >
       {navItems.map((item) => {
         const isActive = effectiveTab === item.id;
         return (
@@ -105,7 +123,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             key={item.id}
             type="button"
             onClick={() => handleItemClick(item.id)}
-            className={`w-full h-10 px-3 rounded-lg flex items-center gap-3 transition-colors text-left cursor-pointer ${
+            aria-current={isActive ? 'page' : undefined}
+            className={`w-full ${
+              isMobile ? 'min-h-[44px] py-2' : 'h-10'
+            } px-3 rounded-lg flex items-center gap-3 transition-colors text-left cursor-pointer shrink-0 ${
               isActive
                 ? 'bg-[#131b2e] text-[#ffffff] font-semibold shadow-[0_1px_3px_0_rgba(15,23,42,0.08)]'
                 : item.highlight
@@ -118,6 +139,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className={`material-symbols-outlined text-[20px] shrink-0 ${
                 isActive ? 'text-[#ffffff]' : item.highlight ? 'text-[#006a61]' : 'text-[#45464d]'
               }`}
+              aria-hidden="true"
             >
               {item.icon}
             </span>
@@ -125,7 +147,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="text-[13px] truncate flex-1">{item.label}</span>
             )}
             {!collapsed && item.highlight && !isActive && (
-              <span className="px-1.5 py-0.5 text-[9px] font-mono font-bold rounded bg-[#006a61] text-[#ffffff] uppercase tracking-wider">
+              <span className="px-1.5 py-0.5 text-[9px] font-mono font-bold rounded bg-[#006a61] text-[#ffffff] uppercase tracking-wider shrink-0">
                 R$
               </span>
             )}
@@ -135,8 +157,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     </nav>
   );
 
-  const renderUserFooter = (collapsed: boolean) => (
-    <div className="p-4 border-t border-[#eff4ff] flex flex-col gap-2">
+  const renderUserFooter = (collapsed: boolean, isMobile = false) => (
+    <div
+      className={`shrink-0 p-4 border-t border-[#eff4ff] flex flex-col gap-2 ${
+        isMobile ? 'pb-[max(1rem,env(safe-area-inset-bottom))]' : ''
+      }`}
+    >
       {!collapsed && userName && (
         <div className="px-2 py-1 flex items-center gap-2.5">
           {userAvatar ? (
@@ -172,12 +198,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onLogout}
-          className={`w-full h-9 rounded-lg flex items-center justify-center gap-2 text-xs font-medium text-[#ba1a1a] hover:bg-[#ffdad6]/30 transition-colors cursor-pointer ${
+          className={`w-full ${
+            isMobile ? 'min-h-[44px]' : 'h-9'
+          } rounded-lg flex items-center justify-center gap-2 text-xs font-medium text-[#ba1a1a] hover:bg-[#ffdad6]/30 transition-colors cursor-pointer ${
             collapsed ? 'px-0' : 'px-3'
           }`}
           title={isDemo ? 'Sair do Modo Demonstração' : 'Encerrar Sessão'}
         >
-          <span className="material-symbols-outlined text-[18px]">logout</span>
+          <span className="material-symbols-outlined text-[18px]" aria-hidden="true">logout</span>
           {!collapsed && <span>{isDemo ? 'Sair da Demonstração' : 'Encerrar Sessão'}</span>}
         </button>
       )}
@@ -188,80 +216,81 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <>
       {/* 1. Desktop Sidebar (fixo/sticky no fluxo normal de tela) */}
       <aside
-        className={`hidden md:flex flex-col justify-between shrink-0 h-screen sticky top-0 bg-[#ffffff] border-r border-[#eff4ff] select-none transition-all duration-300 z-30 ${
+        className={`hidden md:flex flex-col shrink-0 h-screen h-[100dvh] sticky top-0 overflow-hidden bg-[#ffffff] border-r border-[#eff4ff] select-none transition-all duration-300 z-30 ${
           isCollapsed ? 'w-20' : 'w-72'
         }`}
       >
-        <div className="flex flex-col">
-          {/* Brand Header */}
-          <div className="h-16 px-6 flex items-center justify-between border-b border-[#eff4ff]">
-            <div
-              className="flex items-center gap-3 overflow-hidden cursor-pointer"
-              onClick={() => onSelectTab('visao-geral')}
-            >
-              <div className="w-8 h-8 rounded-lg bg-[#000000] text-[#ffffff] flex items-center justify-center shrink-0 font-bold text-base shadow-sm">
-                <span className="material-symbols-outlined text-[20px]">analytics</span>
-              </div>
-              {!isCollapsed && (
-                <div className="flex flex-col min-w-0">
-                  <span className="font-semibold text-lg text-[#0b1c30] leading-none tracking-tight">
-                    IPCA-Casa
-                  </span>
-                  <span className="text-[11px] font-mono uppercase tracking-wider text-[#45464d] mt-0.5">
-                    {modeCopy.badgeLabel}
-                  </span>
-                </div>
-              )}
+        {/* Brand Header */}
+        <div className="h-16 px-4 lg:px-6 flex items-center justify-between gap-2 border-b border-[#eff4ff] shrink-0">
+          <button
+            type="button"
+            onClick={handleLogoClick}
+            aria-label="IPCA-Casa — voltar ao topo da página"
+            className="flex items-center gap-3 overflow-hidden cursor-pointer text-left min-w-0"
+          >
+            <div className="w-8 h-8 rounded-lg bg-[#000000] text-[#ffffff] flex items-center justify-center shrink-0 font-bold text-base shadow-sm">
+              <span className="material-symbols-outlined text-[20px]" aria-hidden="true">analytics</span>
             </div>
-            <button
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
-              type="button"
-              onClick={onToggleCollapse}
-              title={isCollapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'}
-            >
-              <span className="material-symbols-outlined text-[18px]">
-                {isCollapsed ? 'menu' : 'menu_open'}
-              </span>
-            </button>
-          </div>
-
-          {/* Demo Mode Notice */}
-          {isDemo && !isCollapsed && (
-            <div className="mx-4 mt-3 p-3 rounded-xl bg-[#eff4ff] border border-[#dce9ff] text-xs flex flex-col gap-2">
-              <div className="flex items-center gap-1.5 font-bold text-[#006a61]">
-                <span className="material-symbols-outlined text-[16px]">lock</span>
-                <span className="truncate">{demoProfileLabel || 'Ambiente de Demonstração'}</span>
+            {!isCollapsed && (
+              <div className="flex flex-col min-w-0">
+                <span className="font-semibold text-lg text-[#0b1c30] leading-none tracking-tight truncate">
+                  IPCA-Casa
+                </span>
+                <span className="text-[11px] font-mono uppercase tracking-wider text-[#45464d] mt-0.5 truncate">
+                  {modeCopy.badgeLabel}
+                </span>
               </div>
-              <p className="text-[11px] text-[#45464d] leading-snug">
-                Dados fictícios somente leitura. As informações não podem ser alteradas.
-              </p>
-              <div className="flex flex-col gap-1.5 pt-0.5">
-                {onChangeDemoProfile && (
-                  <button
-                    type="button"
-                    onClick={onChangeDemoProfile}
-                    className="w-full h-8 px-2.5 rounded-lg bg-[#ffffff] border border-[#dce9ff] hover:border-[#0b1c30] text-[#0b1c30] text-[11px] font-semibold transition-colors cursor-pointer"
-                  >
-                    Trocar perfil demonstrativo
-                  </button>
-                )}
-                {onGoToPlans && (
-                  <button
-                    type="button"
-                    onClick={onGoToPlans}
-                    className="w-full h-8 px-2.5 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-[11px] font-semibold transition-colors cursor-pointer"
-                  >
-                    Conhecer planos
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {renderNavList(isCollapsed)}
+            )}
+          </button>
+          <button
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer shrink-0"
+            type="button"
+            onClick={onToggleCollapse}
+            aria-label={isCollapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'}
+            title={isCollapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'}
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              {isCollapsed ? 'menu' : 'menu_open'}
+            </span>
+          </button>
         </div>
 
-        {renderUserFooter(isCollapsed)}
+        {/* Demo Mode Notice */}
+        {isDemo && !isCollapsed && (
+          <div className="mx-4 mt-3 p-3 rounded-xl bg-[#eff4ff] border border-[#dce9ff] text-xs flex flex-col gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 font-bold text-[#006a61]">
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">lock</span>
+              <span className="truncate">{demoProfileLabel || 'Ambiente de Demonstração'}</span>
+            </div>
+            <p className="text-[11px] text-[#45464d] leading-snug">
+              Dados fictícios somente leitura. As informações não podem ser alteradas.
+            </p>
+            <div className="flex flex-col gap-1.5 pt-0.5">
+              {onChangeDemoProfile && (
+                <button
+                  type="button"
+                  onClick={onChangeDemoProfile}
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#ffffff] border border-[#dce9ff] hover:border-[#0b1c30] text-[#0b1c30] text-[11px] font-semibold transition-colors cursor-pointer"
+                >
+                  Trocar perfil demonstrativo
+                </button>
+              )}
+              {onGoToPlans && (
+                <button
+                  type="button"
+                  onClick={onGoToPlans}
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-[11px] font-semibold transition-colors cursor-pointer"
+                >
+                  Conhecer planos
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {renderNavList(isCollapsed, false)}
+
+        {renderUserFooter(isCollapsed, false)}
       </aside>
 
       {/* 2. Mobile Drawer & Overlay Backdrop */}
@@ -279,79 +308,79 @@ export const Sidebar: React.FC<SidebarProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label="Menu de Navegação Principal"
-            className="relative w-72 max-w-[85vw] h-full bg-[#ffffff] shadow-2xl z-50 flex flex-col justify-between select-none"
+            className="relative w-72 max-w-[85vw] h-full h-[100dvh] bg-[#ffffff] shadow-2xl z-50 flex flex-col overflow-hidden select-none pt-[env(safe-area-inset-top)]"
           >
-            <div className="flex flex-col">
-              <div className="h-16 px-5 flex items-center justify-between border-b border-[#eff4ff]">
-                <div
-                  className="flex items-center gap-3 cursor-pointer"
-                  onClick={() => handleItemClick('visao-geral')}
-                >
-                  <div className="w-8 h-8 rounded-lg bg-[#000000] text-[#ffffff] flex items-center justify-center shrink-0 font-bold text-base shadow-sm">
-                    <span className="material-symbols-outlined text-[20px]">analytics</span>
-                  </div>
-                  <div className="flex flex-col min-w-0">
-                    <span className="font-semibold text-lg text-[#0b1c30] leading-none tracking-tight">
-                      IPCA-Casa
-                    </span>
-                    <span className="text-[11px] font-mono uppercase tracking-wider text-[#45464d] mt-0.5">
-                      {modeCopy.badgeLabel}
-                    </span>
-                  </div>
+            <div className="h-16 px-4 flex items-center justify-between gap-2 border-b border-[#eff4ff] shrink-0">
+              <button
+                type="button"
+                onClick={handleLogoClick}
+                aria-label="IPCA-Casa — voltar ao topo da página"
+                className="flex items-center gap-3 cursor-pointer text-left min-w-0"
+              >
+                <div className="w-8 h-8 rounded-lg bg-[#000000] text-[#ffffff] flex items-center justify-center shrink-0 font-bold text-base shadow-sm">
+                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">analytics</span>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={onCloseMobile}
-                  aria-label="Fechar menu"
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[20px]">close</span>
-                </button>
-              </div>
-
-              {isDemo && (
-                <div className="mx-4 mt-3 p-3 rounded-xl bg-[#eff4ff] border border-[#dce9ff] text-xs flex flex-col gap-2">
-                  <div className="flex items-center gap-1.5 font-bold text-[#006a61]">
-                    <span className="material-symbols-outlined text-[16px]">lock</span>
-                    <span className="truncate">{demoProfileLabel || 'Ambiente de Demonstração'}</span>
-                  </div>
-                  <p className="text-[11px] text-[#45464d] leading-snug">
-                    Dados fictícios somente leitura. As informações não podem ser alteradas.
-                  </p>
-                  <div className="flex flex-col gap-1.5 pt-0.5">
-                    {onChangeDemoProfile && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onChangeDemoProfile();
-                          onCloseMobile?.();
-                        }}
-                        className="w-full h-8 px-2.5 rounded-lg bg-[#ffffff] border border-[#dce9ff] hover:border-[#0b1c30] text-[#0b1c30] text-[11px] font-semibold transition-colors cursor-pointer"
-                      >
-                        Trocar perfil demonstrativo
-                      </button>
-                    )}
-                    {onGoToPlans && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onGoToPlans();
-                          onCloseMobile?.();
-                        }}
-                        className="w-full h-8 px-2.5 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-[11px] font-semibold transition-colors cursor-pointer"
-                      >
-                        Conhecer planos
-                      </button>
-                    )}
-                  </div>
+                <div className="flex flex-col min-w-0">
+                  <span className="font-semibold text-lg text-[#0b1c30] leading-none tracking-tight truncate">
+                    IPCA-Casa
+                  </span>
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-[#45464d] mt-0.5 truncate">
+                    {modeCopy.badgeLabel}
+                  </span>
                 </div>
-              )}
+              </button>
 
-              {renderNavList(false)}
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                aria-label="Fechar menu"
+                className="w-11 h-11 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[22px]" aria-hidden="true">close</span>
+              </button>
             </div>
 
-            {renderUserFooter(false)}
+            {isDemo && (
+              <div className="mx-4 mt-3 p-3 rounded-xl bg-[#eff4ff] border border-[#dce9ff] text-xs flex flex-col gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 font-bold text-[#006a61]">
+                  <span className="material-symbols-outlined text-[16px]" aria-hidden="true">lock</span>
+                  <span className="truncate">{demoProfileLabel || 'Ambiente de Demonstração'}</span>
+                </div>
+                <p className="text-[11px] text-[#45464d] leading-snug">
+                  Dados fictícios somente leitura. As informações não podem ser alteradas.
+                </p>
+                <div className="flex flex-col gap-1.5 pt-0.5">
+                  {onChangeDemoProfile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeDemoProfile();
+                        onCloseMobile?.();
+                      }}
+                      className="w-full min-h-[40px] px-2.5 rounded-lg bg-[#ffffff] border border-[#dce9ff] hover:border-[#0b1c30] text-[#0b1c30] text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      Trocar perfil demonstrativo
+                    </button>
+                  )}
+                  {onGoToPlans && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onGoToPlans();
+                        onCloseMobile?.();
+                      }}
+                      className="w-full min-h-[40px] px-2.5 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      Conhecer planos
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {renderNavList(false, true)}
+
+            {renderUserFooter(false, true)}
           </div>
         </div>
       )}

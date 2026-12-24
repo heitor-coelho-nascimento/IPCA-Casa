@@ -66,6 +66,15 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !importing) onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, importing, onClose]);
+
   if (!isOpen) return null;
 
   const targetProfileId = activeProfileId || items[0]?.profileId || 'profile-clean-slate';
@@ -373,17 +382,25 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   const isPreviewOpen = Boolean(csvPreview || jsonPreview);
 
   return (
-    <div className="fixed inset-0 bg-[#213145]/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="import-export-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !importing) onClose();
+      }}
+      className="fixed inset-0 bg-[#213145]/40 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
+    >
       <div
-        className={`bg-[#ffffff] rounded-2xl w-full shadow-2xl flex flex-col overflow-hidden max-h-[90vh] ${
+        className={`bg-[#ffffff] rounded-2xl w-full shadow-2xl flex flex-col overflow-hidden max-h-[90dvh] ${
           isPreviewOpen ? 'max-w-3xl' : 'max-w-lg'
         }`}
       >
         {/* Modal Header */}
-        <div className="p-6 bg-[#eff4ff] flex items-center justify-between border-b border-[#e5eeff]">
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-[24px] text-[#0b1c30]">sync_alt</span>
-            <span className="text-xl font-bold text-[#0b1c30]">
+        <div className="p-4 sm:p-6 bg-[#eff4ff] flex items-center justify-between gap-2 border-b border-[#e5eeff]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="material-symbols-outlined text-[24px] text-[#0b1c30] shrink-0">sync_alt</span>
+            <span id="import-export-modal-title" className="text-lg sm:text-xl font-bold text-[#0b1c30] truncate">
               {isPreviewOpen
                 ? 'Prévia e Validação de Importação'
                 : isBiz
@@ -395,15 +412,17 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
           </div>
           <button
             type="button"
+            disabled={importing}
             onClick={onClose}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#dce9ff] cursor-pointer"
+            aria-label="Fechar janela de importação e exportação"
+            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#45464d] hover:bg-[#dce9ff] cursor-pointer shrink-0 disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-[20px]">close</span>
           </button>
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 flex flex-col gap-4 overflow-y-auto">
+        <div className="p-4 sm:p-6 flex-1 min-h-0 flex flex-col gap-4 overflow-y-auto">
           {feedback && (
             <div
               className={`p-3 rounded-xl text-xs font-mono border ${
@@ -503,8 +522,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
               )}
 
               {/* Tabela de Prévia */}
-              <div className="border border-[#eff4ff] rounded-xl overflow-x-auto max-h-64 overflow-y-auto">
-                <table className="w-full text-left border-collapse text-xs">
+              <div className="border border-[#eff4ff] rounded-xl overflow-x-auto scroll-touch-x max-h-64 overflow-y-auto">
+                <table className="w-full min-w-[540px] text-left border-collapse text-xs">
                   <thead className="bg-[#eff4ff] text-[#45464d] font-mono sticky top-0">
                     <tr>
                       <th className="py-2 px-3">Linha</th>
@@ -677,11 +696,11 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="p-4 bg-[#eff4ff] flex items-center justify-between gap-2 border-t border-[#e5eeff]">
+        <div className="p-4 bg-[#eff4ff] flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2 border-t border-[#e5eeff]">
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2 rounded-lg bg-[#ffffff] hover:bg-[#e5eeff] text-[#0b1c30] text-sm font-medium transition-colors shadow-sm cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 px-5 py-2 rounded-lg bg-[#ffffff] hover:bg-[#e5eeff] text-[#0b1c30] text-sm font-medium transition-colors shadow-sm cursor-pointer"
           >
             Fechar
           </button>
@@ -694,7 +713,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
                 Boolean(jsonPreview && jsonPreview.validItems.length === 0)
               }
               onClick={handleConfirmImport}
-              className="px-5 py-2 rounded-lg bg-[#006a61] hover:bg-[#004e47] disabled:opacity-50 text-[#ffffff] text-sm font-semibold transition-colors shadow-sm cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 px-5 py-2 rounded-lg bg-[#006a61] hover:bg-[#004e47] disabled:opacity-50 text-[#ffffff] text-sm font-semibold transition-colors shadow-sm cursor-pointer"
             >
               {importing
                 ? 'Importando...'

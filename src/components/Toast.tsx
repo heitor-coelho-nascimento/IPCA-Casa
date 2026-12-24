@@ -10,7 +10,11 @@ export const ToastContainer: React.FC<ToastProps> = ({ toasts, onDismiss }) => {
   if (!toasts || toasts.length === 0) return null;
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-4 right-4 sm:left-auto sm:right-5 sm:w-full sm:max-w-sm z-[60] flex flex-col gap-2 pointer-events-none"
+    >
       {toasts.map((toast) => {
         const bgColors = {
           success: 'bg-[#006a61] text-[#ffffff] border-[#86f2e4]/40',
@@ -27,20 +31,21 @@ export const ToastContainer: React.FC<ToastProps> = ({ toasts, onDismiss }) => {
         return (
           <div
             key={toast.id}
-            className={`pointer-events-auto flex items-start gap-3 p-4 rounded-xl shadow-xl border text-xs font-mono transition-all duration-300 animate-slide-up ${bgColors[toast.type]}`}
+            className={`pointer-events-auto flex items-start gap-3 p-3.5 sm:p-4 rounded-xl shadow-xl border text-xs font-mono transition-all duration-300 animate-slide-up ${bgColors[toast.type]}`}
           >
-            <span className="material-symbols-outlined text-[18px] shrink-0 mt-0.5">
+            <span className="material-symbols-outlined text-[18px] shrink-0 mt-0.5" aria-hidden="true">
               {icons[toast.type]}
             </span>
-            <div className="flex-1 leading-snug">
+            <div className="flex-1 min-w-0 leading-snug break-words">
               <span>{toast.message}</span>
             </div>
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
-              className="text-white/70 hover:text-white shrink-0 cursor-pointer ml-1"
+              aria-label="Fechar notificação"
+              className="w-8 h-8 -mr-1.5 -mt-1 rounded-lg flex items-center justify-center text-white/80 hover:text-white hover:bg-white/10 shrink-0 cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[16px]">close</span>
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
             </button>
           </div>
         );

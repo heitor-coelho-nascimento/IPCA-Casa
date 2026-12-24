@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { COMMERCIAL_PLANS, formatBRL } from '../config/billing';
 import { POLICY_VERSION, TERMS_VERSION } from '../config/privacy';
 import { AuthService } from '../services/auth';
 import { savePendingTermsAcceptance } from '../services/consent';
 import { BillingPlanId, UserAccount } from '../types';
+import { markPerf, measurePerf } from '../utils/performance';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface AuthModalProps {
@@ -41,6 +42,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const submitLockRef = useRef(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -55,9 +57,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   }, [isOpen, initialMode, initialError, pendingVerificationEmail]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !loading && !googleLoading) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, loading, googleLoading, onClose]);
+
   if (!isOpen) return null;
 
   const handleGoogleSignIn = async () => {
+    if (submitLockRef.current || loading || googleLoading) return;
     setError(null);
     setMessage(null);
 
@@ -77,7 +91,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       });
     }
 
+    submitLockRef.current = true;
     setGoogleLoading(true);
+    markPerf('login_start');
 
     try {
       const { startGoogleOAuthPopup } = await import('../services/googleOAuth');
@@ -85,21 +101,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (!result.success || !result.session) {
         setError(result.error || 'Falha ao entrar com Google.');
       } else {
+        markPerf('login_complete');
+        measurePerf('login_google', 'login_start', 'login_complete');
+        // onSuccess fecha o modal e executa a navegação autenticada sem acionar o redirect de cancelamento do onClose
         onSuccess(result.session.user, Boolean(result.isNewUser));
-        onClose();
       }
     } catch {
       setError('Erro inesperado ao autenticar com o Google.');
     } finally {
+      submitLockRef.current = false;
       setGoogleLoading(false);
     }
   };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || loading || googleLoading) return;
     setError(null);
     setMessage(null);
+    submitLockRef.current = true;
     setLoading(true);
+    markPerf('login_start');
 
     try {
       const result = await AuthService.login({ email, password });
@@ -110,21 +132,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
       if (result.success && result.session) {
+        markPerf('login_complete');
+        measurePerf('login_email_password', 'login_start', 'login_complete');
         setPassword('');
         onSuccess(result.session.user, Boolean(result.isNewUser));
-        onClose();
         return;
       }
       setError(result.error || 'Falha ao autenticar.');
     } catch {
       setError('Erro ao processar autenticação. Tente novamente.');
     } finally {
+      submitLockRef.current = false;
       setLoading(false);
     }
   };
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || loading || googleLoading) return;
     setError(null);
     setExistingEmailPrompt(false);
     setMessage(null);
@@ -148,6 +173,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       capturedAt: new Date().toISOString(),
     });
 
+    submitLockRef.current = true;
     setLoading(true);
     try {
       const result = await AuthService.register({ email, displayName, password });
@@ -180,30 +206,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setPassword('');
         setConfirmPassword('');
         onSuccess(result.session.user, true);
-        onClose();
       }
     } catch {
       setError('Erro ao registrar conta. Tente novamente.');
     } finally {
+      submitLockRef.current = false;
       setLoading(false);
     }
   };
 
   const handleCheckVerification = async () => {
+    if (submitLockRef.current || loading || googleLoading) return;
     setError(null);
     setMessage(null);
+    submitLockRef.current = true;
     setLoading(true);
     try {
       const status = await AuthService.checkEmailVerifiedAndBootstrap();
       if (status.verified && status.user) {
         onSuccess(status.user, Boolean(status.isNewUser));
-        onClose();
       } else {
         setError(status.error || 'Verificação ainda pendente.');
       }
     } catch {
       setError('Erro ao verificar confirmação de e-mail.');
     } finally {
+      submitLockRef.current = false;
       setLoading(false);
     }
   };
@@ -254,23 +282,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-[#213145]/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-[#ffffff] rounded-2xl max-w-md w-full shadow-2xl p-6 flex flex-col gap-5 border border-[#eff4ff] max-h-[92vh] overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="auth-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !loading && !googleLoading) onClose();
+      }}
+      className="fixed inset-0 bg-[#213145]/50 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
+    >
+      <div className="bg-[#ffffff] rounded-2xl max-w-md w-full shadow-2xl p-4 sm:p-6 flex flex-col gap-4 sm:gap-5 border border-[#eff4ff] max-h-[92dvh] overflow-y-auto">
         {/* Modal Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-[#eff4ff]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#000000] text-[#ffffff] flex items-center justify-center font-bold text-sm shadow-sm">
+        <div className="flex items-start sm:items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#000000] text-[#ffffff] flex items-center justify-center font-bold text-sm shadow-sm shrink-0">
               <span className="material-symbols-outlined text-[18px]">analytics</span>
             </div>
-            <div>
-              <h2 className="text-base font-bold text-[#0b1c30]">
+            <div className="min-w-0">
+              <h2 id="auth-modal-title" className="text-base font-bold text-[#0b1c30] leading-tight">
                 {mode === 'login' && 'Entrar na sua Conta'}
                 {mode === 'register' && 'Criar Conta no IPCA-Casa'}
                 {mode === 'recover' && 'Recuperar Senha'}
                 {mode === 'verify-email' && 'Verificar Endereço de E-mail'}
                 {mode === 'terms' && 'Termos & Privacidade'}
               </h2>
-              <span className="text-[11px] font-mono text-[#76777d]">
+              <span className="text-[11px] font-mono text-[#76777d] block truncate">
                 {mode === 'login' && 'Firebase Authentication • Dados em nuvem isolados'}
                 {mode === 'register' && 'Conta protegida com verificação de e-mail'}
                 {mode === 'recover' && 'Redefinição oficial via Firebase Authentication'}
@@ -282,8 +318,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <button
             onClick={onClose}
             type="button"
+            disabled={loading || googleLoading}
             aria-label="Fechar janela de autenticação"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
+            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer shrink-0 disabled:opacity-50"
           >
             ✕
           </button>
@@ -325,7 +362,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 setExistingEmailPrompt(false);
                 setMessage(null);
               }}
-              className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              className={`flex-1 min-h-[40px] sm:min-h-0 py-2 sm:py-1.5 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 mode === 'login' ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm' : 'text-[#45464d]'
               }`}
             >
@@ -339,7 +376,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 setExistingEmailPrompt(false);
                 setMessage(null);
               }}
-              className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              className={`flex-1 min-h-[40px] sm:min-h-0 py-2 sm:py-1.5 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                 mode === 'register' ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm' : 'text-[#45464d]'
               }`}
             >
@@ -496,7 +533,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="flex flex-col gap-1">
                 <label className="text-xs font-mono text-[#45464d]">Senha:</label>
                 <input
@@ -507,7 +544,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Mín. 6 dígitos"
-                  className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
+                  className="h-11 sm:h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
                 />
               </div>
               <div className="flex flex-col gap-1">
@@ -520,7 +557,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Repita a senha"
-                  className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
+                  className="h-11 sm:h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
                 />
               </div>
             </div>
@@ -665,7 +702,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         )}
 
-        <div className="pt-3 border-t border-[#eff4ff] flex items-center justify-between">
+        <div className="pt-3 border-t border-[#eff4ff] flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs text-[#76777d]">Quer apenas experimentar?</span>
           <button
             type="button"
@@ -673,7 +710,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               onClose();
               onEnterDemo();
             }}
-            className="text-xs font-semibold text-[#006a61] hover:underline flex items-center gap-1 cursor-pointer"
+            className="min-h-[36px] text-xs font-semibold text-[#006a61] hover:underline flex items-center gap-1 cursor-pointer"
           >
             <span>Acessar Modo Demonstração</span>
             <span className="material-symbols-outlined text-[14px]">arrow_forward</span>

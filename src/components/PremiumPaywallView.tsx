@@ -69,20 +69,20 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#f8f9ff] text-[#0b1c30] flex items-center justify-center px-6 py-12">
-      <div className="max-w-3xl w-full bg-[#ffffff] rounded-3xl p-8 border border-[#eff4ff] shadow-xl flex flex-col gap-6">
+    <div className="min-h-screen min-h-[100dvh] bg-[#f8f9ff] text-[#0b1c30] flex items-center justify-center px-4 sm:px-6 py-8 sm:py-12 pb-[max(2rem,env(safe-area-inset-bottom))]">
+      <div className="max-w-3xl w-full bg-[#ffffff] rounded-3xl p-5 sm:p-8 border border-[#eff4ff] shadow-xl flex flex-col gap-5 sm:gap-6">
         <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#eff4ff]">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-[#000000] text-[#ffffff] flex items-center justify-center">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-[#000000] text-[#ffffff] flex items-center justify-center shrink-0">
               <span className="material-symbols-outlined text-[24px]" aria-hidden="true">
                 workspace_premium
               </span>
             </div>
-            <div>
+            <div className="min-w-0">
               <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#006a61]">
                 Acesso Exclusivo para Assinantes
               </span>
-              <h1 className="text-2xl font-bold text-[#0b1c30]">
+              <h1 className="text-xl sm:text-2xl font-bold text-[#0b1c30] leading-tight">
                 {status === 'pending_payment'
                   ? 'Aguardando confirmação do seu pagamento'
                   : status === 'suspended'
@@ -99,7 +99,7 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
           <button
             type="button"
             onClick={onLogout}
-            className="h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#ffdad6]/40 text-xs font-mono font-semibold text-[#45464d] hover:text-[#ba1a1a] cursor-pointer"
+            className="min-h-[40px] sm:h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#ffdad6]/40 text-xs font-mono font-semibold text-[#45464d] hover:text-[#ba1a1a] cursor-pointer max-w-full truncate"
           >
             Sair ({userEmail || 'conta'})
           </button>
@@ -159,7 +159,7 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
             <button
               type="button"
               onClick={() => onGoToCheckout('monthly')}
-              className="h-10 rounded-xl bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-mono font-bold cursor-pointer"
+              className="min-h-[44px] sm:h-10 px-4 rounded-xl bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-mono font-bold cursor-pointer"
             >
               {status === 'pending_payment' && snapshot?.subscription?.planId === 'monthly'
                 ? 'Concluir Pagamento Mensal'
@@ -183,7 +183,7 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
             <button
               type="button"
               onClick={() => onGoToCheckout('annual')}
-              className="h-10 rounded-xl bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs font-mono font-bold cursor-pointer"
+              className="min-h-[44px] sm:h-10 px-4 rounded-xl bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs font-mono font-bold cursor-pointer"
             >
               {status === 'pending_payment' && snapshot?.subscription?.planId === 'annual'
                 ? 'Concluir Pagamento Anual'
@@ -192,12 +192,12 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#eff4ff]">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-3 pt-4 border-t border-[#eff4ff]">
           <button
             type="button"
             onClick={handleCheckPayment}
             disabled={checking}
-            className="h-10 px-4 rounded-xl bg-[#006a61] hover:bg-[#005049] text-[#ffffff] text-xs font-mono font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+            className="min-h-[44px] sm:h-10 px-4 rounded-xl bg-[#006a61] hover:bg-[#005049] text-[#ffffff] text-xs font-mono font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
           >
             <span
               className={`material-symbols-outlined text-[16px] ${
@@ -213,7 +213,7 @@ export const PremiumPaywallView: React.FC<PremiumPaywallViewProps> = ({
           <button
             type="button"
             onClick={onEnterDemo}
-            className="text-xs font-semibold text-[#45464d] hover:text-[#0b1c30] underline underline-offset-4 cursor-pointer"
+            className="min-h-[40px] text-xs font-semibold text-[#45464d] hover:text-[#0b1c30] underline underline-offset-4 cursor-pointer text-center sm:text-left"
           >
             Ou explorar a demonstração ilustrativa (/demo)
           </button>

@@ -18,7 +18,7 @@ export const HowItWorksPublicPage: React.FC<HowItWorksPublicPageProps> = ({
   };
 
   return (
-    <main className="max-w-[1200px] mx-auto w-full px-6 lg:px-12 py-12 flex flex-col gap-12">
+    <main className="max-w-[1200px] mx-auto w-full px-4 sm:px-6 lg:px-12 py-8 sm:py-12 flex flex-col gap-10 sm:gap-12">
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs font-mono text-[#76777d]">
         <a href="/" onClick={(e) => handleLink(e, '/')} className="hover:text-[#0b1c30] underline">
           Início
@@ -31,10 +31,10 @@ export const HowItWorksPublicPage: React.FC<HowItWorksPublicPageProps> = ({
         <span className="font-mono text-xs uppercase tracking-wider font-bold text-[#006a61]">
           Fluxo de Análise do Orçamento Doméstico
         </span>
-        <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold text-[#0b1c30] tracking-tight leading-tight">
+        <h1 className="text-[clamp(1.75rem,5vw,3rem)] font-extrabold text-[#0b1c30] tracking-tight leading-tight">
           Como funciona o IPCA-Casa para medir sua inflação pessoal
         </h1>
-        <p className="text-base text-[#45464d] leading-relaxed">
+        <p className="text-sm sm:text-base text-[#45464d] leading-relaxed">
           Em vez de usar uma cesta genérica igual para todo o país, o IPCA-Casa organiza os gastos reais da sua casa em 9 grupos compatíveis com o IBGE e calcula o impacto mensal e anual em Reais (R$) no seu salário.
         </p>
       </header>
@@ -143,25 +143,25 @@ export const HowItWorksPublicPage: React.FC<HowItWorksPublicPageProps> = ({
       </section>
 
       {/* CTAs */}
-      <section className="bg-[#131b2e] text-[#ffffff] rounded-3xl p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+      <section className="bg-[#131b2e] text-[#ffffff] rounded-3xl p-5 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-5 sm:gap-6">
         <div className="flex flex-col gap-2 max-w-xl">
-          <h2 className="text-2xl font-bold">Pronto para calcular o impacto no seu orçamento?</h2>
-          <p className="text-sm text-[#dae2fd]">
+          <h2 className="text-xl sm:text-2xl font-bold">Pronto para calcular o impacto no seu orçamento?</h2>
+          <p className="text-xs sm:text-sm text-[#dae2fd]">
             Experimente o modo demonstração com dados educativos em /demo ou conheça os planos Mensal e Anual para acompanhar o orçamento real da sua casa.
           </p>
         </div>
-        <div className="flex flex-wrap gap-3 shrink-0">
+        <div className="flex flex-col sm:flex-row flex-wrap gap-3 w-full md:w-auto shrink-0">
           <button
             type="button"
             onClick={onEnterDemo}
-            className="px-5 py-3 rounded-xl bg-[#213145] hover:bg-[#2c3f58] text-[#ffffff] text-xs font-semibold cursor-pointer transition-colors"
+            className="min-h-[44px] px-5 py-3 rounded-xl bg-[#213145] hover:bg-[#2c3f58] text-[#ffffff] text-xs font-semibold cursor-pointer transition-colors"
           >
             Testar Demonstração
           </button>
           <button
             type="button"
             onClick={onOpenRegister}
-            className="px-5 py-3 rounded-xl bg-[#86f2e4] hover:bg-[#6bd8cb] text-[#005049] text-xs font-mono font-bold cursor-pointer transition-colors"
+            className="min-h-[44px] px-5 py-3 rounded-xl bg-[#86f2e4] hover:bg-[#6bd8cb] text-[#005049] text-xs font-mono font-bold cursor-pointer transition-colors"
           >
             Ver Planos e Assinar
           </button>

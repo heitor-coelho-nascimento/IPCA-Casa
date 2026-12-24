@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ART_18_RIGHTS, PRIVACY_CONFIG, TERMS_VERSION, POLICY_VERSION } from '../config/privacy';
 import {
   reauthenticateCurrentUserWithGoogle,
@@ -70,6 +70,17 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deletingAccount, setDeletingAccount] = useState(false);
+
+  useEffect(() => {
+    if (!deleteModalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !deletingAccount) {
+        setDeleteModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [deleteModalOpen, deletingAccount]);
 
   const loadPrivacyHistory = async () => {
     if (!currentUser || !isFirebaseMode) return;
@@ -297,13 +308,13 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
   const isGoogleAccount = currentUser?.authProvider === 'google';
 
   return (
-    <div className="bg-[#ffffff] rounded-2xl p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4">
+    <div className="bg-[#ffffff] rounded-2xl p-4 sm:p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#eff4ff]">
-        <div className="flex items-center gap-3">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
           <div className="w-9 h-9 rounded-xl bg-[#eff4ff] flex items-center justify-center text-[#006a61] shrink-0">
             <span className="material-symbols-outlined text-[20px]">privacy_tip</span>
           </div>
-          <div>
+          <div className="min-w-0">
             <h3 className="text-base font-bold text-[#0b1c30]">
               Meus Dados e Privacidade (LGPD)
             </h3>
@@ -315,7 +326,7 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
         <button
           type="button"
           onClick={handleToggleExpand}
-          className="h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] font-mono text-xs font-semibold cursor-pointer self-start sm:self-auto"
+          className="min-h-[40px] sm:h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] font-mono text-xs font-semibold cursor-pointer self-start sm:self-auto shrink-0"
         >
           {expanded ? 'Recolher Central LGPD' : 'Abrir Central de Privacidade'}
         </button>
@@ -351,7 +362,7 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
         <button
           type="button"
           onClick={openCookiePreferencesModal}
-          className="h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] font-mono text-xs font-semibold cursor-pointer"
+          className="min-h-[40px] sm:h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] font-mono text-xs font-semibold cursor-pointer"
         >
           Preferências de Cookies
         </button>
@@ -359,7 +370,7 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
           <button
             type="button"
             onClick={onOpenPrivacyPolicy}
-            className="h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] font-mono text-xs font-semibold cursor-pointer"
+            className="min-h-[40px] sm:h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] font-mono text-xs font-semibold cursor-pointer"
           >
             Ver Política Completa
           </button>
@@ -370,7 +381,7 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
               type="button"
               disabled={exportingType !== null}
               onClick={handleExportJsonBundle}
-              className="h-9 px-3.5 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] font-mono text-xs font-semibold cursor-pointer disabled:opacity-60"
+              className="min-h-[40px] sm:h-9 px-3.5 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] font-mono text-xs font-semibold cursor-pointer disabled:opacity-60"
             >
               {exportingType === 'json' ? 'Gerando JSON...' : 'Exportar Meus Dados (JSON)'}
             </button>
@@ -378,7 +389,7 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
               type="button"
               disabled={exportingType !== null}
               onClick={handleExportCsvSummary}
-              className="h-9 px-3.5 rounded-lg border border-[#c6c6cd] bg-[#ffffff] hover:bg-[#eff4ff] text-[#0b1c30] font-mono text-xs font-semibold cursor-pointer disabled:opacity-60"
+              className="min-h-[40px] sm:h-9 px-3.5 rounded-lg border border-[#c6c6cd] bg-[#ffffff] hover:bg-[#eff4ff] text-[#0b1c30] font-mono text-xs font-semibold cursor-pointer disabled:opacity-60"
             >
               {exportingType === 'csv' ? 'Gerando CSV...' : 'Exportar Planilha (CSV)'}
             </button>
@@ -554,11 +565,14 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="delete-account-modal-title"
-          className="fixed inset-0 bg-[#213145]/60 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deletingAccount) setDeleteModalOpen(false);
+          }}
+          className="fixed inset-0 bg-[#213145]/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
         >
-          <div className="bg-[#ffffff] rounded-2xl max-w-md w-full shadow-2xl p-6 flex flex-col gap-4 border border-[#ffdad6]">
+          <div className="bg-[#ffffff] rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl p-5 sm:p-6 flex flex-col gap-4 border border-[#ffdad6]">
             <div className="flex items-start justify-between gap-2 pb-3 border-b border-[#eff4ff]">
-              <div>
+              <div className="min-w-0">
                 <h3 id="delete-account-modal-title" className="text-base font-bold text-[#ba1a1a]">
                   Confirmar Exclusão Permanente da Conta
                 </h3>
@@ -568,8 +582,10 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
               </div>
               <button
                 type="button"
+                disabled={deletingAccount}
                 onClick={() => setDeleteModalOpen(false)}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] cursor-pointer"
+                aria-label="Fechar modal de exclusão"
+                className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] cursor-pointer shrink-0 disabled:opacity-50"
               >
                 ✕
               </button>
@@ -590,13 +606,13 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
                 value={deleteTypedConfirm}
                 onChange={(e) => setDeleteTypedConfirm(e.target.value)}
                 placeholder="EXCLUIR"
-                className="h-10 px-3 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30]"
+                className="h-11 sm:h-10 px-3 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30]"
               />
             </div>
 
             {!isGoogleAccount && (
               <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-mono text-[#45464d]">
+                <label className="text-xs font-mono text-[#45464d] break-all">
                   Confirme sua senha atual ({currentUser.email}):
                 </label>
                 <input
@@ -604,17 +620,17 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
                   value={deletePassword}
                   onChange={(e) => setDeletePassword(e.target.value)}
                   placeholder="••••••••"
-                  className="h-10 px-3 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30]"
+                  className="h-11 sm:h-10 px-3 rounded-lg border border-[#c6c6cd] text-xs text-[#0b1c30]"
                 />
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#eff4ff]">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2 pt-2 border-t border-[#eff4ff]">
               <button
                 type="button"
                 disabled={deletingAccount}
                 onClick={() => setDeleteModalOpen(false)}
-                className="h-9 px-4 rounded-lg bg-[#eff4ff] text-[#0b1c30] text-xs font-semibold cursor-pointer"
+                className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#eff4ff] text-[#0b1c30] text-xs font-semibold cursor-pointer"
               >
                 Cancelar
               </button>
@@ -622,7 +638,7 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
                 type="button"
                 disabled={deletingAccount}
                 onClick={() => void executeAccountDeletion(isGoogleAccount ? 'google' : 'password')}
-                className="h-9 px-4 rounded-lg bg-[#ba1a1a] hover:bg-[#93000a] text-[#ffffff] font-mono text-xs font-semibold cursor-pointer disabled:opacity-60"
+                className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#ba1a1a] hover:bg-[#93000a] text-[#ffffff] font-mono text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
                 {deletingAccount
                   ? 'Excluindo conta e dados...'

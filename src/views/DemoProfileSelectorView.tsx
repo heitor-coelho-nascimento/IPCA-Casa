@@ -4,6 +4,7 @@ import {
   DemoProfileKey,
   getDemoProfileCards,
 } from '../config/demoEnvironments';
+import { scrollToPageTop } from '../utils/scroll';
 
 export interface DemoProfileSelectorViewProps {
   onSelectProfile: (profileKey: DemoProfileKey) => void;
@@ -55,65 +56,69 @@ export const DemoProfileSelectorView: React.FC<DemoProfileSelectorViewProps> = (
   const cards: readonly DemoProfileCardMeta[] = getDemoProfileCards();
 
   return (
-    <div className="min-h-screen bg-[#f8f9ff] text-[#0b1c30] flex flex-col">
+    <div className="min-h-screen min-h-[100dvh] bg-[#f8f9ff] text-[#0b1c30] flex flex-col">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 bg-[#ffffff]/90 backdrop-blur-md border-b border-[#eff4ff]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-30 bg-[#ffffff]/90 backdrop-blur-md border-b border-[#eff4ff] pt-[env(safe-area-inset-top)]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
-            onClick={onBackToHome}
-            className="flex items-center gap-3 text-left cursor-pointer group"
+            onClick={scrollToPageTop}
+            aria-label="IPCA Minha Casa — voltar ao topo da página"
+            className="flex items-center gap-2.5 sm:gap-3 text-left cursor-pointer group min-w-0"
           >
             <div className="w-9 h-9 rounded-lg bg-[#0b1c30] text-[#ffffff] flex items-center justify-center shrink-0 shadow-xs">
-              <span className="material-symbols-outlined text-[20px]">analytics</span>
+              <span className="material-symbols-outlined text-[20px]" aria-hidden="true">analytics</span>
             </div>
-            <div className="flex flex-col">
-              <span className="font-bold text-base sm:text-lg text-[#0b1c30] leading-none tracking-tight group-hover:text-[#006a61] transition-colors">
+            <div className="flex flex-col min-w-0">
+              <span className="font-bold text-sm sm:text-lg text-[#0b1c30] leading-none tracking-tight group-hover:text-[#006a61] transition-colors truncate">
                 IPCA Minha Casa
               </span>
-              <span className="text-[11px] font-mono uppercase tracking-wider text-[#45464d] mt-0.5">
+              <span className="hidden sm:block text-[11px] font-mono uppercase tracking-wider text-[#45464d] mt-0.5 truncate">
                 Ambiente de Demonstração
               </span>
             </div>
           </button>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             {isSignedInUser && onBackToUserPanel ? (
               <button
                 type="button"
                 onClick={onBackToUserPanel}
-                className="h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                className="min-h-[40px] px-2.5 sm:px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
-                Voltar à Minha Conta
+                <span className="sm:hidden">Minha Conta</span>
+                <span className="hidden sm:inline">Voltar à Minha Conta</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={onBackToHome}
-                className="h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                className="min-h-[40px] px-2.5 sm:px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
-                Voltar ao início
+                <span className="sm:hidden">Início</span>
+                <span className="hidden sm:inline">Voltar ao início</span>
               </button>
             )}
             <button
               type="button"
               onClick={onGoToPlans}
-              className="h-9 px-4 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+              className="min-h-[40px] px-3 sm:px-4 rounded-lg bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
-              Conhecer planos
+              <span className="sm:hidden">Planos</span>
+              <span className="hidden sm:inline">Conhecer planos</span>
             </button>
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 flex flex-col gap-10">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-14 flex flex-col gap-8 sm:gap-10">
         {/* Hero Intro */}
-        <section className="max-w-3xl mx-auto text-center flex flex-col items-center gap-4">
+        <section className="max-w-3xl mx-auto text-center flex flex-col items-center gap-3.5 sm:gap-4">
           <div className="text-xs font-mono uppercase tracking-[0.14em] font-semibold text-[#006a61]">
             Demonstração interativa · Somente leitura
           </div>
-          <h1 className="text-2xl sm:text-4xl font-extrabold text-[#0b1c30] tracking-tight leading-tight">
+          <h1 className="text-[clamp(1.4rem,5vw,2.25rem)] font-extrabold text-[#0b1c30] tracking-tight leading-tight">
             QUAL EXPERIÊNCIA VOCÊ DESEJA CONHECER?
           </h1>
           <p className="text-sm sm:text-base text-[#45464d] leading-relaxed max-w-2xl">
@@ -150,7 +155,7 @@ export const DemoProfileSelectorView: React.FC<DemoProfileSelectorViewProps> = (
                   }`}
                 />
 
-                <div className="p-6 sm:p-7 flex flex-col gap-5 flex-1">
+                <div className="p-5 sm:p-7 flex flex-col gap-5 flex-1">
                   {/* Header */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3">
@@ -216,18 +221,18 @@ export const DemoProfileSelectorView: React.FC<DemoProfileSelectorViewProps> = (
                 </div>
 
                 {/* Action Button */}
-                <div className="px-6 sm:px-7 pb-6 sm:pb-7 pt-1">
+                <div className="px-5 sm:px-7 pb-5 sm:pb-7 pt-1">
                   <button
                     type="button"
                     onClick={() => onSelectProfile(card.key)}
-                    className={`w-full h-11 rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer ${
+                    className={`w-full min-h-[44px] py-2.5 px-4 rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer ${
                       isPrimary
                         ? 'bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] shadow-xs'
                         : 'bg-[#0b1c30] hover:bg-[#213145] text-[#ffffff]'
                     }`}
                   >
                     <span>{card.ctaLabel}</span>
-                    <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_forward</span>
                   </button>
                 </div>
               </article>
@@ -236,7 +241,7 @@ export const DemoProfileSelectorView: React.FC<DemoProfileSelectorViewProps> = (
         </section>
 
         {/* Read-only Security Notice & Discrete Conversion Footer */}
-        <section className="rounded-2xl bg-[#ffffff] border border-[#dce9ff] p-6 sm:p-7 flex flex-col md:flex-row items-start md:items-center justify-between gap-5">
+        <section className="rounded-2xl bg-[#ffffff] border border-[#dce9ff] p-5 sm:p-7 flex flex-col md:flex-row items-start md:items-center justify-between gap-5">
           <div className="flex flex-col gap-1.5 max-w-2xl">
             <div className="text-xs font-mono font-bold uppercase tracking-wider text-[#0b1c30]">
               🔒 Dados fictícios e protegidos contra alteração
@@ -248,7 +253,7 @@ export const DemoProfileSelectorView: React.FC<DemoProfileSelectorViewProps> = (
           <button
             type="button"
             onClick={onGoToPlans}
-            className="h-10 px-5 rounded-xl bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-sm font-semibold shrink-0 transition-colors cursor-pointer"
+            className="w-full md:w-auto min-h-[44px] px-5 rounded-xl bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-sm font-semibold shrink-0 transition-colors cursor-pointer"
           >
             Conhecer planos
           </button>

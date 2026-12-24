@@ -46,7 +46,7 @@ export const PlansShowcaseSection: React.FC<PlansShowcaseSectionProps> = ({
           <button
             type="button"
             onClick={onEnterDemo}
-            className="self-start lg:self-auto px-4 py-2.5 rounded-xl bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-semibold transition-colors flex items-center gap-2 cursor-pointer"
+            className="self-start lg:self-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-semibold transition-colors flex items-center gap-2 cursor-pointer"
           >
             <span className="material-symbols-outlined text-[16px] text-[#006a61]" aria-hidden="true">
               science
@@ -57,16 +57,16 @@ export const PlansShowcaseSection: React.FC<PlansShowcaseSectionProps> = ({
       </div>
 
       {/* Cards Comparativos de Planos */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6 items-stretch">
         {/* Plano Mensal */}
         <article
-          className={`bg-[#ffffff] rounded-3xl p-6 sm:p-8 border shadow-sm flex flex-col justify-between gap-6 ${
+          className={`bg-[#ffffff] rounded-3xl p-5 sm:p-8 border shadow-sm flex flex-col justify-between gap-6 ${
             activePlanId === 'monthly' ? 'border-2 border-[#497cff]' : 'border-[#dce9ff]'
           }`}
         >
           <div className="flex flex-col gap-5">
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#eff4ff]">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#eff4ff]">
+              <div className="min-w-0">
                 <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#45464d]">
                   Flexibilidade Total
                 </span>
@@ -74,29 +74,29 @@ export const PlansShowcaseSection: React.FC<PlansShowcaseSectionProps> = ({
                 <p className="text-xs text-[#45464d] mt-1">{monthly.tagline}</p>
               </div>
               {activePlanId === 'monthly' && (
-                <span className="px-2.5 py-1 rounded bg-[#dce9ff] text-[#0b1c30] font-mono text-[10px] font-bold uppercase">
+                <span className="px-2.5 py-1 rounded bg-[#dce9ff] text-[#0b1c30] font-mono text-[10px] font-bold uppercase shrink-0">
                   Plano Atual
                 </span>
               )}
             </div>
 
-            <div className="flex items-baseline gap-2">
-              <span className="text-4xl font-extrabold font-mono text-[#0b1c30] tabular-nums">
+            <div className="flex flex-wrap items-baseline gap-2">
+              <span className="text-3xl sm:text-4xl font-extrabold font-mono text-[#0b1c30] tabular-nums">
                 {formatBRL(monthly.monthlyPrice)}
               </span>
               <span className="text-sm font-mono text-[#45464d]">/mês</span>
             </div>
 
             <div className="p-3.5 rounded-2xl bg-[#f8f9ff] border border-[#eff4ff] flex flex-col gap-2 text-xs text-[#45464d]">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                 <span className="text-[#76777d]">Cobrança:</span>
                 <span className="font-semibold text-[#0b1c30]">Mensal recorrente</span>
               </div>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                 <span className="text-[#76777d]">Fidelidade:</span>
                 <span className="font-semibold text-[#006a61]">Sem permanência mínima</span>
               </div>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                 <span className="text-[#76777d]">Custo em 12 meses:</span>
                 <span className="font-mono font-semibold text-[#0b1c30] tabular-nums">
                   12 × {formatBRL(monthly.monthlyPrice)} = {formatBRL(monthly.annualEquivalentCost)}
@@ -145,13 +145,13 @@ export const PlansShowcaseSection: React.FC<PlansShowcaseSectionProps> = ({
 
         {/* Plano Anual */}
         <article
-          className={`bg-[#ffffff] rounded-3xl p-6 sm:p-8 border-2 shadow-lg flex flex-col justify-between gap-6 ${
+          className={`bg-[#ffffff] rounded-3xl p-5 sm:p-8 border-2 shadow-lg flex flex-col justify-between gap-6 ${
             activePlanId === 'annual' ? 'border-[#006a61]' : 'border-[#0b1c30]'
           }`}
         >
           <div className="flex flex-col gap-5">
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#eff4ff]">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#eff4ff]">
+              <div className="min-w-0">
                 <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#006a61]">
                   Melhor Custo-Benefício • Economia de R$ 120,00/ano
                 </span>
@@ -164,8 +164,8 @@ export const PlansShowcaseSection: React.FC<PlansShowcaseSectionProps> = ({
             </div>
 
             <div className="flex flex-col gap-1">
-              <div className="flex items-baseline gap-2">
-                <span className="text-4xl font-extrabold font-mono text-[#006a61] tabular-nums">
+              <div className="flex flex-wrap items-baseline gap-2">
+                <span className="text-3xl sm:text-4xl font-extrabold font-mono text-[#006a61] tabular-nums">
                   {formatBRL(annual.monthlyPrice)}
                 </span>
                 <span className="text-sm font-mono text-[#45464d]">/mês por 12 meses</span>
@@ -228,8 +228,8 @@ export const PlansShowcaseSection: React.FC<PlansShowcaseSectionProps> = ({
       </div>
 
       {/* Comparativo Objetivo + O que está incluído */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <div className="lg:col-span-5 bg-[#ffffff] rounded-2xl p-6 border border-[#eff4ff] shadow-sm flex flex-col justify-between gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-stretch">
+        <div className="lg:col-span-5 bg-[#ffffff] rounded-2xl p-5 sm:p-6 border border-[#eff4ff] shadow-sm flex flex-col justify-between gap-4">
           <div>
             <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#497cff]">
               Comparativo Financeiro em 12 Meses
@@ -251,7 +251,7 @@ export const PlansShowcaseSection: React.FC<PlansShowcaseSectionProps> = ({
                       : 'text-[#45464d]'
                 }`}
               >
-                <span>{row.description}</span>
+                <span className="min-w-0">{row.description}</span>
                 <span
                   className={`font-mono text-sm tabular-nums shrink-0 ${
                     row.highlight ? 'text-[#006a61]' : 'text-[#0b1c30]'
@@ -268,7 +268,7 @@ export const PlansShowcaseSection: React.FC<PlansShowcaseSectionProps> = ({
           </p>
         </div>
 
-        <div className="lg:col-span-7 bg-[#ffffff] rounded-2xl p-6 border border-[#eff4ff] shadow-sm flex flex-col gap-4">
+        <div className="lg:col-span-7 bg-[#ffffff] rounded-2xl p-5 sm:p-6 border border-[#eff4ff] shadow-sm flex flex-col gap-4">
           <div>
             <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#006a61]">
               Acesso Integral em Qualquer Plano

@@ -47,7 +47,7 @@ export const PrivacyPublicPage: React.FC<PrivacyPublicPageProps> = ({ onNavigate
   };
 
   return (
-    <main className="max-w-[1040px] mx-auto w-full px-6 lg:px-12 py-12 flex flex-col gap-8">
+    <main className="max-w-[1040px] mx-auto w-full px-4 sm:px-6 lg:px-12 py-8 sm:py-12 flex flex-col gap-6 sm:gap-8">
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs font-mono text-[#76777d]">
         <a href="/" onClick={(e) => handleLink(e, '/')} className="hover:text-[#0b1c30] underline">
           Início
@@ -60,10 +60,10 @@ export const PrivacyPublicPage: React.FC<PrivacyPublicPageProps> = ({ onNavigate
         <span className="font-mono text-xs uppercase tracking-wider font-bold text-[#006a61]">
           LGPD (Lei nº 13.709/2018) • Política Versão {POLICY_VERSION}
         </span>
-        <h1 className="text-3xl sm:text-4xl font-extrabold text-[#0b1c30] tracking-tight">
+        <h1 className="text-[clamp(1.75rem,5vw,2.5rem)] font-extrabold text-[#0b1c30] tracking-tight leading-tight">
           Política de Privacidade, Segurança e Proteção de Dados
         </h1>
-        <p className="text-base text-[#45464d] leading-relaxed">
+        <p className="text-sm sm:text-base text-[#45464d] leading-relaxed">
           O IPCA-Casa aplica o princípio de <strong>Privacy by Design e Privacy by Default</strong> para que você analise sua inflação pessoal com isolamento por usuário, minimização de dados, consentimento granular e exercício direto dos direitos previstos no art. 18 da LGPD.
         </p>
       </header>
@@ -171,12 +171,12 @@ export const PrivacyPublicPage: React.FC<PrivacyPublicPageProps> = ({ onNavigate
       </section>
 
       {/* 6. Prazos de Retenção e Eliminação */}
-      <section aria-labelledby="retencao-titulo" className="bg-[#ffffff] p-6 rounded-2xl border border-[#eff4ff] shadow-sm flex flex-col gap-4">
+      <section aria-labelledby="retencao-titulo" className="bg-[#ffffff] p-4 sm:p-6 rounded-2xl border border-[#eff4ff] shadow-sm flex flex-col gap-4">
         <h2 id="retencao-titulo" className="text-lg font-bold text-[#0b1c30]">
           6. Retenção, Descarte e Exclusão de Conta (Arts. 15 e 16 da LGPD)
         </h2>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
+        <div className="overflow-x-auto scroll-touch-x">
+          <table className="w-full min-w-[560px] text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-[#eff4ff] text-[#76777d] font-mono">
                 <th className="py-2 pr-4">Categoria</th>
@@ -262,11 +262,11 @@ export const PrivacyPublicPage: React.FC<PrivacyPublicPageProps> = ({ onNavigate
             : 'Nenhum ID do Google Analytics está ativo nesta implantação (nenhum evento externo é enviado no momento).'}
         </p>
 
-        <div className="flex flex-wrap gap-3 pt-2">
+        <div className="flex flex-col sm:flex-row flex-wrap gap-3 pt-2">
           <button
             type="button"
             onClick={() => handleConsentChange('granted')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-mono font-semibold transition-colors cursor-pointer ${
+            className={`min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-mono font-semibold transition-colors cursor-pointer ${
               consent === 'granted'
                 ? 'bg-[#006a61] text-[#ffffff]'
                 : 'bg-[#eff4ff] text-[#0b1c30] hover:bg-[#e5eeff]'
@@ -277,7 +277,7 @@ export const PrivacyPublicPage: React.FC<PrivacyPublicPageProps> = ({ onNavigate
           <button
             type="button"
             onClick={() => handleConsentChange('denied')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-mono font-semibold transition-colors cursor-pointer ${
+            className={`min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-mono font-semibold transition-colors cursor-pointer ${
               consent === 'denied'
                 ? 'bg-[#131b2e] text-[#ffffff]'
                 : 'bg-[#eff4ff] text-[#45464d] hover:bg-[#e5eeff]'
@@ -288,7 +288,7 @@ export const PrivacyPublicPage: React.FC<PrivacyPublicPageProps> = ({ onNavigate
           <button
             type="button"
             onClick={openCookiePreferencesModal}
-            className="px-4 py-2.5 rounded-xl text-xs font-mono font-semibold bg-[#eff4ff] text-[#0b1c30] hover:bg-[#dce9ff] transition-colors cursor-pointer"
+            className="min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-mono font-semibold bg-[#eff4ff] text-[#0b1c30] hover:bg-[#dce9ff] transition-colors cursor-pointer"
           >
             Gerenciar preferências por categoria
           </button>

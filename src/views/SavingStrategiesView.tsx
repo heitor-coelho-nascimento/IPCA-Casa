@@ -166,6 +166,18 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   >(null);
 
   useEffect(() => {
+    if (!isPlanAModalOpen && !isPlanBModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSavingBusy) {
+        setIsPlanAModalOpen(false);
+        setIsPlanBModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isPlanAModalOpen, isPlanBModalOpen, isSavingBusy]);
+
+  useEffect(() => {
     setPlansA(resolvePlansA(propPlansA, activeProfileId, isDemo));
   }, [propPlansA, activeProfileId, isDemo]);
 
@@ -647,14 +659,14 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   return (
     <div className="flex flex-col w-full">
       {/* Sub-Header / Demo Warning Strip */}
-      <div className="px-6 lg:px-12 py-2.5 bg-[#eff4ff] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-[#e5eeff]">
+      <div className="px-4 sm:px-6 lg:px-12 py-2.5 bg-[#eff4ff] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-[#e5eeff]">
         <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-[#006a61] animate-pulse" />
+          <span className="w-2 h-2 rounded-full bg-[#006a61] animate-pulse shrink-0" />
           <span className="font-mono text-xs uppercase tracking-wider text-[#45464d] font-semibold">
             {isDemo ? 'Modo demonstração — valores didáticos' : 'Estratégias Reais Ativas'}
           </span>
         </div>
-        <div className="flex items-center gap-4 text-[#45464d] font-mono text-xs">
+        <div className="flex items-center gap-3 text-[#45464d] font-mono text-xs flex-wrap">
           <span className="material-symbols-outlined text-[16px] text-[#006a61]">verified_user</span>
           <span>
             Simulação Ativa:{' '}
@@ -669,16 +681,16 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
         </div>
       </div>
 
-      <div className="px-6 lg:px-12 py-8 flex flex-col gap-8 max-w-[1440px] mx-auto w-full">
+      <div className="px-4 sm:px-6 lg:px-12 py-6 sm:py-8 flex flex-col gap-6 sm:gap-8 max-w-[1440px] mx-auto w-full">
         {/* 1. Cabeçalho de Planejamento */}
         <section className="flex flex-col gap-4">
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
             <div className="flex flex-col gap-1 max-w-2xl">
               <div className="flex items-center gap-2 text-[#497cff] font-mono text-xs uppercase tracking-wider font-semibold">
                 <span className="material-symbols-outlined text-[18px]">balance</span>
                 <span>{modeCopy.badgeLabel} • Economia Prática</span>
               </div>
-              <h1 className="text-3xl font-bold text-[#0b1c30] tracking-tight">
+              <h1 className="text-2xl sm:text-3xl font-bold text-[#0b1c30] tracking-tight">
                 {isBiz
                   ? 'Estratégias de Redução de Custos'
                   : isStudent
@@ -694,11 +706,11 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={openNewPlanAModal}
-                className="h-10 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium transition-colors flex items-center gap-2 cursor-pointer"
+                className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium transition-colors flex items-center justify-center gap-2 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[18px]">add_circle</span>
                 <span>Nova Substituição</span>
@@ -707,7 +719,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                 type="button"
                 onClick={handleApplyAllPlans}
                 disabled={isSavingBusy}
-                className="h-10 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 text-xs font-mono font-semibold transition-opacity flex items-center gap-2 shadow-sm cursor-pointer"
+                className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 text-xs font-mono font-semibold transition-opacity flex items-center justify-center gap-2 shadow-sm cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[18px]">bolt</span>
                 <span>{isSavingBusy ? 'Sincronizando...' : 'Aplicar ao Plano do Mês'}</span>
@@ -735,21 +747,21 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
           {/* Hero KPI Banner (Bento style) */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
             {/* Main Highlight Card */}
-            <div className="md:col-span-8 bg-[#ffffff] rounded-xl p-6 shadow-sm flex flex-col justify-between relative overflow-hidden border border-[#eff4ff]">
+            <div className="md:col-span-8 bg-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col justify-between relative overflow-hidden border border-[#eff4ff]">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 relative z-10">
-                <div className="flex flex-col">
+                <div className="flex flex-col min-w-0">
                   <span className="font-mono text-xs text-[#45464d] uppercase tracking-wider font-semibold">
                     Potencial Mensal Identificado
                   </span>
-                  <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-4xl font-bold text-[#0b1c30] tracking-tight tabular-nums font-mono">
+                  <div className="flex items-baseline gap-2 mt-1 flex-wrap">
+                    <span className="text-3xl sm:text-4xl font-bold text-[#0b1c30] tracking-tight tabular-nums font-mono break-words">
                       {formatCurrencyBR(totalMonthlySavings)}
                     </span>
                     <span className="text-xs text-[#76777d]">/ mês</span>
                   </div>
                 </div>
 
-                <div className="inline-flex flex-col items-end bg-[#86f2e4]/30 p-3 rounded-xl border border-[#006a61]/20">
+                <div className="inline-flex flex-col items-start sm:items-end bg-[#86f2e4]/30 p-3 rounded-xl border border-[#006a61]/20 self-start sm:self-auto">
                   <span className="font-mono text-[11px] text-[#006a61] uppercase tracking-wide font-semibold">
                     {isBiz
                       ? 'Alívio nos Custos do Negócio'
@@ -890,8 +902,8 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
           </div>
 
           <div className="bg-[#ffffff] rounded-xl shadow-sm overflow-hidden flex flex-col border border-[#eff4ff]">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
+            <div className="overflow-x-auto scroll-touch-x">
+              <table className="w-full min-w-[740px] text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[#eff4ff] text-[#45464d] font-mono uppercase tracking-wider">
                     <th className="py-3 px-4 font-semibold">Item & Hábito Atual</th>
@@ -947,12 +959,13 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                             <button
                               type="button"
                               onClick={() => togglePlanA(plan.id)}
-                              className={`w-8 h-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
+                              className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
                                 plan.applied
                                   ? 'bg-[#006a61] text-[#ffffff]'
                                   : 'bg-[#eff4ff] text-[#76777d] hover:bg-[#e5eeff]'
                               }`}
                               title={plan.applied ? 'Substituição ativa (clique para pausar)' : 'Clique para ativar'}
+                              aria-label={plan.applied ? 'Pausar substituição' : 'Ativar substituição'}
                             >
                               <span className="material-symbols-outlined text-[18px]">
                                 {plan.applied ? 'check' : 'add'}
@@ -961,8 +974,9 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                             <button
                               type="button"
                               onClick={() => openEditPlanAModal(plan)}
-                              className="w-8 h-8 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] inline-flex items-center justify-center cursor-pointer"
+                              className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] inline-flex items-center justify-center cursor-pointer"
                               title="Editar substituição"
+                              aria-label="Editar substituição"
                             >
                               <span className="material-symbols-outlined text-[16px]">edit</span>
                             </button>
@@ -971,8 +985,9 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                               onClick={() =>
                                 setDeleteTarget({ kind: 'A', id: plan.id, label: plan.originalItemName })
                               }
-                              className="w-8 h-8 rounded-lg bg-[#ffdad6]/40 hover:bg-[#ffdad6] text-[#ba1a1a] inline-flex items-center justify-center cursor-pointer"
+                              className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg bg-[#ffdad6]/40 hover:bg-[#ffdad6] text-[#ba1a1a] inline-flex items-center justify-center cursor-pointer"
                               title="Excluir substituição"
+                              aria-label="Excluir substituição"
                             >
                               <span className="material-symbols-outlined text-[16px]">delete</span>
                             </button>
@@ -1247,7 +1262,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                 </div>
 
                 {/* Matrix */}
-                <div className="grid grid-cols-3 gap-3 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                   <div className="p-3 bg-[#eff4ff] rounded-lg flex flex-col">
                     <span className="font-mono text-xs text-[#45464d]">Rentabilidade Nominal</span>
                     <span className="text-base font-bold font-mono text-[#0b1c30] mt-1">
@@ -1334,7 +1349,12 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                   </div>
                 ) : (
                   <>
-                    <svg className="w-full h-full text-[#006a61]" fill="none" preserveAspectRatio="none" viewBox="0 0 300 100">
+                    <svg
+                      className="w-full h-full text-[#006a61]"
+                      fill="none"
+                      preserveAspectRatio="xMidYMid meet"
+                      viewBox="-6 0 312 104"
+                    >
                       <defs>
                         <linearGradient id="areaGradient" x1="0" x2="0" y1="0" y2="1">
                           <stop offset="0%" stopColor="#006a61" stopOpacity="0.3" />
@@ -1367,12 +1387,12 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
         </section>
 
         {/* Bottom Action Summary Sticky Strip */}
-        <div className="bg-[#ffffff] rounded-xl p-5 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4 border border-[#eff4ff]">
-          <div className="flex items-center gap-3">
+        <div className="bg-[#ffffff] rounded-xl p-4 sm:p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 border border-[#eff4ff]">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-[#86f2e4]/40 flex items-center justify-center shrink-0 text-[#006a61]">
               <span className="material-symbols-outlined text-[24px]">task_alt</span>
             </div>
-            <div className="flex flex-col">
+            <div className="flex flex-col min-w-0">
               <span className="text-sm font-bold text-[#0b1c30]">
                 Pronto para aplicar as estratégias ao seu orçamento mensal?
               </span>
@@ -1382,11 +1402,11 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full md:w-auto shrink-0">
             <button
               type="button"
               onClick={() => onNavigateTab && onNavigateTab('relatorios')}
-              className="h-10 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium transition-colors cursor-pointer"
+              className="flex-1 md:flex-initial min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium transition-colors cursor-pointer"
             >
               Exportar Metas (PDF)
             </button>
@@ -1394,7 +1414,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
               type="button"
               onClick={handleApplyAllPlans}
               disabled={isSavingBusy}
-              className="h-10 px-5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 text-xs font-mono font-semibold transition-opacity shadow-sm flex items-center gap-2 cursor-pointer"
+              className="flex-1 md:flex-initial min-h-[44px] sm:min-h-0 sm:h-10 px-5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 text-xs font-mono font-semibold transition-opacity shadow-sm flex items-center justify-center gap-2 cursor-pointer"
             >
               <span>Salvar Plano de Otimização</span>
               <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
@@ -1405,16 +1425,25 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
 
       {/* Modal: Criar / Editar Substituição (Plano A) */}
       {isPlanAModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[#eff4ff]">
-              <h3 className="text-base font-bold text-[#0b1c30]">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="plan-a-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingBusy) setIsPlanAModalOpen(false);
+          }}
+        >
+          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
+              <h3 id="plan-a-modal-title" className="text-base font-bold text-[#0b1c30]">
                 {editingPlanAId ? 'Editar Substituição (Plano A)' : 'Nova Substituição (Plano A)'}
               </h3>
               <button
                 type="button"
                 onClick={() => setIsPlanAModalOpen(false)}
-                className="text-[#76777d] hover:text-[#0b1c30] cursor-pointer"
+                aria-label="Fechar janela"
+                className="w-11 h-11 sm:w-8 sm:h-8 rounded-lg hover:bg-[#eff4ff] flex items-center justify-center text-[#76777d] hover:text-[#0b1c30] cursor-pointer shrink-0"
               >
                 <span className="material-symbols-outlined text-[20px]">close</span>
               </button>
@@ -1545,18 +1574,18 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#eff4ff]">
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 border-t border-[#eff4ff]">
                 <button
                   type="button"
                   onClick={() => setIsPlanAModalOpen(false)}
-                  className="h-9 px-4 rounded-lg bg-[#eff4ff] text-[#0b1c30] text-xs font-mono cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg bg-[#eff4ff] text-[#0b1c30] text-xs font-mono cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingBusy}
-                  className="h-9 px-5 rounded-lg bg-[#000000] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer disabled:opacity-60"
+                  className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-5 rounded-lg bg-[#000000] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer disabled:opacity-60"
                 >
                   {isSavingBusy ? 'Salvando...' : 'Salvar Substituição'}
                 </button>
@@ -1568,16 +1597,25 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
 
       {/* Modal: Criar / Editar Meta de Eficiência (Plano B) */}
       {isPlanBModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[#eff4ff]">
-              <h3 className="text-base font-bold text-[#0b1c30]">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="plan-b-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingBusy) setIsPlanBModalOpen(false);
+          }}
+        >
+          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-[#eff4ff] flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
+              <h3 id="plan-b-modal-title" className="text-base font-bold text-[#0b1c30]">
                 {editingPlanBId ? 'Editar Meta de Eficiência (Plano B)' : 'Nova Meta de Eficiência (Plano B)'}
               </h3>
               <button
                 type="button"
                 onClick={() => setIsPlanBModalOpen(false)}
-                className="text-[#76777d] hover:text-[#0b1c30] cursor-pointer"
+                aria-label="Fechar janela"
+                className="w-11 h-11 sm:w-8 sm:h-8 rounded-lg hover:bg-[#eff4ff] flex items-center justify-center text-[#76777d] hover:text-[#0b1c30] cursor-pointer shrink-0"
               >
                 <span className="material-symbols-outlined text-[20px]">close</span>
               </button>
@@ -1690,18 +1728,18 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#eff4ff]">
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 border-t border-[#eff4ff]">
                 <button
                   type="button"
                   onClick={() => setIsPlanBModalOpen(false)}
-                  className="h-9 px-4 rounded-lg bg-[#eff4ff] text-[#0b1c30] text-xs font-mono cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg bg-[#eff4ff] text-[#0b1c30] text-xs font-mono cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingBusy}
-                  className="h-9 px-5 rounded-lg bg-[#000000] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer disabled:opacity-60"
+                  className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-5 rounded-lg bg-[#000000] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer disabled:opacity-60"
                 >
                   {isSavingBusy ? 'Salvando...' : 'Salvar Meta'}
                 </button>

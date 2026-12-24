@@ -836,6 +836,8 @@ export async function fetchOfficialIPCAFromSidra(
   }
 }
 
+const browserInFlightIbge = new Map<string, Promise<IBGESeriesMetadata>>();
+
 /**
  * Função de consumo universal de metadados oficiais do IBGE.
  * - No frontend (navegador): consulta a rota própria /api/ibge, garantindo proxy, cache e proteção anti-abuso.
@@ -855,37 +857,50 @@ export async function fetchOfficialIPCA(
       return cached.data;
     }
 
-    try {
-      const url = `/api/ibge?region=${encodeURIComponent(scope)}${forceRefresh ? '&force=true' : ''}`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
-
-      if (res.ok) {
-        const data = (await res.json()) as IBGESeriesMetadata;
-        writeCachedSidra(data, scope);
-        return data;
-      }
-
-      if (res.status === 429 && cached && cached.data) {
-        return {
-          ...cached.data,
-          sourceMode: 'cached_live',
-          lastErrorMessage: 'Atualização recente em cooldown. Exibindo dados locais em cache.',
-        };
-      }
-
-      throw new Error(`Proxy /api/ibge retornou status HTTP ${res.status}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha na comunicação com o backend';
-      if (cached && cached.data) {
-        return {
-          ...cached.data,
-          sourceMode: 'cached_live',
-          lastErrorMessage: msg,
-        };
-      }
-      // Se proxy próprio falhar no navegador, consulta diretamente o SIDRA
-      return fetchOfficialIPCAFromSidra(scope, forceRefresh);
+    const inFlightKey = `${scope}:${forceRefresh ? 'force' : 'normal'}`;
+    const existing = browserInFlightIbge.get(inFlightKey);
+    if (existing) {
+      return existing;
     }
+
+    const task = (async (): Promise<IBGESeriesMetadata> => {
+      try {
+        const url = `/api/ibge?region=${encodeURIComponent(scope)}${forceRefresh ? '&force=true' : ''}`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+
+        if (res.ok) {
+          const data = (await res.json()) as IBGESeriesMetadata;
+          writeCachedSidra(data, scope);
+          return data;
+        }
+
+        if (res.status === 429 && cached && cached.data) {
+          return {
+            ...cached.data,
+            sourceMode: 'cached_live',
+            lastErrorMessage: 'Atualização recente em cooldown. Exibindo dados locais em cache.',
+          };
+        }
+
+        throw new Error(`Proxy /api/ibge retornou status HTTP ${res.status}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Falha na comunicação com o backend';
+        if (cached && cached.data) {
+          return {
+            ...cached.data,
+            sourceMode: 'cached_live',
+            lastErrorMessage: msg,
+          };
+        }
+        // Se proxy próprio falhar no navegador, consulta diretamente o SIDRA
+        return fetchOfficialIPCAFromSidra(scope, forceRefresh);
+      }
+    })().finally(() => {
+      browserInFlightIbge.delete(inFlightKey);
+    });
+
+    browserInFlightIbge.set(inFlightKey, task);
+    return task;
   }
 
   // Execução direta via backend ou quando bypassLocalApiProxy for ativado
@@ -909,6 +924,7 @@ export const IBGEService = {
     } catch {
       // ignore
     }
+    browserInFlightIbge.clear();
     serverMemoryCache.clear();
   },
 };

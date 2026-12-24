@@ -24,6 +24,7 @@ export const OfficialIPCAView: React.FC<OfficialIPCAViewProps> = ({
   const [timeframeFilter, setTimeframeFilter] = useState<'12M' | '24M'>('12M');
   const [selectedRegion, setSelectedRegion] = useState<string>('1'); // '1' = Brasil
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
+  const [activeBarDate, setActiveBarDate] = useState<string | null>(null);
 
   const scopeForRegion = (regionId: string) => (regionId === '1' ? 'N1[all]' : regionId);
 
@@ -114,7 +115,7 @@ export const OfficialIPCAView: React.FC<OfficialIPCAViewProps> = ({
       : 'bg-[#ba1a1a]';
 
   return (
-    <div className="flex flex-col w-full px-6 lg:px-12 py-8 max-w-[1440px] mx-auto gap-8">
+    <div className="flex flex-col w-full px-4 sm:px-6 lg:px-12 py-6 sm:py-8 max-w-[1440px] mx-auto gap-6 sm:gap-8">
       {/* Sub-Header Ribbon */}
       <div className="p-3 bg-[#eff4ff] rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border border-[#e5eeff]">
         <div className="flex items-center gap-2">
@@ -350,39 +351,78 @@ export const OfficialIPCAView: React.FC<OfficialIPCAViewProps> = ({
         {/* Visual Bar Chart */}
         {filteredHistory.length > 0 ? (
           <div className="flex flex-col gap-2">
-            <div className="h-48 flex items-end gap-2 pt-6 pb-2 px-2 border-b border-[#eff4ff]">
-              {filteredHistory.map((point) => {
-                const heightPercent = Math.min(
-                  100,
-                  Math.max(10, (Math.abs(point.monthlyRate) / maxAbsRate) * 100)
-                );
-                const isPositive = point.monthlyRate >= 0;
-                return (
-                  <div key={point.date} className="flex-1 flex flex-col items-center gap-1 group relative">
-                    <div className="absolute -top-10 opacity-0 group-hover:opacity-100 transition-opacity bg-[#131b2e] text-[#ffffff] font-mono text-[10px] px-2 py-1 rounded shadow-lg pointer-events-none whitespace-nowrap z-20">
-                      {point.label}: {formatSignedRate(point.monthlyRate)}
-                    </div>
-
-                    <span className="font-mono text-[9px] text-[#45464d] group-hover:text-[#0b1c30]">
-                      {point.monthlyRate.toFixed(2)}%
-                    </span>
-                    <div className="w-full h-32 flex items-end justify-center">
+            {activeBarDate && (() => {
+              const selectedPt = filteredHistory.find((p) => p.date === activeBarDate);
+              if (!selectedPt) return null;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#eff4ff] text-xs font-mono">
+                  <span className="font-semibold text-[#0b1c30]">
+                    Mês selecionado: {selectedPt.label}
+                  </span>
+                  <span className="font-bold text-[#497cff]">
+                    Variação mensal: {formatSignedRate(selectedPt.monthlyRate)}
+                    {Number.isFinite(selectedPt.accumulated12M)
+                      ? ` • Acum. 12M: ${formatSignedRate(selectedPt.accumulated12M)}`
+                      : ''}
+                  </span>
+                </div>
+              );
+            })()}
+            <div className="w-full overflow-x-auto scroll-touch-x">
+              <div
+                className={`h-52 flex items-end gap-2 pt-8 pb-2 px-2 border-b border-[#eff4ff] ${
+                  timeframeFilter === '24M' ? 'min-w-[960px]' : 'min-w-[540px]'
+                }`}
+              >
+                {filteredHistory.map((point) => {
+                  const heightPercent = Math.min(
+                    100,
+                    Math.max(10, (Math.abs(point.monthlyRate) / maxAbsRate) * 100)
+                  );
+                  const isPositive = point.monthlyRate >= 0;
+                  const isSelected = activeBarDate === point.date;
+                  return (
+                    <button
+                      key={point.date}
+                      type="button"
+                      onClick={() => setActiveBarDate((prev) => (prev === point.date ? null : point.date))}
+                      aria-label={`${point.label}: ${formatSignedRate(point.monthlyRate)}`}
+                      className="flex-1 flex flex-col items-center gap-1 group relative cursor-pointer focus:outline-none"
+                    >
                       <div
-                        className={`w-full max-w-[28px] rounded-t transition-all ${
-                          isPositive ? 'bg-[#497cff] hover:bg-[#213145]' : 'bg-[#006a61] hover:bg-[#004e47]'
+                        className={`absolute -top-7 transition-opacity bg-[#131b2e] text-[#ffffff] font-mono text-[10px] px-2 py-1 rounded shadow-lg pointer-events-none whitespace-nowrap z-20 ${
+                          isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
                         }`}
-                        style={{ height: `${heightPercent}%` }}
-                      />
-                    </div>
-                    <span className="font-mono text-[10px] text-[#76777d] truncate w-full text-center">
-                      {point.label.split('/')[0]}
-                    </span>
-                  </div>
-                );
-              })}
+                      >
+                        {point.label}: {formatSignedRate(point.monthlyRate)}
+                      </div>
+
+                      <span className="font-mono text-[9px] text-[#45464d] group-hover:text-[#0b1c30] whitespace-nowrap">
+                        {point.monthlyRate.toFixed(2)}%
+                      </span>
+                      <div className="w-full h-32 flex items-end justify-center">
+                        <div
+                          className={`w-full max-w-[28px] rounded-t transition-all ${
+                            isSelected
+                              ? 'bg-[#0b1c30] ring-2 ring-[#497cff]'
+                              : isPositive
+                              ? 'bg-[#497cff] hover:bg-[#213145]'
+                              : 'bg-[#006a61] hover:bg-[#004e47]'
+                          }`}
+                          style={{ height: `${heightPercent}%` }}
+                        />
+                      </div>
+                      <span className="font-mono text-[10px] text-[#76777d] truncate w-full text-center">
+                        {point.label.split('/')[0]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="flex items-center justify-between text-xs text-[#76777d] font-mono pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#76777d] font-mono pt-1">
               <span>Início: {filteredHistory[0]?.label}</span>
+              <span className="sm:hidden text-[10px]">Toque em uma barra ou deslize para ver mais</span>
               <span>Mais recente: {filteredHistory[filteredHistory.length - 1]?.label}</span>
             </div>
           </div>
@@ -409,36 +449,36 @@ export const OfficialIPCAView: React.FC<OfficialIPCAViewProps> = ({
             <span className="text-xs font-mono text-[#76777d]">{meta.groups.length} Grupos Oficiais</span>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+          <div className="overflow-x-auto scroll-touch-x">
+            <table className="w-full min-w-[520px] text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#eff4ff] text-[11px] font-mono uppercase text-[#76777d]">
                   <th className="py-2.5 px-3">Grupo de Consumo</th>
-                  <th className="py-2.5 px-3 text-right">Peso no IPCA (%)</th>
-                  <th className="py-2.5 px-3 text-right">Variação Mensal</th>
-                  <th className="py-2.5 px-3 text-right">Acumulado 12M</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Peso no IPCA (%)</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Variação Mensal</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Acumulado 12M</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#eff4ff] text-xs">
                 {meta.groups.map((grp) => (
                   <tr key={grp.code} className="hover:bg-[#eff4ff]/40 transition-colors">
                     <td className="py-3 px-3 font-medium text-[#0b1c30] flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-[#497cff]" />
+                      <span className="w-2 h-2 rounded-full bg-[#497cff] shrink-0" />
                       <span>{grp.name}</span>
                     </td>
-                    <td className="py-3 px-3 text-right font-mono text-[#45464d]">
+                    <td className="py-3 px-3 text-right font-mono text-[#45464d] whitespace-nowrap">
                       {typeof grp.weightPercent === 'number' && Number.isFinite(grp.weightPercent)
                         ? `${grp.weightPercent.toFixed(2).replace('.', ',')}%`
                         : '—'}
                     </td>
                     <td
-                      className={`py-3 px-3 text-right font-mono font-bold ${
+                      className={`py-3 px-3 text-right font-mono font-bold whitespace-nowrap ${
                         grp.monthlyRate > 0 ? 'text-[#ba1a1a]' : grp.monthlyRate < 0 ? 'text-[#006a61]' : 'text-[#0b1c30]'
                       }`}
                     >
                       {formatSignedRate(grp.monthlyRate)}
                     </td>
-                    <td className="py-3 px-3 text-right font-mono text-[#45464d]">
+                    <td className="py-3 px-3 text-right font-mono text-[#45464d] whitespace-nowrap">
                       {typeof grp.accumulated12MRate === 'number' && Number.isFinite(grp.accumulated12MRate)
                         ? formatSignedRate(grp.accumulated12MRate)
                         : '—'}
@@ -510,24 +550,25 @@ export const OfficialIPCAView: React.FC<OfficialIPCAViewProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-col gap-2 max-h-56 overflow-y-auto pr-1">
+            <div className="flex flex-col gap-1.5 max-h-60 overflow-y-auto pr-1">
               <span className="text-[11px] font-mono text-[#76777d] uppercase">Todas as Capitais / RMs</span>
               {meta.regionals.map((reg) => (
-                <div
+                <button
                   key={reg.id}
+                  type="button"
                   onClick={() => setSelectedRegion(reg.id)}
-                  className={`p-2 rounded-lg text-xs flex items-center justify-between cursor-pointer transition-colors ${
+                  className={`w-full min-h-[40px] px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors text-left ${
                     reg.id === selectedRegion
                       ? 'bg-[#131b2e] text-[#ffffff] font-semibold'
                       : 'hover:bg-[#eff4ff] text-[#0b1c30]'
                   }`}
                 >
-                  <span>{reg.name}</span>
-                  <span className="font-mono">
+                  <span className="truncate">{reg.name}</span>
+                  <span className="font-mono shrink-0">
                     {reg.monthlyRate >= 0 ? '+' : ''}
                     {reg.monthlyRate.toFixed(2).replace('.', ',')}%
                   </span>
-                </div>
+                </button>
               ))}
             </div>
           </div>

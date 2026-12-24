@@ -4,6 +4,7 @@ dotenv.config({ path: '.env', override: false });
 import express, { type NextFunction, type Request, type Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
+import crypto from 'crypto';
 import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
@@ -78,6 +79,7 @@ export interface ServerAppOptions {
   emailService?: TransactionalEmailService;
   billingEnv?: NodeJS.ProcessEnv;
   staticDistDir?: string;
+  tokenCacheTtlMs?: number;
 }
 
 interface VerifiedBearerAccount {
@@ -88,9 +90,37 @@ interface VerifiedBearerAccount {
   lastLoginAt?: string;
 }
 
+interface VerifiedTokenCacheEntry {
+  user: VerifiedBearerAccount;
+  expiresAtMs: number;
+}
+
+const MAX_VERIFIED_TOKEN_CACHE_ENTRIES = 500;
+
+function extractJwtExpirationMs(idToken: string): number | null {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8')) as {
+      exp?: unknown;
+    };
+    if (typeof payload.exp === 'number' && Number.isFinite(payload.exp)) {
+      return payload.exp * 1000;
+    }
+  } catch {
+    // ignore malformed JWT payload
+  }
+  return null;
+}
+
 async function verifyBearerFirebaseAccount(
   req: Request,
-  fetchFn: typeof fetch
+  fetchFn: typeof fetch,
+  options?: {
+    cache?: Map<string, VerifiedTokenCacheEntry>;
+    cacheTtlMs?: number;
+    skipCache?: boolean;
+  }
 ): Promise<
   | { ok: true; user: VerifiedBearerAccount; idToken: string }
   | { ok: false; status: number; code: string; error: string }
@@ -114,6 +144,23 @@ async function verifyBearerFirebaseAccount(
       code: 'UNAUTHORIZED',
       error: 'Token de autenticação ausente ou inválido.',
     };
+  }
+
+  const cache = options?.cache;
+  const cacheTtlMs = options?.cacheTtlMs ?? 0;
+  const canUseCache = Boolean(cache && cacheTtlMs > 0 && !options?.skipCache);
+  const tokenHash = canUseCache
+    ? crypto.createHash('sha256').update(idToken).digest('hex')
+    : '';
+
+  if (canUseCache && cache) {
+    const hit = cache.get(tokenHash);
+    if (hit) {
+      if (hit.expiresAtMs > Date.now()) {
+        return { ok: true, idToken, user: hit.user };
+      }
+      cache.delete(tokenHash);
+    }
   }
 
   const lookupRes = await fetchFn(
@@ -167,16 +214,31 @@ async function verifyBearerFirebaseAccount(
     };
   }
 
+  const user: VerifiedBearerAccount = {
+    uid,
+    email: verifiedAccount.email || '',
+    displayName: verifiedAccount.displayName || '',
+    emailVerified: true,
+    lastLoginAt: verifiedAccount.lastLoginAt,
+  };
+
+  if (canUseCache && cache) {
+    const nowMs = Date.now();
+    const jwtExpMs = extractJwtExpirationMs(idToken);
+    const maxAllowedExpMs = jwtExpMs ? Math.min(nowMs + cacheTtlMs, jwtExpMs - 5_000) : nowMs + cacheTtlMs;
+    if (maxAllowedExpMs > nowMs + 1_000) {
+      if (cache.size >= MAX_VERIFIED_TOKEN_CACHE_ENTRIES) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey) cache.delete(oldestKey);
+      }
+      cache.set(tokenHash, { user, expiresAtMs: maxAllowedExpMs });
+    }
+  }
+
   return {
     ok: true,
     idToken,
-    user: {
-      uid,
-      email: verifiedAccount.email || '',
-      displayName: verifiedAccount.displayName || '',
-      emailVerified: true,
-      lastLoginAt: verifiedAccount.lastLoginAt,
-    },
+    user,
   };
 }
 
@@ -336,12 +398,24 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
   const fetchFn = options.fetchImpl ?? fetch;
   const billingEnv = options.billingEnv ?? process.env;
   const billingStore = options.billingStore ?? createDefaultBillingStore(billingEnv);
-  if (!options.billingStore && !isTest) {
-    await ensureConfiguredCoupons(billingStore).catch((err) => {
-      const safeMsg = err instanceof Error ? err.message.slice(0, 140) : 'erro desconhecido';
-      console.warn(`[IPCA-Casa Coupons] Aviso ao inicializar cupons configurados: ${safeMsg}`);
+  const tokenCacheTtlMs = options.tokenCacheTtlMs ?? (isTest ? 0 : 45_000);
+  const verifiedTokenCache = new Map<string, VerifiedTokenCacheEntry>();
+  const verifyAuth = (req: Request, verifyOpts?: { skipCache?: boolean }) =>
+    verifyBearerFirebaseAccount(req, fetchFn, {
+      cache: verifiedTokenCache,
+      cacheTtlMs: tokenCacheTtlMs,
+      skipCache: verifyOpts?.skipCache,
     });
-  }
+
+  // Inicializa cupons de forma não bloqueante no cold start; rotas de cupom/checkout aguardam se ainda estiver em andamento
+  const couponsInitPromise: Promise<unknown> =
+    !options.billingStore && !isTest
+      ? ensureConfiguredCoupons(billingStore).catch((err) => {
+          const safeMsg = err instanceof Error ? err.message.slice(0, 140) : 'erro desconhecido';
+          console.warn(`[IPCA-Casa Coupons] Aviso ao inicializar cupons configurados: ${safeMsg}`);
+        })
+      : Promise.resolve();
+
   const asaasClient =
     options.asaasClient ?? new AsaasClient(resolveAsaasConfig(billingEnv), fetchFn);
   const emailService =
@@ -612,6 +686,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
   // 1b. Endpoints públicos somente leitura da Demonstração (bloqueio estrito de escrita no backend)
   app.get('/api/demo/profiles', (_req, res) => {
     res.setHeader('X-Demo-ReadOnly', 'true');
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.status(200).json({
       readOnly: true,
       notice: 'Você está visualizando dados fictícios. As informações não podem ser alteradas.',
@@ -628,6 +703,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
         error: 'Perfil demonstrativo não encontrado.',
       });
     }
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.status(200).json({
       readOnly: true,
       notice: 'Você está visualizando dados fictícios. As informações não podem ser alteradas.',
@@ -683,6 +759,9 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       }
 
       const metadata = await fetchOfficialIPCAFromSidra(region, force);
+      if (!force) {
+        res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=1800');
+      }
       return res.json(metadata);
     } catch (err) {
       return next(err);
@@ -972,6 +1051,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
   // 4. ASSINATURAS, CHECKOUT PRÓPRIO E WEBHOOKS ASAAS
   // ============================================
   app.get('/api/billing/plans', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.json({
       plans: Object.values(COMMERCIAL_PLANS),
       comparison: ANNUAL_VS_MONTHLY_COMPARISON,
@@ -1023,7 +1103,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
 
   app.get('/api/billing/me', async (req, res) => {
     try {
-      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      const auth = await verifyAuth(req);
       if (auth.ok === false) {
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
       }
@@ -1039,7 +1119,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
 
   app.post('/api/billing/orders', checkoutLimiter, async (req, res) => {
     try {
-      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      const auth = await verifyAuth(req);
       if (auth.ok === false) {
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
       }
@@ -1059,7 +1139,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
 
   app.post('/api/billing/emails/retry', checkoutLimiter, async (req, res) => {
     try {
-      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      const auth = await verifyAuth(req);
       if (auth.ok === false) {
         logSecurityAudit('billing_auth_failed', { path: req.path, code: auth.code });
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
@@ -1085,7 +1165,8 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
 
   app.post('/api/billing/coupons/validate', checkoutLimiter, async (req, res) => {
     try {
-      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      await couponsInitPromise;
+      const auth = await verifyAuth(req);
       if (auth.ok === false) {
         logSecurityAudit('billing_auth_failed', { path: req.path, code: auth.code });
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
@@ -1120,7 +1201,8 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
 
   app.post('/api/billing/subscribe', checkoutLimiter, async (req, res) => {
     try {
-      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      await couponsInitPromise;
+      const auth = await verifyAuth(req, { skipCache: true });
       if (auth.ok === false) {
         logSecurityAudit('billing_auth_failed', { path: req.path, code: auth.code });
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
@@ -1157,7 +1239,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
 
   app.post('/api/billing/reconcile', reconcileCancelLimiter, async (req, res) => {
     try {
-      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      const auth = await verifyAuth(req);
       if (auth.ok === false) {
         logSecurityAudit('billing_auth_failed', { path: req.path, code: auth.code });
         return res.status(auth.status).json({ code: auth.code, error: auth.error });
@@ -1186,7 +1268,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
 
   app.post('/api/billing/cancel', reconcileCancelLimiter, async (req, res) => {
     try {
-      const auth = await verifyBearerFirebaseAccount(req, fetchFn);
+      const auth = await verifyAuth(req, { skipCache: true });
       if (auth.ok === false) {
         logSecurityAudit('billing_auth_failed', { path: req.path, code: auth.code });
         return res.status(auth.status).json({ code: auth.code, error: auth.error });

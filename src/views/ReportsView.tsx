@@ -143,14 +143,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       : 'Contingência offline';
 
   return (
-    <div className="flex flex-col w-full px-6 lg:px-12 py-8 max-w-[1440px] mx-auto gap-8 print:p-0 print:max-w-none">
+    <div className="flex flex-col w-full px-4 sm:px-6 lg:px-12 py-6 sm:py-8 max-w-[1440px] mx-auto gap-6 sm:gap-8 print:p-0 print:max-w-none">
       {/* Action Bar (hidden on print) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-[#eff4ff] rounded-xl border border-[#e5eeff] print:hidden">
-        <div className="flex items-center gap-3">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-[#006a61] text-[#ffffff] flex items-center justify-center shrink-0">
             <span className="material-symbols-outlined text-[24px]">description</span>
           </div>
-          <div className="flex flex-col">
+          <div className="flex flex-col min-w-0">
             <span className="text-sm font-bold text-[#0b1c30]">
               {isBiz
                 ? 'Fechamentos Mensais & Relatório de Custos do Negócio'
@@ -164,11 +164,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 w-full sm:w-auto">
           <button
             type="button"
             onClick={handlePrint}
-            className="h-10 px-5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all shadow-sm flex items-center gap-2 cursor-pointer"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-10 px-5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
           >
             <span className="material-symbols-outlined text-[18px]">print</span>
             <span>Imprimir / Gerar PDF</span>
@@ -177,7 +177,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       </div>
 
       {/* Fechamento Mensal (Snapshots & Comparação Mês a Mês) */}
-      <div className="bg-[#ffffff] rounded-2xl p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-5">
+      <div className="bg-[#ffffff] rounded-2xl p-4 sm:p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
           <div>
             <h2 className="text-base font-bold text-[#0b1c30]">Fechamento Mensal (Snapshots)</h2>
@@ -229,7 +229,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <button
                 type="submit"
                 disabled={isSavingClosure}
-                className="w-full h-10 px-4 rounded-lg bg-[#006a61] text-[#ffffff] hover:bg-[#004e47] text-xs font-mono font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                className="w-full min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#006a61] text-[#ffffff] hover:bg-[#004e47] text-xs font-mono font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
               >
                 <span className="material-symbols-outlined text-[18px]">event_available</span>
                 <span>{isSavingClosure ? 'Salvando...' : 'Fechar Mês e Salvar Snapshot'}</span>
@@ -273,8 +273,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             Nenhum fechamento mensal salvo ainda. Use o botão acima para salvar o primeiro snapshot.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+          <div className="overflow-x-auto scroll-touch-x rounded-xl border border-[#eff4ff]">
+            <table className="w-full min-w-[600px] text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-[#eff4ff] text-[#45464d] font-mono uppercase tracking-wider">
                   <th className="py-2.5 px-3 font-semibold">Mês</th>
@@ -329,8 +329,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setClosureToDelete(cls)}
-                          className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] transition-colors cursor-pointer"
+                          className="w-10 h-10 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] transition-colors cursor-pointer"
                           title="Excluir fechamento"
+                          aria-label={`Excluir fechamento de ${cls.monthLabel}`}
                         >
                           <span className="material-symbols-outlined text-[16px]">delete</span>
                         </button>
@@ -345,7 +346,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       </div>
 
       {/* Printable Report Document Sheet */}
-      <div className="bg-[#ffffff] rounded-2xl p-8 lg:p-12 shadow-sm border border-[#eff4ff] flex flex-col gap-8 print:border-none print:shadow-none print:p-0">
+      <div className="bg-[#ffffff] rounded-2xl p-4 sm:p-6 lg:p-12 shadow-sm border border-[#eff4ff] flex flex-col gap-6 sm:gap-8 print:border-none print:shadow-none print:p-0">
         {/* Document Header */}
         <div className="flex flex-col sm:flex-row justify-between items-start gap-4 pb-6 border-b-2 border-[#0b1c30]">
           <div className="flex flex-col">
@@ -398,7 +399,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
 
         {/* Executive Summary Cards */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="p-4 bg-[#eff4ff] rounded-xl flex flex-col border border-[#e5eeff]">
             <span className="font-mono text-xs text-[#45464d] uppercase tracking-wider">
               IPCA-Casa ({timeframeLabel})
@@ -482,8 +483,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <h2 className="text-base font-bold text-[#0b1c30]">
             1. Ponderação & Contribuição por Grupo de Consumo (Classificação IBGE)
           </h2>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+          <div className="overflow-x-auto scroll-touch-x rounded-xl border border-[#eff4ff]">
+            <table className="w-full min-w-[540px] text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-[#eff4ff] text-[#45464d] font-mono uppercase tracking-wider">
                   <th className="py-2.5 px-3 font-semibold">Grupo de Consumo</th>

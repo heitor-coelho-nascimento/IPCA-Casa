@@ -8,6 +8,39 @@ export default defineConfig(() => {
     plugins: [react(), tailwindcss()],
     build: {
       sourcemap: false,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'vendor-firebase-firestore',
+                test: /node_modules[\\/](@firebase[\\/]firestore|@firebase[\\/]webchannel-wrapper|firebase[\\/]firestore)/,
+                priority: 25,
+              },
+              {
+                name: 'vendor-firebase-auth',
+                test: /node_modules[\\/](@firebase[\\/]auth|@firebase[\\/]app|@firebase[\\/]util|@firebase[\\/]component|@firebase[\\/]logger|firebase[\\/]auth|firebase[\\/]app)/,
+                priority: 20,
+              },
+              {
+                name: 'demo-environments',
+                test: /src[\\/]config[\\/]demoEnvironments/,
+                priority: 15,
+              },
+              {
+                name: 'economics-engine',
+                test: /src[\\/]services[\\/](economics|ibge|storage)/,
+                priority: 10,
+              },
+            ],
+          },
+        },
+      },
     },
     resolve: {
       alias: {

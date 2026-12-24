@@ -536,7 +536,7 @@ export const EstudanteQuestionnaireForm: React.FC<EstudanteQuestionnaireFormProp
                   return (
                     <div
                       key={cat}
-                      className="p-2.5 rounded-lg bg-[#ffffff] border border-[#e5eeff] flex items-center justify-between gap-2"
+                      className="p-2.5 rounded-lg bg-[#ffffff] border border-[#e5eeff] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                     >
                       <div className="flex flex-col gap-1 min-w-0">
                         <span className="text-xs font-semibold text-[#0b1c30] truncate">{cat}</span>
@@ -562,7 +562,7 @@ export const EstudanteQuestionnaireForm: React.FC<EstudanteQuestionnaireFormProp
                           onChange({ ...answers, categoryEstimates: next });
                         }}
                         placeholder="R$/mês"
-                        className="w-24 h-8 px-2 rounded border border-[#c6c6cd] text-xs font-mono tabular-nums"
+                        className="w-full sm:w-24 h-9 sm:h-8 px-2 rounded border border-[#c6c6cd] text-xs font-mono tabular-nums"
                       />
                     </div>
                   );

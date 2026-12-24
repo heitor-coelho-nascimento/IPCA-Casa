@@ -97,6 +97,64 @@ export function isValidEmailFormat(email: string): boolean {
   return EMAIL_REGEX.test(email.trim().toLowerCase());
 }
 
+function buildFallbackVerifiedUser(fbUser: {
+  uid: string;
+  email?: string | null;
+  displayName?: string | null;
+  photoURL?: string | null;
+  providerData?: Array<{ providerId?: string | null }>;
+}): UserAccount {
+  const email = (fbUser.email || '').trim().toLowerCase();
+  const displayName = fbUser.displayName?.trim() || email.split('@')[0] || 'Usuário';
+  const avatarUrl =
+    typeof fbUser.photoURL === 'string' && fbUser.photoURL.trim().startsWith('https://')
+      ? fbUser.photoURL.trim()
+      : undefined;
+  const authProvider: 'google' | 'password' = fbUser.providerData?.some(
+    (p) => p?.providerId === 'google.com'
+  )
+    ? 'google'
+    : 'password';
+  const nowIso = new Date().toISOString();
+  return {
+    id: fbUser.uid,
+    email,
+    displayName,
+    avatarUrl,
+    authProvider,
+    emailVerified: true,
+    createdAt: nowIso,
+    lastLoginAt: nowIso,
+    profileId: `prof_${fbUser.uid}`,
+  };
+}
+
+async function bootstrapUserWithTimeout(
+  fbUser: Parameters<typeof import('./firestore')['FirestoreService']['ensureUserBootstrapped']>[0],
+  timeoutMs = 8000
+): Promise<{ user: UserAccount; isNewUser: boolean }> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const bootstrapPromise = import('./firestore').then(({ FirestoreService }) =>
+      FirestoreService.ensureUserBootstrapped(fbUser)
+    );
+    return await Promise.race([
+      bootstrapPromise,
+      new Promise<{ user: UserAccount; isNewUser: boolean }>((resolve) => {
+        timer = setTimeout(() => {
+          resolve({ user: buildFallbackVerifiedUser(fbUser), isNewUser: false });
+        }, timeoutMs);
+      }),
+    ]);
+  } catch {
+    return { user: buildFallbackVerifiedUser(fbUser), isNewUser: false };
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+let loginInFlight: Promise<AuthActionResult> | null = null;
+
 export class AuthService {
   /**
    * Retorna usuário somente se houver sessão oficial ativa e verificada no Firebase Authentication.
@@ -218,34 +276,42 @@ export class AuthService {
       };
     }
 
-    try {
-      const fbUser = await signInWithEmailPassword(emailNormalized, params.password);
-      if (!fbUser.emailVerified) {
+    if (loginInFlight) {
+      return loginInFlight;
+    }
+
+    const executeLogin = async (): Promise<AuthActionResult> => {
+      try {
+        const fbUser = await signInWithEmailPassword(emailNormalized, params.password);
+        if (!fbUser.emailVerified) {
+          return {
+            success: false,
+            requiresEmailVerification: true,
+            pendingEmail: fbUser.email || emailNormalized,
+            error:
+              'Seu e-mail ainda não foi verificado. Acesse o link de confirmação enviado na sua caixa de entrada.',
+          };
+        }
+
+        // Token recém-emitido pelo signInWithEmailAndPassword já inclui email_verified=true
+        const { user, isNewUser } = await bootstrapUserWithTimeout(fbUser);
+        return {
+          success: true,
+          isNewUser,
+          session: { user },
+        };
+      } catch (err) {
         return {
           success: false,
-          requiresEmailVerification: true,
-          pendingEmail: fbUser.email || emailNormalized,
-          error:
-            'Seu e-mail ainda não foi verificado. Acesse o link de confirmação enviado na sua caixa de entrada.',
+          error: mapFirebaseAuthError(err),
         };
       }
+    };
 
-      // Garante JWT atualizado com email_verified=true antes de gravar no Firestore
-      await fbUser.getIdToken(true).catch(() => undefined);
-
-      const { FirestoreService } = await import('./firestore');
-      const { user, isNewUser } = await FirestoreService.ensureUserBootstrapped(fbUser);
-      return {
-        success: true,
-        isNewUser,
-        session: { user },
-      };
-    } catch (err) {
-      return {
-        success: false,
-        error: mapFirebaseAuthError(err),
-      };
-    }
+    loginInFlight = executeLogin().finally(() => {
+      loginInFlight = null;
+    });
+    return loginInFlight;
   }
 
   static async checkEmailVerifiedAndBootstrap(): Promise<{

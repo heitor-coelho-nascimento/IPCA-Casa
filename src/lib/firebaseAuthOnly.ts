@@ -12,6 +12,7 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   onAuthStateChanged,
+  onIdTokenChanged,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   reload,
@@ -156,10 +157,13 @@ export async function signInWithEmailPassword(email: string, password: string): 
   }
   await ensureFirebaseAuthPersistence();
   const cred = await signInWithEmailAndPassword(auth, email, password);
-  try {
-    await reload(cred.user);
-  } catch {
-    // mantém usuário retornado caso reload falhe por rede transitória
+  // Evita uma ida extra de rede (accounts:lookup) quando o login já devolveu emailVerified=true
+  if (!cred.user.emailVerified) {
+    try {
+      await reload(cred.user);
+    } catch {
+      // mantém usuário retornado caso reload falhe por rede transitória
+    }
   }
   return cred.user;
 }
@@ -211,9 +215,44 @@ export async function reauthenticateCurrentUserWithGoogle(): Promise<string> {
   return result.user.getIdToken(true);
 }
 
-export async function getFreshFirebaseIdToken(): Promise<string | null> {
+export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
   if (!auth || !auth.currentUser) return null;
-  return auth.currentUser.getIdToken(true);
+  return auth.currentUser.getIdToken(forceRefresh);
+}
+
+/**
+ * Mantém compatibilidade com chamadores existentes, utilizando o token válido em cache do SDK
+ * por padrão (evitando round-trip forçado ao Secure Token Service a cada leitura).
+ * Passe forceRefresh=true apenas após transição de verificação de e-mail, reautenticação ou retry 401.
+ */
+export async function getFreshFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  return getFirebaseIdToken(forceRefresh);
+}
+
+/**
+ * Aguarda a inicialização oficial da persistência do Firebase Auth (authStateReady),
+ * com limite máximo de tempo para impedir travamentos em navegadores restritivos.
+ */
+export async function waitForFirebaseAuthReady(timeoutMs = 5000): Promise<User | null> {
+  if (!auth) return null;
+  void ensureFirebaseAuthPersistence();
+  if (typeof auth.authStateReady === 'function') {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        auth.authStateReady(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+        }),
+      ]);
+    } catch {
+      // fallback seguro caso storage esteja bloqueado
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+    return auth.currentUser;
+  }
+  return auth.currentUser;
 }
 
 export function subscribeFirebaseAuthState(
@@ -225,5 +264,16 @@ export function subscribeFirebaseAuthState(
   }
   void ensureFirebaseAuthPersistence();
   return onAuthStateChanged(auth, callback);
+}
+
+export function subscribeFirebaseIdToken(
+  callback: (user: User | null) => void
+): () => void {
+  if (!auth) {
+    callback(null);
+    return () => {};
+  }
+  void ensureFirebaseAuthPersistence();
+  return onIdTokenChanged(auth, callback);
 }
 

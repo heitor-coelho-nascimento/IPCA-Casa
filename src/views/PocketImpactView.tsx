@@ -222,7 +222,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
   };
 
   return (
-    <div className="flex flex-col w-full px-6 lg:px-12 py-8 max-w-[1440px] mx-auto gap-8">
+    <div className="flex flex-col w-full px-4 sm:px-6 lg:px-12 py-6 sm:py-8 max-w-[1440px] mx-auto gap-6 sm:gap-8">
       {incomeSavedMsg && (
         <div className="p-3 bg-[#86f2e4]/20 border border-[#006a61]/30 rounded-xl text-xs font-mono text-[#005049] flex items-center justify-between">
           <span>{incomeSavedMsg}</span>
@@ -277,16 +277,16 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
         </div>
 
         {/* Perspective Selector Tabs */}
-        <div className="flex flex-col gap-1 items-start md:items-end">
+        <div className="flex flex-col gap-1 items-stretch md:items-end w-full md:w-auto">
           <span className="text-[11px] font-mono text-[#76777d]">Selecione a Perspectiva de Cálculo:</span>
-          <div className="flex items-center p-1 bg-[#eff4ff] rounded-xl border border-[#e5eeff]">
+          <div className="grid grid-cols-1 sm:inline-flex items-center p-1 bg-[#eff4ff] rounded-xl border border-[#e5eeff] gap-1 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => {
                 setPerspective('ipca-casa');
                 trackCalculateImpact('ipca-casa', 'pocket-impact');
               }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              className={`min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer text-center ${
                 perspective === 'ipca-casa'
                   ? 'bg-[#000000] text-[#ffffff] shadow-sm'
                   : 'text-[#45464d] hover:text-[#0b1c30]'
@@ -300,7 +300,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                 setPerspective('ipca-oficial');
                 trackCalculateImpact('ipca-oficial', 'pocket-impact');
               }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              className={`min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer text-center ${
                 perspective === 'ipca-oficial'
                   ? 'bg-[#000000] text-[#ffffff] shadow-sm'
                   : 'text-[#45464d] hover:text-[#0b1c30]'
@@ -314,7 +314,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                 setPerspective('variacao-cesta');
                 trackCalculateImpact('variacao-cesta', 'pocket-impact');
               }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              className={`min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer text-center ${
                 perspective === 'variacao-cesta'
                   ? 'bg-[#000000] text-[#ffffff] shadow-sm'
                   : 'text-[#45464d] hover:text-[#0b1c30]'
@@ -337,9 +337,9 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
       </div>
 
       {/* Hero Financial Impact Highlights */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Card 1: Impacto Mensal em Reais */}
-        <div className="bg-[#ffffff] rounded-2xl p-6 shadow-sm border border-[#eff4ff] flex flex-col justify-between">
+        <div className="bg-[#ffffff] rounded-2xl p-5 sm:p-6 shadow-sm border border-[#eff4ff] flex flex-col justify-between min-w-0">
           <div className="flex items-center justify-between">
             <span className="font-mono text-xs uppercase text-[#45464d] font-semibold">
               {monthlyImpact < 0 ? 'Alívio Mensal Observado' : 'Custo Mensal da Inflação'}
@@ -360,7 +360,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
           </div>
           <div className="my-3">
             <div
-              className={`text-3xl font-bold font-mono tracking-tight ${
+              className={`text-2xl sm:text-3xl font-bold font-mono tracking-tight break-words ${
                 monthlyImpact > 0
                   ? 'text-[#ba1a1a]'
                   : monthlyImpact < 0
@@ -387,18 +387,18 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
         </div>
 
         {/* Card 2: Impacto em 12 Meses (sem dupla contagem) */}
-        <div className="bg-[#ffffff] rounded-2xl p-6 shadow-sm border border-[#eff4ff] flex flex-col justify-between">
+        <div className="bg-[#ffffff] rounded-2xl p-5 sm:p-6 shadow-sm border border-[#eff4ff] flex flex-col justify-between min-w-0">
           <div className="flex items-center justify-between">
             <span className="font-mono text-xs uppercase text-[#45464d] font-semibold">
               {annualImpact < 0 ? 'Alívio em 12 Meses' : 'Corrosão em 12 Meses'}
             </span>
-            <span className="w-8 h-8 rounded-lg bg-[#eff4ff] flex items-center justify-center text-[#0b1c30]">
+            <span className="w-8 h-8 rounded-lg bg-[#eff4ff] flex items-center justify-center text-[#0b1c30] shrink-0">
               <span className="material-symbols-outlined text-[18px]">date_range</span>
             </span>
           </div>
           <div className="my-3">
             <div
-              className={`text-3xl font-bold font-mono tracking-tight ${
+              className={`text-2xl sm:text-3xl font-bold font-mono tracking-tight break-words ${
                 annualImpact < 0 ? 'text-[#006a61]' : 'text-[#0b1c30]'
               }`}
             >
@@ -673,7 +673,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
             </div>
 
             {useCustomSpend && (
-              <div className="flex items-center gap-3 mt-1">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3 mt-1">
                 <input
                   type="range"
                   min="0"
@@ -681,7 +681,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                   step="250"
                   value={Math.min(30000, Math.max(0, customSpend))}
                   onChange={(e) => setCustomSpend(parseFloat(e.target.value) || 0)}
-                  className="flex-1 accent-[#000000] cursor-pointer"
+                  className="w-full sm:flex-1 accent-[#000000] cursor-pointer"
                 />
                 <input
                   type="number"
@@ -689,19 +689,19 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                   step="100"
                   value={customSpend}
                   onChange={(e) => setCustomSpend(Math.max(0, parseFloat(e.target.value) || 0))}
-                  className="w-32 h-9 px-2 rounded-lg border border-[#c6c6cd] text-xs font-mono text-right font-bold text-[#0b1c30]"
+                  className="w-full sm:w-32 h-10 sm:h-9 px-3 sm:px-2 rounded-lg border border-[#c6c6cd] text-xs font-mono text-right font-bold text-[#0b1c30]"
                 />
               </div>
             )}
           </div>
 
-          <div className="flex items-center justify-between pt-2 border-t border-[#eff4ff]">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#eff4ff]">
             <span className="text-xs text-[#76777d]">Cálculos reagem instantaneamente às alterações</span>
             <button
               type="button"
               onClick={handleSaveIncome}
               disabled={isSavingIncome}
-              className="h-9 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all cursor-pointer shadow-sm disabled:opacity-60"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all cursor-pointer shadow-sm disabled:opacity-60"
             >
               {isSavingIncome ? 'Salvando...' : 'Salvar Parâmetros'}
             </button>
@@ -728,15 +728,16 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
 
           <div className="flex flex-col gap-3">
             {/* Perspectiva 1: IPCA Oficial IBGE */}
-            <div
+            <button
+              type="button"
               onClick={() => setPerspective('ipca-oficial')}
-              className={`p-4 rounded-xl border-2 transition-all cursor-pointer flex items-center justify-between gap-3 ${
+              className={`w-full text-left p-4 rounded-xl border-2 transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 ${
                 perspective === 'ipca-oficial'
                   ? 'border-[#497cff] bg-[#eff4ff]/60'
                   : 'border-[#eff4ff] hover:border-[#c6c6cd] bg-[#ffffff]'
               }`}
             >
-              <div className="flex flex-col">
+              <div className="flex flex-col min-w-0">
                 <span className="text-xs font-bold text-[#0b1c30]">
                   1. Pelo IPCA Oficial do IBGE ({formatSignedPercent(summary.ipcaIBGE12M)})
                 </span>
@@ -744,7 +745,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                   Média estatística do país para famílias de 1 a 40 salários mínimos.
                 </span>
               </div>
-              <div className="text-right shrink-0">
+              <div className="sm:text-right shrink-0">
                 <span
                   className={`font-mono font-bold text-sm block ${
                     officialMonthlyImpact < 0 ? 'text-[#006a61]' : 'text-[#ba1a1a]'
@@ -757,19 +758,20 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                   {renderMonthlyInflationDelta(officialMonthlyImpact * 12, '/ano')}
                 </span>
               </div>
-            </div>
+            </button>
 
             {/* Perspectiva 2: IPCA-Casa (Ponderado pela Cesta Pessoal) */}
-            <div
+            <button
+              type="button"
               onClick={() => setPerspective('ipca-casa')}
-              className={`p-4 rounded-xl border-2 transition-all cursor-pointer flex items-center justify-between gap-3 ${
+              className={`w-full text-left p-4 rounded-xl border-2 transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 ${
                 perspective === 'ipca-casa'
                   ? 'border-[#000000] bg-[#eff4ff]/60'
                   : 'border-[#eff4ff] hover:border-[#c6c6cd] bg-[#ffffff]'
               }`}
             >
-              <div className="flex flex-col">
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-col min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-xs font-bold text-[#0b1c30]">
                     2. Pelo IPCA-Casa ({formatSignedPercent(summary.ipcaCasa12M)})
                   </span>
@@ -781,7 +783,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                   Fórmula de Laspeyres aplicando a ponderação real dos seus hábitos.
                 </span>
               </div>
-              <div className="text-right shrink-0">
+              <div className="sm:text-right shrink-0">
                 <span
                   className={`font-mono font-bold text-sm block ${
                     personalMonthlyImpact < 0 ? 'text-[#006a61]' : 'text-[#ba1a1a]'
@@ -794,18 +796,19 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                   {renderMonthlyInflationDelta(personalMonthlyImpact * 12, '/ano')}
                 </span>
               </div>
-            </div>
+            </button>
 
             {/* Perspectiva 3: Variação Real Efetiva dos Itens */}
-            <div
+            <button
+              type="button"
               onClick={() => setPerspective('variacao-cesta')}
-              className={`p-4 rounded-xl border-2 transition-all cursor-pointer flex items-center justify-between gap-3 ${
+              className={`w-full text-left p-4 rounded-xl border-2 transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 ${
                 perspective === 'variacao-cesta'
                   ? 'border-[#006a61] bg-[#86f2e4]/15'
                   : 'border-[#eff4ff] hover:border-[#c6c6cd] bg-[#ffffff]'
               }`}
             >
-              <div className="flex flex-col">
+              <div className="flex flex-col min-w-0">
                 <span className="text-xs font-bold text-[#0b1c30]">
                   3. Diferença Direta nos Preços Registrados
                 </span>
@@ -813,7 +816,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                   Soma em reais da diferença direta entre o preço novo e antigo multiplicado pelas quantidades.
                 </span>
               </div>
-              <div className="text-right shrink-0">
+              <div className="sm:text-right shrink-0">
                 <span
                   className={`font-mono font-bold text-sm block ${
                     observedBasketDiff < 0 ? 'text-[#006a61]' : 'text-[#0b1c30]'
@@ -826,7 +829,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                   {observedBasketDiff === 0 ? 'Sem diferença direta' : 'Observado nos itens'}
                 </span>
               </div>
-            </div>
+            </button>
           </div>
         </div>
       </div>
@@ -857,12 +860,12 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
             <div className="flex flex-col gap-3">
               {summary.groupContributions.map((grp) => (
                 <div key={grp.group} className="flex flex-col gap-1.5 p-3 rounded-xl bg-[#eff4ff]/40">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#0b1c30] flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: grp.color }} />
-                      <span>{grp.group}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
+                    <span className="font-semibold text-[#0b1c30] flex items-center gap-2 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: grp.color }} />
+                      <span className="truncate">{grp.group}</span>
                     </span>
-                    <span className="font-mono font-bold text-[#0b1c30]">
+                    <span className="font-mono font-bold text-[#0b1c30] whitespace-nowrap">
                       R$ {formatMoneyBR(grp.totalSpend)}{' '}
                       <span className="text-[#76777d] font-normal">({grp.weightPercent.toFixed(1).replace('.', ',')}%)</span>
                     </span>
@@ -875,7 +878,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                     />
                   </div>
 
-                  <div className="flex items-center justify-between text-[11px] font-mono text-[#76777d]">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono text-[#76777d]">
                     <span>{grp.itemCount} {grp.itemCount === 1 ? 'item monitorado' : 'itens monitorados'}</span>
                     <span
                       className={`font-semibold ${

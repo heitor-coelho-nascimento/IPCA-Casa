@@ -175,7 +175,7 @@ export const BasketView: React.FC<BasketViewProps> = ({
 
   return (
     <div className="flex flex-col w-full">
-      <div className="px-6 lg:px-12 py-6 flex flex-col gap-6 max-w-[1440px] mx-auto w-full">
+      <div className="px-4 sm:px-6 lg:px-12 py-5 sm:py-6 flex flex-col gap-5 sm:gap-6 max-w-[1440px] mx-auto w-full">
         {/* Top Notice Banner */}
         <div className="bg-[#eff4ff] rounded-xl px-4 py-3 flex items-center justify-between shadow-sm border border-[#e5eeff]">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -205,9 +205,9 @@ export const BasketView: React.FC<BasketViewProps> = ({
         </div>
 
         {/* Metric Summary Ribbon */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           {/* Card 1 */}
-          <div className="bg-[#ffffff] rounded-xl p-5 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
+          <div className="bg-[#ffffff] rounded-xl p-4 sm:p-5 shadow-sm flex flex-col justify-between border border-[#eff4ff] min-w-0">
             <div className="flex items-center justify-between">
               <span className="font-mono text-xs uppercase text-[#45464d] font-semibold">{modeCopy.spendLabel}</span>
               <span className="material-symbols-outlined text-[#006a61] text-[20px]">account_balance_wallet</span>
@@ -293,7 +293,7 @@ export const BasketView: React.FC<BasketViewProps> = ({
         </div>
 
         {/* Search, Action Toolbar & Filtering */}
-        <div className="bg-[#ffffff] rounded-2xl p-5 shadow-sm flex flex-col gap-4 border border-[#eff4ff]">
+        <div className="bg-[#ffffff] rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col gap-4 border border-[#eff4ff]">
           {/* Row 1: Search & Main Buttons */}
           <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
             <div className="relative flex-1 min-w-0 max-w-xl">
@@ -323,11 +323,11 @@ export const BasketView: React.FC<BasketViewProps> = ({
             </div>
 
             {/* Action Buttons */}
-            <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={() => setIsCategoryModalOpen(true)}
-                className="h-10 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium flex items-center gap-2 transition-all shadow-sm cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer flex-1 sm:flex-initial"
                 title="Criar ou gerenciar categorias de consumo"
               >
                 <span className="material-symbols-outlined text-[18px] text-[#006a61]">category</span>
@@ -337,7 +337,7 @@ export const BasketView: React.FC<BasketViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenImportExport}
-                className="h-10 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium flex items-center gap-2 transition-all shadow-sm cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer flex-1 sm:flex-initial"
               >
                 <span className="material-symbols-outlined text-[18px]">sync_alt</span>
                 <span>Importar / Exportar</span>
@@ -346,7 +346,7 @@ export const BasketView: React.FC<BasketViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenNewItem}
-                className="h-10 px-4 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs font-mono font-semibold flex items-center gap-2 shadow-md transition-all cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs font-mono font-semibold flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer w-full sm:w-auto"
               >
                 <span className="material-symbols-outlined text-[18px]">add</span>
                 <span>Novo Item</span>
@@ -358,7 +358,7 @@ export const BasketView: React.FC<BasketViewProps> = ({
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 pt-1 border-t border-[#eff4ff]">
             <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
               {/* Category Dropdown */}
-              <div className="relative flex items-center min-w-[210px] w-full sm:w-auto">
+              <div className="relative flex items-center min-w-0 sm:min-w-[210px] w-full sm:w-auto">
                 <span className="material-symbols-outlined absolute left-3 text-[18px] text-[#45464d] pointer-events-none">category</span>
                 <select
                   value={selectedGroup}
@@ -366,7 +366,7 @@ export const BasketView: React.FC<BasketViewProps> = ({
                     setSelectedGroup(e.target.value);
                     setCurrentPage(1);
                   }}
-                  className="w-full h-9 pl-9 pr-8 bg-[#eff4ff] text-[#0b1c30] rounded-lg text-xs appearance-none focus:outline-none focus:bg-[#ffffff] cursor-pointer font-medium"
+                  className="w-full min-h-[40px] sm:min-h-0 sm:h-9 pl-9 pr-8 bg-[#eff4ff] text-[#0b1c30] rounded-lg text-xs appearance-none focus:outline-none focus:bg-[#ffffff] cursor-pointer font-medium"
                 >
                   <option value="ALL">Todas as Categorias ({groups.length})</option>
                   {groups.map((grp) => (
@@ -379,7 +379,7 @@ export const BasketView: React.FC<BasketViewProps> = ({
               </div>
 
               {/* Classification Filter Chips */}
-              <div className="flex items-center bg-[#eff4ff] p-1 rounded-lg">
+              <div className="flex flex-wrap items-center gap-1 bg-[#eff4ff] p-1 rounded-lg w-full sm:w-auto">
                 {(['ALL', 'Essencial', 'Supérfluo', 'Não classificado'] as const).map((cls) => {
                   const isSelected = selectedClass === cls;
                   return (
@@ -390,7 +390,7 @@ export const BasketView: React.FC<BasketViewProps> = ({
                         setSelectedClass(cls);
                         setCurrentPage(1);
                       }}
-                      className={`px-3 py-1 rounded-md text-xs font-mono font-medium transition-all cursor-pointer ${
+                      className={`px-3 py-1.5 sm:py-1 rounded-md text-xs font-mono font-medium transition-all cursor-pointer flex-1 sm:flex-initial text-center ${
                         isSelected
                           ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm font-semibold'
                           : 'text-[#45464d] hover:text-[#0b1c30]'
@@ -404,12 +404,12 @@ export const BasketView: React.FC<BasketViewProps> = ({
             </div>
 
             {/* Sort Dropdown */}
-            <div className="flex items-center gap-2 self-end md:self-auto">
-              <span className="text-xs text-[#76777d] font-mono">Ordenar por:</span>
+            <div className="flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto md:self-auto">
+              <span className="text-xs text-[#76777d] font-mono shrink-0">Ordenar por:</span>
               <select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as any)}
-                className="h-9 px-3 bg-[#eff4ff] text-[#0b1c30] rounded-lg text-xs font-mono font-medium focus:outline-none cursor-pointer"
+                className="min-h-[40px] sm:min-h-0 sm:h-9 px-3 bg-[#eff4ff] text-[#0b1c30] rounded-lg text-xs font-mono font-medium focus:outline-none cursor-pointer flex-1 sm:flex-initial"
               >
                 <option value="spend-desc">Maior Gasto (R$)</option>
                 <option value="weight-desc">Maior Peso (%)</option>
@@ -420,8 +420,8 @@ export const BasketView: React.FC<BasketViewProps> = ({
           </div>
 
           {/* Items Table */}
-          <div className="overflow-x-auto rounded-xl border border-[#eff4ff]">
-            <table className="w-full text-left border-collapse text-xs">
+          <div className="overflow-x-auto scroll-touch-x rounded-xl border border-[#eff4ff]">
+            <table className="w-full min-w-[840px] text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-[#eff4ff] text-[#45464d] font-mono uppercase tracking-wider text-[11px] border-b border-[#e5eeff]">
                   <th className="py-3 px-4 font-semibold">Produto / Serviço</th>
@@ -606,24 +606,27 @@ export const BasketView: React.FC<BasketViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onEditItem(item)}
-                            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
+                            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
                             title="Editar item"
+                            aria-label={`Editar ${item.name}`}
                           >
                             <span className="material-symbols-outlined text-[17px]">edit</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => onViewPriceHistory(item)}
-                            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
+                            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
                             title="Histórico de preços"
+                            aria-label={`Ver histórico de ${item.name}`}
                           >
                             <span className="material-symbols-outlined text-[17px]">show_chart</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => setItemToDelete(item)}
-                            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] transition-colors cursor-pointer"
+                            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] transition-colors cursor-pointer"
                             title="Excluir item"
+                            aria-label={`Excluir ${item.name}`}
                           >
                             <span className="material-symbols-outlined text-[17px]">delete</span>
                           </button>
@@ -659,7 +662,7 @@ export const BasketView: React.FC<BasketViewProps> = ({
                   type="button"
                   disabled={currentPage === 1}
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="px-3 py-1 rounded-lg bg-[#ffffff] border border-[#c6c6cd] disabled:opacity-40 cursor-pointer"
+                  className="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-[#ffffff] border border-[#c6c6cd] disabled:opacity-40 cursor-pointer"
                 >
                   Anterior
                 </button>
@@ -670,7 +673,7 @@ export const BasketView: React.FC<BasketViewProps> = ({
                   type="button"
                   disabled={currentPage === totalPages}
                   onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="px-3 py-1 rounded-lg bg-[#ffffff] border border-[#c6c6cd] disabled:opacity-40 cursor-pointer"
+                  className="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-[#ffffff] border border-[#c6c6cd] disabled:opacity-40 cursor-pointer"
                 >
                   Próxima
                 </button>

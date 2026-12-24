@@ -573,7 +573,7 @@ export const NegocioQuestionnaireForm: React.FC<NegocioQuestionnaireFormProps> =
                   return (
                     <div
                       key={cat}
-                      className="p-2.5 rounded-lg bg-[#ffffff] border border-[#e5eeff] flex items-center justify-between gap-2"
+                      className="p-2.5 rounded-lg bg-[#ffffff] border border-[#e5eeff] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                     >
                       <div className="flex flex-col gap-1 flex-1 min-w-0">
                         <span className="text-xs font-semibold text-[#0b1c30] truncate">{cat}</span>
@@ -581,7 +581,7 @@ export const NegocioQuestionnaireForm: React.FC<NegocioQuestionnaireFormProps> =
                           <button
                             type="button"
                             onClick={() => toggleFixedOrVariable(cat, 'fixed')}
-                            className={`px-2 py-0.5 rounded text-[10px] border cursor-pointer ${
+                            className={`px-2 py-1 sm:py-0.5 rounded text-[10px] border cursor-pointer ${
                               isFixed
                                 ? 'bg-[#0b1c30] text-[#ffffff] border-[#0b1c30]'
                                 : 'bg-[#f8f9ff] text-[#45464d] border-[#c6c6cd]'
@@ -592,7 +592,7 @@ export const NegocioQuestionnaireForm: React.FC<NegocioQuestionnaireFormProps> =
                           <button
                             type="button"
                             onClick={() => toggleFixedOrVariable(cat, 'variable')}
-                            className={`px-2 py-0.5 rounded text-[10px] border cursor-pointer ${
+                            className={`px-2 py-1 sm:py-0.5 rounded text-[10px] border cursor-pointer ${
                               isVar
                                 ? 'bg-[#006a61] text-[#ffffff] border-[#006a61]'
                                 : 'bg-[#f8f9ff] text-[#45464d] border-[#c6c6cd]'
@@ -615,7 +615,7 @@ export const NegocioQuestionnaireForm: React.FC<NegocioQuestionnaireFormProps> =
                           onChange({ ...answers, categoryEstimates: next });
                         }}
                         placeholder="R$/mês"
-                        className="w-28 h-8 px-2 rounded border border-[#c6c6cd] text-xs font-mono tabular-nums"
+                        className="w-full sm:w-28 h-9 sm:h-8 px-2 rounded border border-[#c6c6cd] text-xs font-mono tabular-nums"
                       />
                     </div>
                   );
@@ -771,7 +771,7 @@ export const NegocioQuestionnaireForm: React.FC<NegocioQuestionnaireFormProps> =
 
             {answers.wantsToRegisterSuppliers && (
               <div className="flex flex-col gap-2">
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="text"
                     value={supplierInput}
@@ -783,12 +783,12 @@ export const NegocioQuestionnaireForm: React.FC<NegocioQuestionnaireFormProps> =
                       }
                     }}
                     placeholder="Nome do fornecedor ou distribuidor..."
-                    className="flex-1 h-9 px-3 rounded-lg border border-[#c6c6cd] text-xs bg-[#ffffff]"
+                    className="flex-1 h-10 sm:h-9 px-3 rounded-lg border border-[#c6c6cd] text-xs bg-[#ffffff]"
                   />
                   <button
                     type="button"
                     onClick={handleAddSupplier}
-                    className="h-9 px-3.5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-semibold cursor-pointer"
+                    className="min-h-[40px] sm:min-h-0 sm:h-9 px-3.5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-semibold cursor-pointer shrink-0"
                   >
                     + Fornecedor
                   </button>

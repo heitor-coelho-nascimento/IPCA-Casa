@@ -185,6 +185,17 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     userDisplayName,
   ]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !saving) {
+        onSkip();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, saving, onSkip]);
+
   if (!isOpen) return null;
 
   const getCurrentAnswers = () => {
@@ -404,10 +415,15 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         : 'Pessoal / Familiar';
 
   return (
-    <div className="fixed inset-0 bg-[#213145]/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
-      <div className="bg-[#ffffff] rounded-2xl max-w-3xl w-full max-h-[92vh] shadow-2xl flex flex-col border border-[#eff4ff] overflow-hidden">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Questionário de configuração inicial"
+      className="fixed inset-0 bg-[#213145]/60 backdrop-blur-sm z-50 flex items-center justify-center p-2.5 sm:p-4"
+    >
+      <div className="bg-[#ffffff] rounded-2xl max-w-3xl w-full max-h-[92dvh] shadow-2xl flex flex-col border border-[#eff4ff] overflow-hidden">
         {/* Top Header */}
-        <div className="px-5 sm:px-6 pt-5 pb-3 border-b border-[#eff4ff] flex flex-col gap-2.5 bg-[#ffffff]">
+        <div className="px-4 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-[#eff4ff] flex flex-col gap-2.5 bg-[#ffffff]">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 font-mono text-[#76777d]">
               {selectingModality ? (
@@ -422,12 +438,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               {!selectingModality && allowModalitySelection && !isEditingFromSettings && (
                 <button
                   type="button"
                   onClick={() => setSelectingModality(true)}
-                  className="text-xs font-semibold text-[#497cff] hover:underline cursor-pointer"
+                  className="min-h-[32px] text-xs font-semibold text-[#497cff] hover:underline cursor-pointer"
                 >
                   Trocar modalidade
                 </button>
@@ -437,7 +453,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   type="button"
                   disabled={saving}
                   onClick={handleSaveDraft}
-                  className="text-xs font-semibold text-[#0b1c30] hover:underline cursor-pointer disabled:opacity-50"
+                  className="min-h-[32px] text-xs font-semibold text-[#0b1c30] hover:underline cursor-pointer disabled:opacity-50"
                 >
                   Salvar e continuar depois
                 </button>
@@ -445,7 +461,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               <button
                 type="button"
                 onClick={onSkip}
-                className="text-xs text-[#76777d] hover:text-[#0b1c30] underline cursor-pointer"
+                className="min-h-[32px] text-xs text-[#76777d] hover:text-[#0b1c30] underline cursor-pointer"
               >
                 {isEditingFromSettings ? 'Fechar' : 'Pular por agora'}
               </button>
@@ -471,7 +487,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         </div>
 
         {/* Scrollable Content Body */}
-        <div className="p-5 sm:p-6 overflow-y-auto flex-1">
+        <div className="p-4 sm:p-6 overflow-y-auto flex-1 min-h-0">
           {selectingModality ? (
             <ModalitySelectorStep
               selectedMode={mode}
@@ -507,20 +523,20 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 sm:px-6 py-4 border-t border-[#eff4ff] bg-[#f8f9ff] flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-[#eff4ff] bg-[#f8f9ff] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
           {selectingModality ? (
             <>
               <button
                 type="button"
                 onClick={onSkip}
-                className="text-xs text-[#76777d] hover:text-[#0b1c30] cursor-pointer"
+                className="min-h-[40px] text-xs text-[#76777d] hover:text-[#0b1c30] cursor-pointer"
               >
                 Pular por agora
               </button>
               <button
                 type="button"
                 onClick={handleProceedFromModality}
-                className="h-10 px-5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#213145] transition-all cursor-pointer flex items-center gap-1.5"
+                className="min-h-[44px] sm:h-10 px-5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#213145] transition-all cursor-pointer flex items-center gap-1.5"
               >
                 <span>Começar Questionário</span>
                 <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
@@ -535,7 +551,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     setErrorList([]);
                     setStep((s) => Math.max(1, s - 1));
                   }}
-                  className="h-9 px-4 rounded-lg bg-[#ffffff] border border-[#c6c6cd] text-[#0b1c30] text-xs font-semibold hover:bg-[#eff4ff] transition-colors cursor-pointer"
+                  className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#ffffff] border border-[#c6c6cd] text-[#0b1c30] text-xs font-semibold hover:bg-[#eff4ff] transition-colors cursor-pointer"
                 >
                   Voltar
                 </button>
@@ -546,7 +562,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     setErrorList([]);
                     setSelectingModality(true);
                   }}
-                  className="h-9 px-4 rounded-lg bg-[#ffffff] border border-[#c6c6cd] text-[#0b1c30] text-xs font-semibold hover:bg-[#eff4ff] transition-colors cursor-pointer"
+                  className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#ffffff] border border-[#c6c6cd] text-[#0b1c30] text-xs font-semibold hover:bg-[#eff4ff] transition-colors cursor-pointer"
                 >
                   Mudar Modalidade
                 </button>
@@ -558,7 +574,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 <button
                   type="button"
                   onClick={handleNextStep}
-                  className="h-10 px-5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#213145] transition-all cursor-pointer shadow-sm flex items-center gap-1.5"
+                  className="min-h-[44px] sm:h-10 px-5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#213145] transition-all cursor-pointer shadow-sm flex items-center gap-1.5"
                 >
                   <span>Avançar</span>
                   <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
@@ -568,7 +584,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   type="button"
                   disabled={saving}
                   onClick={handleComplete}
-                  className="h-10 px-6 rounded-lg bg-[#006a61] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#004e47] transition-all cursor-pointer shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+                  className="min-h-[44px] sm:h-10 px-5 sm:px-6 rounded-lg bg-[#006a61] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#004e47] transition-all cursor-pointer shadow-sm flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <span>
                     {saving

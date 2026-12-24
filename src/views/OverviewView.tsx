@@ -380,7 +380,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
   return (
     <div className="flex flex-col w-full">
-      <div className="px-6 lg:px-12 py-6 flex flex-col gap-6 max-w-[1440px] mx-auto w-full">
+      <div className="px-4 sm:px-6 lg:px-12 py-5 sm:py-6 flex flex-col gap-5 sm:gap-6 max-w-[1440px] mx-auto w-full">
         {/* Painel Financeiro Completo do Perfil Demonstrativo Selecionado */}
         {isDemo && demoEnvironment && (
           <DemoFinancialOverviewSection
@@ -393,7 +393,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
         {/* Cabeçalho de Contexto & Quick Toolbar */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-mono text-xs uppercase tracking-wider text-[#45464d] font-medium">
                 {modeCopy.badgeLabel}
@@ -405,7 +405,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   : `Janela: ${timeframeLabel}`}
               </span>
             </div>
-            <h1 className="text-3xl lg:text-4xl font-bold text-[#0b1c30] tracking-tight mt-0.5">
+            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold text-[#0b1c30] tracking-tight mt-0.5">
               {isBiz
                 ? 'Painel de Custos e Alta nos Insumos'
                 : isStudent
@@ -418,49 +418,49 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             <button
               onClick={onOpenNewItem}
-              className="h-10 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
               type="button"
             >
-              <span className="material-symbols-outlined text-[18px]">receipt_long</span>
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">receipt_long</span>
               <span>Cadastrar Item</span>
             </button>
             <button
               onClick={onOpenQuickPrice}
-              className="h-10 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
               type="button"
             >
-              <span className="material-symbols-outlined text-[18px]">edit_calendar</span>
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">edit_calendar</span>
               <span>Atualizar Preço</span>
             </button>
             <button
               onClick={() => onNavigateTab('relatorios')}
-              className="h-10 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
               type="button"
             >
-              <span className="material-symbols-outlined text-[18px]">download</span>
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
               <span>Exportar Resumo</span>
             </button>
             <button
               onClick={() => onNavigateTab('impacto-no-bolso')}
-              className="h-10 px-4 rounded-lg bg-[#006a61] text-[#ffffff] hover:bg-[#004e47] text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg bg-[#006a61] text-[#ffffff] hover:bg-[#004e47] text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
               type="button"
             >
-              <span className="material-symbols-outlined text-[18px]">payments</span>
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">payments</span>
               <span>Impacto no Bolso (R$)</span>
             </button>
             <button
               onClick={() => onNavigateTab('analise-da-inflacao')}
-              className="h-10 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
               type="button"
             >
-              <span className="material-symbols-outlined text-[18px]">insights</span>
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">insights</span>
               <span>Ver Análise Detalhada</span>
             </button>
           </div>
         </div>
 
         {/* ÁREA CENTRAL EM DESTAQUE: IMPACTO NO SEU BOLSO */}
-        <div className="bg-[#131b2e] text-[#ffffff] rounded-2xl p-6 lg:p-7 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-6 border border-[#213145]">
+        <div className="bg-[#131b2e] text-[#ffffff] rounded-2xl p-5 sm:p-6 lg:p-7 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-5 sm:gap-6 border border-[#213145]">
           {totalItemsCount === 0 || totalMonthlySpend <= 0 ? (
             <>
               <div className="flex flex-col gap-2 max-w-2xl">
@@ -581,7 +581,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 text-xs">
                 <div className="p-3.5 rounded-xl bg-[#eff4ff] flex flex-col justify-between gap-1">
                   <span className="text-[#45464d] font-medium">
                     {isBiz
@@ -736,9 +736,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         })()}
 
         {/* 1. Grid de Indicadores Principais (KPIs) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4">
           {/* KPI 1: Gasto Mensal Total */}
-          <div className="bg-[#ffffff] rounded-xl p-4 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
+          <div className="bg-[#ffffff] rounded-xl p-4 shadow-sm flex flex-col justify-between border border-[#eff4ff] min-w-0">
             <div className="flex items-center justify-between text-[#45464d]">
               <span className="font-mono text-xs uppercase tracking-wider font-semibold">{modeCopy.spendLabel}</span>
               <span className="material-symbols-outlined text-[18px]">payments</span>
@@ -927,11 +927,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         {/* 2. Grid Gráfica Principal (Histórico 12M e Cesta Donut) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Gráfico 1: Comparativo IPCA-Casa vs IPCA IBGE (8 colunas) */}
-          <div className="lg:col-span-8 bg-[#ffffff] rounded-xl p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
+          <div className="lg:col-span-8 bg-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff] min-w-0">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 gap-2 border-b border-[#eff4ff]">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-semibold text-[#0b1c30]">Histórico Acumulado 12 Meses</h2>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base sm:text-lg font-semibold text-[#0b1c30]">Histórico Acumulado 12 Meses</h2>
                   <span className="font-mono text-xs bg-[#eff4ff] px-2 py-0.5 rounded text-[#45464d]">
                     {ibgeOriginBadge}
                   </span>
@@ -942,7 +942,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     : 'Série oficial IBGE (12M) + ponto atual medido da sua cesta (sem curva sintética interpolada).'}
                 </p>
               </div>
-              <div className="flex items-center gap-4 font-mono text-xs">
+              <div className="flex flex-wrap items-center gap-3 sm:gap-4 font-mono text-xs">
                 <div className="flex items-center gap-1.5">
                   <span className="w-3 h-1 rounded-full bg-[#000000]" />
                   <span className="text-[#0b1c30] font-semibold">
@@ -959,8 +959,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
 
             {historyPoints.length > 0 ? (
-              <div className="relative w-full h-64 mt-4">
-                <svg className="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 760 260">
+              <div className="w-full overflow-x-auto scroll-touch-x mt-4">
+                <div className="min-w-[540px] h-64">
+                  <svg className="w-full h-full" preserveAspectRatio="xMidYMid meet" viewBox="0 0 760 260">
                   <defs>
                     <linearGradient id="ipcaCasaGrad" x1="0" x2="0" y1="0" y2="1">
                       <stop offset="0%" stopColor="#000000" stopOpacity="0.12" />
@@ -1048,6 +1049,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     );
                   })}
                 </svg>
+                </div>
               </div>
             ) : (
               <div className="h-64 flex items-center justify-center text-xs font-mono text-[#76777d]">
@@ -1188,17 +1190,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </div>
 
           {/* Vilões do Orçamento Familiar (7 colunas) */}
-          <div className="lg:col-span-7 bg-[#ffffff] rounded-xl p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
+          <div className="lg:col-span-7 bg-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff] min-w-0">
             <div>
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-semibold text-[#0b1c30]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base sm:text-lg font-semibold text-[#0b1c30]">
                   {isBiz
                     ? 'Principais Ofensores de Custo'
                     : isStudent
                     ? 'Principais Ofensores do Orçamento Estudantil'
                     : 'Vilões do Orçamento Familiar'}
                 </h2>
-                <span className="font-mono text-xs bg-[#ffdad6]/40 text-[#ba1a1a] px-2 py-0.5 rounded font-semibold">
+                <span className="font-mono text-xs bg-[#ffdad6]/40 text-[#ba1a1a] px-2 py-0.5 rounded font-semibold shrink-0">
                   Impacto no Índice
                 </span>
               </div>
@@ -1214,18 +1216,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   const widthPercent = Math.min(100, Math.max(10, (Math.abs(item.weightedContribution) / denom) * 100));
                   return (
                     <div key={item.id} className="flex flex-col gap-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-[#0b1c30] flex items-center gap-1.5 truncate max-w-[320px]">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
+                        <span className="font-semibold text-[#0b1c30] flex items-center gap-1.5 min-w-0 flex-1">
                           <span
-                            className={`material-symbols-outlined text-[16px] ${
+                            className={`material-symbols-outlined text-[16px] shrink-0 ${
                               item.weightedContribution >= 0 ? 'text-[#ba1a1a]' : 'text-[#006a61]'
                             }`}
+                            aria-hidden="true"
                           >
                             {item.weightedContribution >= 0 ? 'warning' : 'check_circle'}
                           </span>
                           <span className="truncate">{item.name}</span>
                         </span>
-                        <span className="font-mono font-bold text-[#0b1c30]">
+                        <span className="font-mono font-bold text-[#0b1c30] whitespace-nowrap shrink-0">
                           {item.weightedContribution >= 0 ? '+' : ''}
                           {item.weightedContribution.toFixed(2).replace('.', ',')} p.p.{' '}
                           <span className="text-[#76777d] font-normal">
@@ -1249,7 +1252,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </div>
             )}
 
-            <div className="text-xs font-mono text-[#45464d] flex items-center justify-between pt-2 border-t border-[#eff4ff]">
+            <div className="text-xs font-mono text-[#45464d] flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#eff4ff]">
               <span>
                 {top4Villains.length > 0 && ipcaCasa12M > 0
                   ? `Estes ${top4Villains.length} itens representam ${top4SharePercent.toFixed(1).replace('.', ',')}% da inflação da cesta`
@@ -1257,10 +1260,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </span>
               <button
                 onClick={() => onNavigateTab('analise-da-inflacao')}
-                className="text-[#0b1c30] font-semibold hover:underline flex items-center gap-0.5 cursor-pointer"
+                className="text-[#0b1c30] font-semibold hover:underline flex items-center gap-0.5 cursor-pointer py-1"
                 type="button"
               >
-                Explorar todos os itens <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
+                Explorar todos os itens <span className="material-symbols-outlined text-[14px]" aria-hidden="true">arrow_forward</span>
               </button>
             </div>
           </div>
@@ -1269,10 +1272,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         {/* 4. Tabela de Variação Recente, Alertas Inteligentes e Diagnóstico */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Tabela de Variação Recente (8 colunas) */}
-          <div className="lg:col-span-8 bg-[#ffffff] rounded-xl p-6 shadow-sm border border-[#eff4ff]">
+          <div className="lg:col-span-8 bg-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm border border-[#eff4ff] min-w-0">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 gap-2 border-b border-[#eff4ff]">
               <div>
-                <h2 className="text-lg font-semibold text-[#0b1c30]">Variação Recente por Produto</h2>
+                <h2 className="text-base sm:text-lg font-semibold text-[#0b1c30]">Variação Recente por Produto</h2>
                 <p className="text-xs text-[#45464d]">Movimentação apurada entre o preço base e o preço atual</p>
               </div>
               <span className="font-mono text-xs text-[#76777d]">
@@ -1286,21 +1289,21 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenNewItem}
-                  className="h-9 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold cursor-pointer"
                 >
                   + Cadastrar Item
                 </button>
               </div>
             ) : (
-              <div className="overflow-x-auto mt-2">
-                <table className="w-full text-left">
+              <div className="overflow-x-auto scroll-touch-x mt-2">
+                <table className="w-full min-w-[600px] text-left">
                   <thead>
                     <tr className="bg-[#eff4ff] text-[#45464d] font-mono text-xs uppercase tracking-wider">
                       <th className="py-2.5 px-3 rounded-l-lg">Produto / Serviço</th>
                       <th className="py-2.5 px-3">Grupo</th>
-                      <th className="py-2.5 px-3 text-right">Preço Ant.</th>
-                      <th className="py-2.5 px-3 text-right">Preço Atual</th>
-                      <th className="py-2.5 px-3 text-right">Variação %</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Preço Ant.</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Preço Atual</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Variação %</th>
                       <th className="py-2.5 px-3 text-center rounded-r-lg">Impacto</th>
                     </tr>
                   </thead>
@@ -1317,17 +1320,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                                 : 'bg-[#76777d]'
                             }`}
                           />
-                          <span className="truncate max-w-[220px]">{item.name}</span>
+                          <span className="truncate max-w-[200px]">{item.name}</span>
                         </td>
-                        <td className="py-3 px-3 text-[#45464d]">{item.group.split(' ')[0]}</td>
-                        <td className="py-3 px-3 text-right font-mono text-[#76777d]">
+                        <td className="py-3 px-3 text-[#45464d] whitespace-nowrap">{item.group.split(' ')[0]}</td>
+                        <td className="py-3 px-3 text-right font-mono text-[#76777d] whitespace-nowrap">
                           {item.oldPrice > 0 ? `R$ ${item.oldPrice.toFixed(2).replace('.', ',')}` : '—'}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono font-bold">
+                        <td className="py-3 px-3 text-right font-mono font-bold whitespace-nowrap">
                           {item.currentPrice > 0 ? `R$ ${item.currentPrice.toFixed(2).replace('.', ',')}` : '—'}
                         </td>
                         <td
-                          className={`py-3 px-3 text-right font-mono font-bold ${
+                          className={`py-3 px-3 text-right font-mono font-bold whitespace-nowrap ${
                             (item.priceChangePercent ?? 0) > 0
                               ? 'text-[#ba1a1a]'
                               : (item.priceChangePercent ?? 0) < 0
@@ -1339,7 +1342,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                             ? formatSignedPercent(item.priceChangePercent, 1)
                             : 'Pendente'}
                         </td>
-                        <td className="py-3 px-3 text-center">
+                        <td className="py-3 px-3 text-center whitespace-nowrap">
                           <span
                             className={`font-mono text-[11px] px-2 py-0.5 rounded font-semibold ${
                               item.impactLevel === 'Crítico' || item.impactLevel === 'Alto'
@@ -1359,7 +1362,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </div>
             )}
 
-            <div className="mt-4 pt-3 flex items-center justify-between border-t border-[#eff4ff] text-xs">
+            <div className="mt-4 pt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#eff4ff] text-xs">
               <span className="font-mono text-[#76777d]">
                 {latestItemDate
                   ? `Última atualização de preço registrada: ${formatIsoDateBR(latestItemDate)}`
@@ -1367,11 +1370,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </span>
               <button
                 onClick={() => onNavigateTab('minha-cesta-familiar')}
-                className="font-semibold text-[#0b1c30] hover:text-[#497cff] flex items-center gap-1 cursor-pointer"
+                className="font-semibold text-[#0b1c30] hover:text-[#497cff] flex items-center gap-1 cursor-pointer py-1"
                 type="button"
               >
                 Ver Tabela Completa ({calculatedItems.length} itens)
-                <span className="material-symbols-outlined text-[16px]">chevron_right</span>
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">chevron_right</span>
               </button>
             </div>
           </div>

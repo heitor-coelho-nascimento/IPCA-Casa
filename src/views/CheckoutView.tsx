@@ -456,7 +456,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   };
 
   return (
-    <main className="flex-1 px-6 lg:px-16 py-10 max-w-[1260px] mx-auto w-full flex flex-col gap-8">
+    <main className="flex-1 px-4 sm:px-6 lg:px-16 py-6 sm:py-10 max-w-[1260px] mx-auto w-full flex flex-col gap-6 sm:gap-8">
       {/* Navegação de retorno e indicador de ambiente */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
@@ -569,9 +569,9 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-start">
         {/* Coluna Esquerda: Formulário de Checkout ou Instruções Pix/Boleto Pendentes */}
-        <section className="lg:col-span-7 bg-[#ffffff] rounded-3xl p-6 sm:p-8 border border-[#eff4ff] shadow-sm flex flex-col gap-6">
+        <section className="lg:col-span-7 bg-[#ffffff] rounded-3xl p-4 sm:p-6 lg:p-8 border border-[#eff4ff] shadow-sm flex flex-col gap-6">
           {alreadyHasAccess && !isAlreadySubscribed ? (
             <div className="flex flex-col gap-4 items-start">
               <div className="w-11 h-11 rounded-2xl bg-[#86f2e4]/30 text-[#006a61] flex items-center justify-center">
@@ -593,13 +593,13 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             </div>
           ) : showPendingPaymentStep && latestPendingPayment ? (
             <div className="flex flex-col gap-5">
-              <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#eff4ff]">
-                <div>
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-[#eff4ff]">
+                <div className="min-w-0">
                   <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#497cff]">
                     Etapa 2 de 2 • Cobrança Gerada no Asaas
                     {activeOrder ? ` • Pedido ${activeOrder.id.slice(0, 14)}` : ''}
                   </span>
-                  <h1 className="text-2xl font-bold text-[#0b1c30] mt-0.5">
+                  <h1 className="text-xl sm:text-2xl font-bold text-[#0b1c30] mt-0.5">
                     {latestPendingPayment.billingType === 'PIX'
                       ? 'Conclua o pagamento via Pix'
                       : latestPendingPayment.billingType === 'BOLETO'
@@ -607,10 +607,10 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                         : 'Pagamento em validação no Asaas'}
                   </h1>
                   <p className="text-xs text-[#45464d] mt-1">
-                    Vinculada permanentemente à sua conta <strong className="text-[#0b1c30]">{currentUser.email}</strong>. Mesmo que você feche o navegador, assim que o pagamento for confirmado seu acesso Premium será liberado automaticamente.
+                    Vinculada permanentemente à sua conta <strong className="text-[#0b1c30] break-all">{currentUser.email}</strong>. Mesmo que você feche o navegador, assim que o pagamento for confirmado seu acesso Premium será liberado automaticamente.
                   </p>
                 </div>
-                <span className="px-2.5 py-1 rounded bg-[#fef3c7] text-[#92400e] font-mono text-[10px] font-bold uppercase shrink-0">
+                <span className="px-2.5 py-1 rounded bg-[#fef3c7] text-[#92400e] font-mono text-[10px] font-bold uppercase shrink-0 self-start">
                   Aguardando Confirmação
                 </span>
               </div>
@@ -657,7 +657,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                     <img
                       src={`data:image/png;base64,${latestPendingPayment.pixEncodedImage}`}
                       alt="QR Code Pix para pagamento da assinatura IPCA-Casa"
-                      className="w-52 h-52 rounded-xl border border-[#dce9ff] bg-[#ffffff] p-2 object-contain"
+                      className="w-48 h-48 sm:w-52 sm:h-52 max-w-full rounded-xl border border-[#dce9ff] bg-[#ffffff] p-2 object-contain"
                     />
                   ) : (
                     <div className="p-4 rounded-xl bg-[#ffffff] border border-[#dce9ff] text-xs text-[#45464d]">
@@ -861,11 +861,11 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                 </div>
 
                 {/* Alternância direta de plano no checkout */}
-                <div className="flex items-center p-1 bg-[#eff4ff] rounded-xl self-start">
+                <div className="flex flex-wrap items-center p-1 bg-[#eff4ff] rounded-xl self-start">
                   <button
                     type="button"
                     onClick={() => handlePlanSwitch('monthly')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold cursor-pointer transition-colors ${
+                    className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-mono font-semibold cursor-pointer transition-colors ${
                       selectedPlanId === 'monthly'
                         ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm'
                         : 'text-[#45464d]'
@@ -876,7 +876,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handlePlanSwitch('annual')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold cursor-pointer transition-colors ${
+                    className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-mono font-semibold cursor-pointer transition-colors ${
                       selectedPlanId === 'annual'
                         ? 'bg-[#ffffff] text-[#006a61] shadow-sm'
                         : 'text-[#45464d]'
@@ -1196,7 +1196,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               <button
                 type="submit"
                 disabled={submitting || isAlreadySubscribed || validatingCoupon}
-                className="h-12 px-6 rounded-xl bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-sm font-mono font-bold transition-all shadow-md cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
+                className="min-h-[48px] h-auto py-3 px-5 sm:px-6 rounded-xl bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs sm:text-sm font-mono font-bold transition-all shadow-md cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2 text-center"
               >
                 <span>
                   {submitting
@@ -1209,7 +1209,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                           appliedCoupon ? appliedCoupon.finalAmount : plan.monthlyPrice
                         )}/mês`}
                 </span>
-                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">
                   {isFullCourtesyCoupon ? 'verified' : 'lock'}
                 </span>
               </button>
@@ -1218,7 +1218,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         </section>
 
         {/* Coluna Direita: Resumo Comercial Transparente + Cupom de Desconto */}
-        <aside className="lg:col-span-5 bg-[#ffffff] rounded-3xl p-6 sm:p-7 border border-[#eff4ff] shadow-sm flex flex-col gap-5">
+        <aside className="lg:col-span-5 bg-[#ffffff] rounded-3xl p-4 sm:p-6 lg:p-7 border border-[#eff4ff] shadow-sm flex flex-col gap-5">
           <div className="pb-4 border-b border-[#eff4ff]">
             <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#006a61]">
               Resumo da Contratação
@@ -1250,7 +1250,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               </div>
 
               {!appliedCoupon ? (
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     id="checkout-coupon-code"
                     type="text"
@@ -1269,13 +1269,13 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                     }}
                     placeholder="Digite seu código"
                     aria-label="Código do cupom de desconto"
-                    className="flex-1 h-10 px-3 rounded-lg border border-[#c6c6cd] bg-[#ffffff] font-mono text-xs uppercase text-[#0b1c30] focus:outline-none focus:border-[#000000] disabled:opacity-60"
+                    className="flex-1 min-h-[44px] sm:min-h-0 sm:h-10 px-3 rounded-lg border border-[#c6c6cd] bg-[#ffffff] font-mono text-xs uppercase text-[#0b1c30] focus:outline-none focus:border-[#000000] disabled:opacity-60"
                   />
                   <button
                     type="button"
                     onClick={() => void handleApplyCoupon()}
                     disabled={validatingCoupon || submitting || isAlreadySubscribed}
-                    className="h-10 px-4 rounded-lg bg-[#0b1c30] hover:bg-[#213145] text-[#ffffff] font-mono text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                    className="min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#0b1c30] hover:bg-[#213145] text-[#ffffff] font-mono text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
                   >
                     {validatingCoupon ? 'Validando...' : 'Aplicar'}
                   </button>

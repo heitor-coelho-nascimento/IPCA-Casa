@@ -13,7 +13,7 @@ export const TermsPublicPage: React.FC<TermsPublicPageProps> = ({ onNavigate }) 
   };
 
   return (
-    <main className="max-w-[1040px] mx-auto w-full px-6 lg:px-12 py-12 flex flex-col gap-8">
+    <main className="max-w-[1040px] mx-auto w-full px-4 sm:px-6 lg:px-12 py-8 sm:py-12 flex flex-col gap-6 sm:gap-8">
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs font-mono text-[#76777d]">
         <a href="/" onClick={(e) => handleLink(e, '/')} className="hover:text-[#0b1c30] underline">
           Início
@@ -28,15 +28,15 @@ export const TermsPublicPage: React.FC<TermsPublicPageProps> = ({ onNavigate }) 
             Condições Gerais de Uso • Versão {TERMS_VERSION}
           </span>
         </div>
-        <h1 className="text-3xl sm:text-4xl font-extrabold text-[#0b1c30] tracking-tight">
+        <h1 className="text-[clamp(1.75rem,5vw,2.5rem)] font-extrabold text-[#0b1c30] tracking-tight leading-tight">
           Termos de Uso do IPCA-Casa
         </h1>
-        <p className="text-base text-[#45464d] leading-relaxed">
+        <p className="text-sm sm:text-base text-[#45464d] leading-relaxed">
           Estes Termos de Uso regulam o acesso e a utilização das páginas públicas, simuladores e painel autenticado do IPCA-Casa.
         </p>
       </header>
 
-      <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <section className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
         <article className="bg-[#ffffff] p-6 rounded-2xl border border-[#eff4ff] shadow-sm flex flex-col gap-3">
           <h2 className="text-lg font-bold text-[#0b1c30]">1. Finalidade e Escopo do Serviço</h2>
           <p className="text-sm text-[#45464d] leading-relaxed">

@@ -325,17 +325,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         };
 
   return (
-    <div className="flex flex-col w-full px-6 lg:px-12 py-8 max-w-[1440px] mx-auto gap-8">
+    <div className="flex flex-col w-full px-4 sm:px-6 lg:px-12 py-6 sm:py-8 max-w-[1440px] mx-auto gap-6 sm:gap-8">
       {/* Sub-Header */}
       <div className="p-3 bg-[#eff4ff] rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border border-[#e5eeff]">
         <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-[#006a61] animate-pulse" />
+          <span className="w-2 h-2 rounded-full bg-[#006a61] animate-pulse shrink-0" />
           <span className="font-mono text-xs uppercase tracking-wider text-[#45464d] font-semibold">
             Central de Parâmetros, Perfil & Integrações
           </span>
         </div>
         <div className="flex items-center gap-2 text-xs font-mono text-[#45464d]">
-          <span className="material-symbols-outlined text-[16px] text-[#006a61]">settings</span>
+          <span className="material-symbols-outlined text-[16px] text-[#006a61] shrink-0">settings</span>
           <span>
             {isFirebaseMode
               ? 'Sincronização Cloud Firestore Ativa'
@@ -351,7 +351,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <span className="material-symbols-outlined text-[18px]">tune</span>
           <span>Preferências do Sistema</span>
         </div>
-        <h1 className="text-3xl font-bold text-[#0b1c30] tracking-tight mt-1">
+        <h1 className="text-2xl sm:text-3xl font-bold text-[#0b1c30] tracking-tight mt-1">
           Configurações do Perfil
         </h1>
         <p className="text-xs text-[#45464d] mt-1 max-w-2xl">
@@ -359,17 +359,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8">
         {/* Left Column: Modality, Questionnaire, Basket Scenario Mode, Multi-Profile & Edit Profile */}
         <div className="lg:col-span-6 flex flex-col gap-6">
           {/* Card: Modalidade de Uso Ativa & Questionário Inicial */}
-          <div className="bg-[#ffffff] rounded-2xl p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4">
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-[#eff4ff] flex items-center justify-center text-[#006a61]">
+          <div className="bg-[#ffffff] rounded-2xl p-4 sm:p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#eff4ff] flex items-center justify-center text-[#006a61] shrink-0">
                   <span className="material-symbols-outlined text-[20px]">assignment_turned_in</span>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-base font-bold text-[#0b1c30]">
                     Modalidade Ativa & Questionário Inicial
                   </h3>
@@ -378,7 +378,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 </div>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-[#eff4ff] font-mono text-[10px] font-bold text-[#006a61]">
+              <span className="px-2.5 py-0.5 rounded-full bg-[#eff4ff] font-mono text-[10px] font-bold text-[#006a61] shrink-0">
                 {activeProfile.onboardingStatus === 'completed'
                   ? 'Concluído'
                   : activeProfile.onboardingStatus === 'in_progress'
@@ -588,13 +588,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {/* Card: Perfis Familiares Cadastrados (Multi-perfil) */}
           {visibleProfiles.length > 0 && (onSelectProfile || onCreateProfile || onDeleteProfile) && (
-            <div className="bg-[#ffffff] rounded-2xl p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4">
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-[#eff4ff] flex items-center justify-center text-[#0b1c30]">
+            <div className="bg-[#ffffff] rounded-2xl p-4 sm:p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-[#eff4ff] flex items-center justify-center text-[#0b1c30] shrink-0">
                     <span className="material-symbols-outlined text-[20px]">group</span>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <h3 className="text-base font-bold text-[#0b1c30]">Perfis Domésticos</h3>
                     <p className="text-xs text-[#45464d]">
                       Alterne ou gerencie múltiplos orçamentos na mesma conta.
@@ -605,7 +605,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowCreateProfile((v) => !v)}
-                    className="h-8 px-3 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] font-mono text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    className="min-h-[40px] sm:min-h-0 sm:h-8 px-3 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] font-mono text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <span className="material-symbols-outlined text-[15px]">
                       {showCreateProfile ? 'close' : 'add'}
@@ -675,11 +675,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       Estudante
                     </button>
                   </div>
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <select
                       value={newProfileRegion}
                       onChange={(e) => setNewProfileRegion(e.target.value)}
-                      className="h-9 px-3 rounded-lg bg-[#ffffff] border border-[#c6c6cd] text-xs text-[#0b1c30] flex-1 focus:outline-none"
+                      className="h-10 sm:h-9 px-3 rounded-lg bg-[#ffffff] border border-[#c6c6cd] text-xs text-[#0b1c30] flex-1 focus:outline-none"
                     >
                       {REGION_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -690,7 +690,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <button
                       type="submit"
                       disabled={isCreatingProfile}
-                      className="h-9 px-4 rounded-lg bg-[#006a61] text-[#ffffff] font-mono text-xs font-semibold cursor-pointer disabled:opacity-60"
+                      className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg bg-[#006a61] text-[#ffffff] font-mono text-xs font-semibold cursor-pointer disabled:opacity-60"
                     >
                       {isCreatingProfile ? 'Criando...' : 'Criar Perfil'}
                     </button>
@@ -900,14 +900,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-2 border-t border-[#eff4ff]">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#eff4ff]">
                 <span className="text-xs text-[#76777d] font-mono">
                   Moeda: Real Brasileiro (BRL / R$)
                 </span>
                 <button
                   type="submit"
                   disabled={isSavingProfile}
-                  className="h-10 px-5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 text-xs font-mono font-semibold transition-all shadow-sm cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-10 px-5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 text-xs font-mono font-semibold transition-all shadow-sm cursor-pointer"
                 >
                   {isSavingProfile ? 'Salvando...' : 'Salvar Perfil'}
                 </button>
@@ -919,13 +919,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* Right Column: IBGE Integration, Backup & LGPD Danger Zone */}
         <div className="lg:col-span-6 flex flex-col gap-6">
           {/* Card: Integração SIDRA / IBGE */}
-          <div className="bg-[#ffffff] rounded-2xl p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[#eff4ff]">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-[#eff4ff] flex items-center justify-center text-[#497cff]">
+          <div className="bg-[#ffffff] rounded-2xl p-4 sm:p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#eff4ff] flex items-center justify-center text-[#497cff] shrink-0">
                   <span className="material-symbols-outlined text-[20px]">cloud_sync</span>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-base font-bold text-[#0b1c30]">
                     Integração Oficial com SIDRA / IBGE
                   </h3>
@@ -943,15 +943,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div className="flex flex-col gap-2 text-xs text-[#45464d]">
-              <div className="flex items-center justify-between py-1.5 border-b border-[#eff4ff]">
+              <div className="flex flex-wrap items-center justify-between gap-1 py-1.5 border-b border-[#eff4ff]">
                 <span className="text-[#76777d]">Fonte Oficial:</span>
-                <span className="font-semibold text-[#0b1c30]">
+                <span className="font-semibold text-[#0b1c30] break-words text-right">
                   IBGE - Sistema SIDRA (Tabelas {ibgeData?.tableCode || '1737'} e 7060)
                 </span>
               </div>
-              <div className="flex items-center justify-between py-1.5 border-b border-[#eff4ff]">
+              <div className="flex flex-wrap items-center justify-between gap-1 py-1.5 border-b border-[#eff4ff]">
                 <span className="text-[#76777d]">Período Mais Recente:</span>
-                <span className="font-mono text-[#0b1c30]">
+                <span className="font-mono text-[#0b1c30] break-words text-right">
                   {ibgeData?.latestMonthLabel || '—'}{' '}
                   {ibgeData
                     ? `(Mês: ${formatSignedRate(ibgeData.latestMonthlyRate)} | 12M: ${formatSignedRate(
@@ -960,7 +960,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     : ''}
                 </span>
               </div>
-              <div className="flex items-center justify-between py-1.5 border-b border-[#eff4ff]">
+              <div className="flex flex-wrap items-center justify-between gap-1 py-1.5 border-b border-[#eff4ff]">
                 <span className="text-[#76777d]">Última Consulta:</span>
                 <span className="font-mono text-[#0b1c30]">
                   {ibgeData?.consultedAt
@@ -986,7 +986,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-2 border-t border-[#eff4ff]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#eff4ff]">
               <span className="text-xs text-[#76777d]">
                 Cache automático com expiração horária
               </span>
@@ -994,7 +994,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 onClick={handleForceSyncIBGE}
                 disabled={isSyncingIBGE}
-                className="h-9 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] font-mono text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] font-mono text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 <span className={`material-symbols-outlined text-[16px] ${isSyncingIBGE ? 'animate-spin' : ''}`}>
                   sync
@@ -1005,7 +1005,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {/* Card: Gestão de Backup e Privacidade */}
-          <div className="bg-[#ffffff] rounded-2xl p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4">
+          <div className="bg-[#ffffff] rounded-2xl p-4 sm:p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4">
             <div className="flex items-center gap-3 pb-3 border-b border-[#eff4ff]">
               <div className="w-9 h-9 rounded-xl bg-[#eff4ff] flex items-center justify-center text-[#7c839b]">
                 <span className="material-symbols-outlined text-[20px]">security</span>
@@ -1062,12 +1062,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-2 border-t border-[#eff4ff]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#eff4ff]">
               <span className="text-xs font-mono text-[#76777d]">Backup em formato aberto JSON</span>
               <button
                 type="button"
                 onClick={handleExportFullBackup}
-                className="h-9 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all flex items-center gap-1.5 cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[16px]">download</span>
                 <span>Baixar Backup Completo</span>

@@ -293,7 +293,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
   };
 
   return (
-    <div className="flex flex-col w-full px-6 lg:px-12 py-6 max-w-[1440px] mx-auto gap-6">
+    <div className="flex flex-col w-full px-4 sm:px-6 lg:px-12 py-5 sm:py-6 max-w-[1440px] mx-auto gap-5 sm:gap-6">
       {/* Top Demo Banner & Analytical Breadcrumb */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 bg-[#eff4ff] rounded-xl px-4 py-2.5 shadow-sm border border-[#e5eeff]">
         <div className="flex items-center gap-2">
@@ -317,7 +317,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
       {/* Header & Parameter Overview Matrix */}
       <div className="flex flex-col xl:flex-row gap-6 items-stretch">
         {/* Macro Heading and Scenario Description */}
-        <div className="flex-1 bg-[#ffffff] rounded-xl p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
+        <div className="flex-1 bg-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="font-mono text-xs uppercase tracking-widest text-[#006a61] bg-[#86f2e4]/30 px-2.5 py-0.5 rounded-full font-semibold">
@@ -325,7 +325,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
               </span>
               <span className="font-mono text-xs text-[#76777d]">{dateRangeText}</span>
             </div>
-            <h1 className="text-3xl font-bold text-[#0b1c30] tracking-tight mt-1">{modeCopy.incomeHeading}</h1>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#0b1c30] tracking-tight mt-1">{modeCopy.incomeHeading}</h1>
             <p className="text-xs text-[#45464d] max-w-2xl mt-1 leading-relaxed">
               {isBiz
                 ? 'Compare a evolução do faturamento mensal com a alta dos seus insumos e custos operacionais para saber se a receita está acompanhando os preços.'
@@ -336,7 +336,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
           </div>
 
           {/* Parameter Bar Ribbon */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-4 mt-4 border-t border-[#eff4ff]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-4 mt-4 border-t border-[#eff4ff]">
             <div className="flex flex-col bg-[#eff4ff] rounded-lg p-3">
               <span className="font-mono text-xs text-[#45464d] uppercase tracking-wider">
                 {startMonthShort !== '—' ? `Renda ${startMonthShort}` : 'Renda Inicial'}
@@ -491,9 +491,9 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
       </div>
 
       {/* Key Metrics Row (4 Cards) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Card 1: Variação Nominal */}
-        <div className="bg-[#ffffff] rounded-xl p-4 shadow-sm flex flex-col justify-between gap-2 border border-[#eff4ff]">
+        <div className="bg-[#ffffff] rounded-xl p-4 shadow-sm flex flex-col justify-between gap-2 border border-[#eff4ff] min-w-0">
           <div className="flex items-center justify-between">
             <span className="font-mono text-xs text-[#45464d] uppercase tracking-wider">Variação Nominal</span>
             <span className="w-8 h-8 rounded-lg bg-[#eff4ff] flex items-center justify-center text-[#0b1c30]">
@@ -754,7 +754,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
       )}
 
       {/* Didactic Educational Block */}
-      <div className="bg-[#eff4ff] rounded-xl p-6 shadow-sm flex flex-col lg:flex-row gap-6 items-start justify-between border border-[#e5eeff]">
+      <div className="bg-[#eff4ff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row gap-6 items-start justify-between border border-[#e5eeff]">
         <div className="flex items-start gap-3 max-w-sm">
           <div className="w-10 h-10 rounded-xl bg-[#000000] text-[#ffffff] flex items-center justify-center shrink-0">
             <span className="material-symbols-outlined text-[22px]">school</span>
@@ -839,16 +839,16 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
       {/* Charts Section (2 Columns Grid) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
         {/* Chart 1: Renda Nominal vs. Renda Deflacionada */}
-        <div className="bg-[#ffffff] rounded-xl p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
+        <div className="bg-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff] min-w-0">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#eff4ff]">
             <div>
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#0b1c30]" />
+                <span className="w-2.5 h-2.5 rounded-full bg-[#0b1c30] shrink-0" />
                 <h3 className="text-base font-semibold text-[#0b1c30]">Evolução Nominal vs. Deflacionada</h3>
               </div>
               <span className="text-xs text-[#76777d]">Renda nominal recebida vs. Poder real medido em R$ constantes</span>
             </div>
-            <div className="flex items-center gap-3 font-mono text-xs">
+            <div className="flex items-center gap-3 font-mono text-xs shrink-0">
               <div className="flex items-center gap-1.5">
                 <span className="w-3 h-0.5 bg-[#0b1c30]" />
                 <span className="text-[#0b1c30]">Nominal</span>
@@ -868,58 +868,64 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
             </div>
           ) : (
             <>
-              <div className="py-4">
-                <div className="relative w-full h-52 flex items-end">
-                  <svg className="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 540 180">
-                    <defs>
-                      <linearGradient id="lossGrad" x1="0" x2="0" y1="0" y2="1">
-                        <stop offset="0%" stopColor="#ba1a1a" stopOpacity="0.18" />
-                        <stop offset="100%" stopColor="#ba1a1a" stopOpacity="0.01" />
-                      </linearGradient>
-                    </defs>
-                    <line stroke="#eff4ff" strokeWidth="1" x1="0" x2="540" y1="20" y2="20" />
-                    <line stroke="#eff4ff" strokeWidth="1" x1="0" x2="540" y1="65" y2="65" />
-                    <line stroke="#eff4ff" strokeWidth="1" x1="0" x2="540" y1="110" y2="110" />
-                    <line stroke="#eff4ff" strokeWidth="1" x1="0" x2="540" y1="155" y2="155" />
+              <div className="py-4 overflow-x-auto scroll-touch-x">
+                <div className="min-w-[440px]">
+                  <div className="relative w-full h-52 flex items-end">
+                    <svg
+                      className="w-full h-full"
+                      preserveAspectRatio="xMidYMid meet"
+                      viewBox="-8 0 556 180"
+                    >
+                      <defs>
+                        <linearGradient id="lossGrad" x1="0" x2="0" y1="0" y2="1">
+                          <stop offset="0%" stopColor="#ba1a1a" stopOpacity="0.18" />
+                          <stop offset="100%" stopColor="#ba1a1a" stopOpacity="0.01" />
+                        </linearGradient>
+                      </defs>
+                      <line stroke="#eff4ff" strokeWidth="1" x1="0" x2="540" y1="20" y2="20" />
+                      <line stroke="#eff4ff" strokeWidth="1" x1="0" x2="540" y1="65" y2="65" />
+                      <line stroke="#eff4ff" strokeWidth="1" x1="0" x2="540" y1="110" y2="110" />
+                      <line stroke="#eff4ff" strokeWidth="1" x1="0" x2="540" y1="155" y2="155" />
 
-                    <polygon fill="url(#lossGrad)" points={chartData.areaPoints} />
+                      <polygon fill="url(#lossGrad)" points={chartData.areaPoints} />
 
-                    <path
-                      d={chartData.nomPath}
-                      fill="none"
-                      stroke="#0b1c30"
-                      strokeLinecap="round"
-                      strokeWidth="2.5"
-                    />
+                      <path
+                        d={chartData.nomPath}
+                        fill="none"
+                        stroke="#0b1c30"
+                        strokeLinecap="round"
+                        strokeWidth="2.5"
+                      />
 
-                    <path
-                      d={chartData.deflPath}
-                      fill="none"
-                      stroke="#ba1a1a"
-                      strokeDasharray="4 4"
-                      strokeLinecap="round"
-                      strokeWidth="2.5"
-                    />
+                      <path
+                        d={chartData.deflPath}
+                        fill="none"
+                        stroke="#ba1a1a"
+                        strokeDasharray="4 4"
+                        strokeLinecap="round"
+                        strokeWidth="2.5"
+                      />
 
-                    <circle cx="0" cy={chartData.coords[0].nomY} fill="#0b1c30" r="4.5" />
-                    <circle
-                      cx="540"
-                      cy={chartData.coords[chartData.coords.length - 1].nomY}
-                      fill="#0b1c30"
-                      r="5"
-                    />
-                    <circle
-                      cx="540"
-                      cy={chartData.coords[chartData.coords.length - 1].deflY}
-                      fill="#ba1a1a"
-                      r="5"
-                    />
-                  </svg>
-                </div>
-                <div className="flex justify-between text-xs font-mono text-[#76777d] mt-2">
-                  {chartData.tickLabels.map((lbl, idx) => (
-                    <span key={`${lbl}-${idx}`}>{lbl}</span>
-                  ))}
+                      <circle cx="0" cy={chartData.coords[0].nomY} fill="#0b1c30" r="4.5" />
+                      <circle
+                        cx="540"
+                        cy={chartData.coords[chartData.coords.length - 1].nomY}
+                        fill="#0b1c30"
+                        r="5"
+                      />
+                      <circle
+                        cx="540"
+                        cy={chartData.coords[chartData.coords.length - 1].deflY}
+                        fill="#ba1a1a"
+                        r="5"
+                      />
+                    </svg>
+                  </div>
+                  <div className="flex justify-between gap-1 text-[10px] sm:text-xs font-mono text-[#76777d] mt-2">
+                    {chartData.tickLabels.map((lbl, idx) => (
+                      <span key={`${lbl}-${idx}`}>{lbl}</span>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -956,11 +962,11 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
         </div>
 
         {/* Chart 2: Índice do Poder de Compra (Base 100) */}
-        <div className="bg-[#ffffff] rounded-xl p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff]">
+        <div className="bg-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col justify-between border border-[#eff4ff] min-w-0">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#eff4ff]">
             <div>
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#006a61]" />
+                <span className="w-2.5 h-2.5 rounded-full bg-[#006a61] shrink-0" />
                 <h3 className="text-base font-semibold text-[#0b1c30]">Índice do Poder de Compra</h3>
               </div>
               <span className="text-xs text-[#76777d]">
@@ -968,7 +974,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
               </span>
             </div>
             <div
-              className={`inline-flex items-center px-2.5 py-1 rounded-full font-mono text-xs font-bold ${
+              className={`inline-flex items-center px-2.5 py-1 rounded-full font-mono text-xs font-bold self-start sm:self-auto shrink-0 ${
                 !chartData
                   ? 'bg-[#eff4ff] text-[#76777d]'
                   : chartData.finalRealPct < 0
@@ -985,70 +991,76 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
           </div>
 
           {!chartData ? (
-            <div className="py-12 my-4 text-center rounded-xl bg-[#eff4ff]/50 border border-dashed border-[#c6c6cd] text-xs font-mono text-[#76777d]">
+            <div className="py-12 my-4 text-center rounded-xl bg-[#eff4ff]/50 border border-dashed border-[#c6c6cd] text-xs font-mono text-[#76777d] px-4">
               A trajetória Base 100 será calculada automaticamente assim que a renda inicial for cadastrada.
             </div>
           ) : (
             <>
-              <div className="py-4">
-                <div className="relative w-full h-52 flex items-end">
-                  <svg className="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 540 180">
-                    <defs>
-                      <linearGradient id="indexGrad" x1="0" x2="0" y1="0" y2="1">
-                        <stop offset="0%" stopColor="#006a61" stopOpacity="0.18" />
-                        <stop offset="100%" stopColor="#006a61" stopOpacity="0.0" />
-                      </linearGradient>
-                    </defs>
-                    <line
-                      stroke="#c6c6cd"
-                      strokeDasharray="3 3"
-                      strokeWidth="1.5"
-                      x1="0"
-                      x2="540"
-                      y1={chartData.base100Y}
-                      y2={chartData.base100Y}
-                    />
-                    <text
-                      fill="#76777d"
-                      fontFamily="JetBrains Mono"
-                      fontSize="10"
-                      fontWeight="500"
-                      x="5"
-                      y={Math.max(12, chartData.base100Y - 8)}
+              <div className="py-4 overflow-x-auto scroll-touch-x">
+                <div className="min-w-[440px]">
+                  <div className="relative w-full h-52 flex items-end">
+                    <svg
+                      className="w-full h-full"
+                      preserveAspectRatio="xMidYMid meet"
+                      viewBox="-8 0 556 180"
                     >
-                      BASE 100.00 (Equilíbrio)
-                    </text>
+                      <defs>
+                        <linearGradient id="indexGrad" x1="0" x2="0" y1="0" y2="1">
+                          <stop offset="0%" stopColor="#006a61" stopOpacity="0.18" />
+                          <stop offset="100%" stopColor="#006a61" stopOpacity="0.0" />
+                        </linearGradient>
+                      </defs>
+                      <line
+                        stroke="#c6c6cd"
+                        strokeDasharray="3 3"
+                        strokeWidth="1.5"
+                        x1="0"
+                        x2="540"
+                        y1={chartData.base100Y}
+                        y2={chartData.base100Y}
+                      />
+                      <text
+                        fill="#76777d"
+                        fontFamily="JetBrains Mono"
+                        fontSize="10"
+                        fontWeight="500"
+                        x="5"
+                        y={Math.max(12, chartData.base100Y - 8)}
+                      >
+                        BASE 100.00 (Equilíbrio)
+                      </text>
 
-                    <polygon fill="url(#indexGrad)" points={chartData.idxAreaPoints} />
+                      <polygon fill="url(#indexGrad)" points={chartData.idxAreaPoints} />
 
-                    <path
-                      d={chartData.idxPath}
-                      fill="none"
-                      stroke="#006a61"
-                      strokeLinecap="round"
-                      strokeWidth="2.5"
-                    />
+                      <path
+                        d={chartData.idxPath}
+                        fill="none"
+                        stroke="#006a61"
+                        strokeLinecap="round"
+                        strokeWidth="2.5"
+                      />
 
-                    <circle cx="0" cy={chartData.coords[0].idxY} fill="#006a61" r="4.5" />
-                    <circle
-                      cx="540"
-                      cy={chartData.coords[chartData.coords.length - 1].idxY}
-                      fill={chartData.finalRealPct < 0 ? '#ba1a1a' : '#006a61'}
-                      r="5"
-                    />
-                  </svg>
-                </div>
-                <div className="flex justify-between text-xs font-mono text-[#76777d] mt-2">
-                  <span>{chartData.tickLabels[0]} (100)</span>
-                  <span>
-                    {chartData.tickLabels[2]} ({chartData.coords[4].idxBase100.toFixed(1)})
-                  </span>
-                  <span>
-                    {chartData.tickLabels[3]} ({chartData.coords[8].idxBase100.toFixed(1)})
-                  </span>
-                  <span>
-                    {chartData.tickLabels[5]} ({chartData.finalIndexValue.toFixed(2)})
-                  </span>
+                      <circle cx="0" cy={chartData.coords[0].idxY} fill="#006a61" r="4.5" />
+                      <circle
+                        cx="540"
+                        cy={chartData.coords[chartData.coords.length - 1].idxY}
+                        fill={chartData.finalRealPct < 0 ? '#ba1a1a' : '#006a61'}
+                        r="5"
+                      />
+                    </svg>
+                  </div>
+                  <div className="flex justify-between gap-1 text-[10px] sm:text-xs font-mono text-[#76777d] mt-2">
+                    <span>{chartData.tickLabels[0]} (100)</span>
+                    <span>
+                      {chartData.tickLabels[2]} ({chartData.coords[4].idxBase100.toFixed(1)})
+                    </span>
+                    <span>
+                      {chartData.tickLabels[3]} ({chartData.coords[8].idxBase100.toFixed(1)})
+                    </span>
+                    <span>
+                      {chartData.tickLabels[5]} ({chartData.finalIndexValue.toFixed(2)})
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -1086,7 +1098,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
       {/* Interactive Rebalancing Simulator */}
       <div
         id="simulador-renda"
-        className="bg-[#ffffff] rounded-xl p-6 shadow-sm flex flex-col gap-6 border border-[#eff4ff]"
+        className="bg-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col gap-6 border border-[#eff4ff]"
       >
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[#eff4ff]">
           <div>
@@ -1302,8 +1314,8 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
           </div>
 
           {/* Result Card (5 cols) */}
-          <div className="lg:col-span-5 bg-[#131b2e] text-[#ffffff] rounded-xl p-6 shadow-sm flex flex-col justify-between gap-4">
-            <div className="flex items-center justify-between">
+          <div className="lg:col-span-5 bg-[#131b2e] text-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col justify-between gap-4 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-xs uppercase tracking-wider text-[#dae2fd] font-semibold">
                 Salário Alvo Necessário
               </span>
@@ -1318,7 +1330,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
 
             <div className="flex flex-col">
               <span className="text-xs uppercase text-[#bec6e0] font-mono">Renda Bruta Ajustada</span>
-              <div className="text-3xl font-bold font-mono text-[#ffffff] tracking-tight mt-1">
+              <div className="text-2xl sm:text-3xl font-bold font-mono text-[#ffffff] tracking-tight mt-1 break-words">
                 {hasSimBase ? formatCurrencyBR(neededSalary) : 'Informe a renda base'}
               </div>
               <span className="text-xs text-[#bec6e0] mt-1 font-mono">
@@ -1335,13 +1347,13 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
             </div>
 
             <div className="pt-3 border-t border-[#ffffff]/15 flex flex-col gap-1.5 font-mono text-xs">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-[#bec6e0]">Reajuste Total s/ Base:</span>
                 <span className="font-bold text-[#ffffff]">
                   {hasSimBase ? formatSignedPercent(totalPercentageNeeded) : '—'}
                 </span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span className="text-[#bec6e0]">Diferença Mensal:</span>
                 <span className="font-bold text-[#86f2e4]">
                   {hasSimBase
@@ -1356,7 +1368,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
             <button
               onClick={handleApplyToPlan}
               disabled={isSaving}
-              className="w-full h-10 mt-1 bg-[#ffffff] text-[#0b1c30] rounded-lg text-xs font-semibold hover:bg-[#eff4ff] disabled:opacity-60 transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+              className="w-full min-h-[44px] sm:min-h-0 sm:h-10 mt-1 bg-[#ffffff] text-[#0b1c30] rounded-lg text-xs font-semibold hover:bg-[#eff4ff] disabled:opacity-60 transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-sm"
               type="button"
             >
               <span className="material-symbols-outlined text-[18px]">save</span>
