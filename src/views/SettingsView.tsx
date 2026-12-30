@@ -15,6 +15,7 @@ import { PrivacyCenterSection } from '../components/PrivacyCenterSection';
 import { SubscriberAreaCard } from '../components/SubscriberAreaCard';
 import { formatIsoDateBR, getTodayIsoDate } from '../utils/dates';
 import { getProfileModeCopy, resolveProfileMode } from '../utils/profileMode';
+import { canEditData, DEMO_LOCKED_TOOLTIP } from '../services/demoPermissions';
 
 interface SettingsViewProps {
   activeProfile: FamilyProfile;
@@ -168,6 +169,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isDemo || !canEditData()) return;
     setProfileFeedback(null);
     const trimmedName = profileName.trim();
     if (trimmedName.length < 2) {
@@ -208,6 +210,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleCreateNewProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isDemo || !canEditData()) return;
     if (!onCreateProfile) return;
     if (newProfileName.trim().length < 2) {
       onNotify?.('error', 'Informe um nome com ao menos 2 caracteres para o novo perfil.');
@@ -235,6 +238,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleConfirmDeleteProfile = async () => {
+    if (isDemo || !canEditData()) {
+      setProfilePendingDelete(null);
+      return;
+    }
     if (!profilePendingDelete || !onDeleteProfile) return;
     const target = profilePendingDelete;
     setProfilePendingDelete(null);
@@ -242,6 +249,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleConfirmWipeAll = async () => {
+    if (isDemo || !canEditData()) {
+      setIsWipeConfirmOpen(false);
+      return;
+    }
     if (!onWipeAllUserData) return;
     setIsWipeConfirmOpen(false);
     setIsWiping(true);
@@ -253,6 +264,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleForceSyncIBGE = async () => {
+    if (isDemo || !canEditData()) return;
     setIsSyncingIBGE(true);
     setSyncMessage(null);
     try {
@@ -275,6 +287,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleExportFullBackup = () => {
+    if (isDemo || !canEditData()) return;
     const backup = onExportBackupData
       ? onExportBackupData()
       : {
@@ -417,23 +430,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <button
                     key={m.id}
                     type="button"
+                    disabled={isDemo && !activeMode}
+                    aria-disabled={isDemo && !activeMode}
+                    title={isDemo && !activeMode ? DEMO_LOCKED_TOOLTIP : undefined}
                     onClick={() => {
                       if (activeMode) return;
+                      if (isDemo || !canEditData()) return;
                       if (onSwitchModality) {
                         setPendingModalitySwitch(m.id);
                       } else {
                         setProfileMode(m.id);
                       }
                     }}
-                    className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                    className={`p-3 rounded-xl border-2 text-left transition-all ${
                       activeMode
                         ? 'border-[#000000] bg-[#eff4ff]/70 shadow-sm'
-                        : 'border-[#eff4ff] hover:border-[#c6c6cd] bg-[#ffffff]'
+                        : isDemo
+                        ? 'border-[#eff4ff] bg-[#f8f9ff] opacity-60 cursor-not-allowed'
+                        : 'border-[#eff4ff] hover:border-[#c6c6cd] bg-[#ffffff] cursor-pointer'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span className="material-symbols-outlined text-[16px] text-[#006a61]">
-                        {m.icon}
+                        {isDemo && !activeMode ? 'lock' : m.icon}
                       </span>
                       {activeMode && (
                         <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#006a61] text-[#ffffff]">
@@ -558,17 +577,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              <div
-                onClick={onSwitchToEmptyBasket}
-                className={`p-4 rounded-xl border-2 transition-all cursor-pointer flex items-start justify-between gap-3 ${
+              <button
+                type="button"
+                disabled={isDemo}
+                aria-disabled={isDemo}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Iniciar cesta pessoal em branco'}
+                onClick={() => {
+                  if (isDemo || !canEditData()) return;
+                  onSwitchToEmptyBasket();
+                }}
+                className={`p-4 rounded-xl border-2 transition-all text-left flex items-start justify-between gap-3 ${
                   !isDemo
-                    ? 'border-[#000000] bg-[#eff4ff]/40 shadow-sm'
-                    : 'border-[#eff4ff] hover:border-[#c6c6cd] bg-[#ffffff]'
+                    ? 'border-[#000000] bg-[#eff4ff]/40 shadow-sm cursor-pointer'
+                    : 'border-[#eff4ff] bg-[#f8f9ff] opacity-65 cursor-not-allowed'
                 }`}
               >
                 <div className="flex flex-col">
                   <div className="flex items-center gap-2">
-                    <span className="material-symbols-outlined text-[18px] text-[#006a61]">edit_note</span>
+                    <span className="material-symbols-outlined text-[18px] text-[#006a61]">
+                      {isDemo ? 'lock' : 'edit_note'}
+                    </span>
                     <span className="text-xs font-bold text-[#0b1c30]">
                       Minha Cesta Pessoal em Branco
                     </span>
@@ -582,7 +610,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     check_circle
                   </span>
                 )}
-              </div>
+              </button>
             </div>
           </div>
 
@@ -769,6 +797,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveProfile} className="flex flex-col gap-4">
+              <fieldset disabled={isDemo} className="flex flex-col gap-4 border-0 p-0 m-0 min-w-0">
               {/* Seletor de Modo Pessoal vs Negócio vs Estudante */}
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-mono text-[#45464d] font-medium">
@@ -900,16 +929,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               )}
 
+              </fieldset>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#eff4ff]">
                 <span className="text-xs text-[#76777d] font-mono">
                   Moeda: Real Brasileiro (BRL / R$)
                 </span>
                 <button
                   type="submit"
-                  disabled={isSavingProfile}
-                  className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-10 px-5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 text-xs font-mono font-semibold transition-all shadow-sm cursor-pointer"
+                  disabled={isDemo || isSavingProfile}
+                  aria-disabled={isDemo || isSavingProfile}
+                  title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Salvar configurações do perfil'}
+                  className={`w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-10 px-5 rounded-lg text-xs font-mono font-semibold transition-all shadow-sm inline-flex items-center justify-center gap-1.5 ${
+                    isDemo
+                      ? 'bg-[#45464d] text-[#ffffff]/80 opacity-65 cursor-not-allowed'
+                      : 'bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 cursor-pointer'
+                  }`}
                 >
-                  {isSavingProfile ? 'Salvando...' : 'Salvar Perfil'}
+                  {isDemo && <span className="material-symbols-outlined text-[15px]">lock</span>}
+                  <span>{isSavingProfile ? 'Salvando...' : 'Salvar Perfil'}</span>
                 </button>
               </div>
             </form>
@@ -993,11 +1030,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={handleForceSyncIBGE}
-                disabled={isSyncingIBGE}
-                className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] font-mono text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                disabled={isDemo || isSyncingIBGE}
+                aria-disabled={isDemo || isSyncingIBGE}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Sincronizar série oficial IBGE SIDRA'}
+                className={`w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg font-mono text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                  isDemo
+                    ? 'bg-[#eff4ff] text-[#76777d] opacity-65 cursor-not-allowed'
+                    : 'bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] cursor-pointer disabled:opacity-60'
+                }`}
               >
                 <span className={`material-symbols-outlined text-[16px] ${isSyncingIBGE ? 'animate-spin' : ''}`}>
-                  sync
+                  {isDemo ? 'lock' : 'sync'}
                 </span>
                 <span>{isSyncingIBGE ? 'Consultando SIDRA...' : 'Sincronizar com IBGE Agora'}</span>
               </button>
@@ -1066,10 +1109,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span className="text-xs font-mono text-[#76777d]">Backup em formato aberto JSON</span>
               <button
                 type="button"
+                disabled={isDemo}
+                aria-disabled={isDemo}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Baixar backup completo em JSON'}
                 onClick={handleExportFullBackup}
-                className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                className={`w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg text-xs font-mono font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                  isDemo
+                    ? 'bg-[#45464d] text-[#ffffff]/80 opacity-65 cursor-not-allowed'
+                    : 'bg-[#000000] text-[#ffffff] hover:bg-[#213145] cursor-pointer'
+                }`}
               >
-                <span className="material-symbols-outlined text-[16px]">download</span>
+                <span className="material-symbols-outlined text-[16px]">
+                  {isDemo ? 'lock' : 'download'}
+                </span>
                 <span>Baixar Backup Completo</span>
               </button>
             </div>
@@ -1123,7 +1175,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           />
 
           {/* Card: Limpeza apenas de dados financeiros (mantém conta ativa) */}
-          {onWipeAllUserData && (
+          {onWipeAllUserData && !isDemo && (
             <div className="bg-[#ffffff] rounded-2xl p-6 shadow-sm border border-[#ffdad6] flex flex-col gap-3">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-[#ffdad6]/50 flex items-center justify-center text-[#ba1a1a] shrink-0">
@@ -1162,57 +1214,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* Confirmação de Troca Não-Destrutiva de Modalidade */}
-      <ConfirmModal
-        isOpen={Boolean(pendingModalitySwitch)}
-        title="Alternar Modalidade de Uso"
-        message={
-          pendingModalitySwitch
-            ? `Ao alternar para ${getProfileModeCopy(pendingModalitySwitch).modeTitle}, seus dados da modalidade atual (${getProfileModeCopy(activeProfile.profileMode).modeTitle}) serão integralmente preservados neste perfil isolado. Se ainda não existir um perfil configurado para a nova modalidade, um novo perfil será criado e o questionário inicial correspondente será aberto.`
-            : ''
-        }
-        confirmLabel="Sim, Alternar Modalidade"
-        cancelLabel="Cancelar"
-        onConfirm={async () => {
-          const target = pendingModalitySwitch;
-          setPendingModalitySwitch(null);
-          if (target && onSwitchModality) {
-            await onSwitchModality(target);
+      {!isDemo && (
+        <ConfirmModal
+          isOpen={Boolean(pendingModalitySwitch)}
+          title="Alternar Modalidade de Uso"
+          message={
+            pendingModalitySwitch
+              ? `Ao alternar para ${getProfileModeCopy(pendingModalitySwitch).modeTitle}, seus dados da modalidade atual (${getProfileModeCopy(activeProfile.profileMode).modeTitle}) serão integralmente preservados neste perfil isolado. Se ainda não existir um perfil configurado para a nova modalidade, um novo perfil será criado e o questionário inicial correspondente será aberto.`
+              : ''
           }
-        }}
-        onCancel={() => setPendingModalitySwitch(null)}
-      />
+          confirmLabel="Sim, Alternar Modalidade"
+          cancelLabel="Cancelar"
+          onConfirm={async () => {
+            const target = pendingModalitySwitch;
+            setPendingModalitySwitch(null);
+            if (target && onSwitchModality) {
+              await onSwitchModality(target);
+            }
+          }}
+          onCancel={() => setPendingModalitySwitch(null)}
+        />
+      )}
 
       {/* Confirmação de Exclusão de Perfil */}
-      <ConfirmModal
-        isOpen={Boolean(profilePendingDelete)}
-        title="Excluir Perfil Familiar"
-        message={
-          profilePendingDelete
-            ? `Tem certeza que deseja excluir o perfil "${profilePendingDelete.name}" e todos os itens, rendas e estratégias vinculados a ele?`
-            : ''
-        }
-        confirmLabel="Excluir Perfil"
-        cancelLabel="Cancelar"
-        isDestructive={true}
-        onConfirm={handleConfirmDeleteProfile}
-        onCancel={() => setProfilePendingDelete(null)}
-      />
+      {!isDemo && (
+        <ConfirmModal
+          isOpen={Boolean(profilePendingDelete)}
+          title="Excluir Perfil Familiar"
+          message={
+            profilePendingDelete
+              ? `Tem certeza que deseja excluir o perfil "${profilePendingDelete.name}" e todos os itens, rendas e estratégias vinculados a ele?`
+              : ''
+          }
+          confirmLabel="Excluir Perfil"
+          cancelLabel="Cancelar"
+          isDestructive={true}
+          onConfirm={handleConfirmDeleteProfile}
+          onCancel={() => setProfilePendingDelete(null)}
+        />
+      )}
 
       {/* Confirmação de Exclusão Total LGPD */}
-      <ConfirmModal
-        isOpen={isWipeConfirmOpen}
-        title={isFirebaseMode ? 'Apagar Todos os Dados da Conta' : 'Restaurar Padrão Inicial'}
-        message={
-          isFirebaseMode
-            ? 'Esta ação removerá permanentemente todos os seus itens, históricos de preços, registros de renda e estratégias do Firestore. Deseja prosseguir?'
-            : 'Deseja restaurar os dados locais de demonstração para o estado inicial?'
-        }
-        confirmLabel={isFirebaseMode ? 'Sim, Apagar Tudo' : 'Restaurar'}
-        cancelLabel="Cancelar"
-        isDestructive={true}
-        onConfirm={handleConfirmWipeAll}
-        onCancel={() => setIsWipeConfirmOpen(false)}
-      />
+      {!isDemo && (
+        <ConfirmModal
+          isOpen={isWipeConfirmOpen}
+          title={isFirebaseMode ? 'Apagar Todos os Dados da Conta' : 'Restaurar Padrão Inicial'}
+          message={
+            isFirebaseMode
+              ? 'Esta ação removerá permanentemente todos os seus itens, históricos de preços, registros de renda e estratégias do Firestore. Deseja prosseguir?'
+              : 'Deseja restaurar os dados locais de demonstração para o estado inicial?'
+          }
+          confirmLabel={isFirebaseMode ? 'Sim, Apagar Tudo' : 'Restaurar'}
+          cancelLabel="Cancelar"
+          isDestructive={true}
+          onConfirm={handleConfirmWipeAll}
+          onCancel={() => setIsWipeConfirmOpen(false)}
+        />
+      )}
     </div>
   );
 };

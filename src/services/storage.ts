@@ -9,6 +9,7 @@ import {
   ConsumptionGroup,
   EfficiencyPlanB,
   FamilyProfile,
+  ImportedDocumentRecord,
   IncomeRecord,
   MonthlyClosure,
   OpportunityPlanC,
@@ -19,6 +20,7 @@ import {
 } from '../types';
 import { extractIsoDatePrefix, getMonthsAgoIsoDate, getTodayIsoDate } from '../utils/dates';
 import { buildDuplicateSignature } from '../utils/csvImport';
+import { assertCanWriteData, deepFreeze, isDemoMode } from './demoPermissions';
 
 const STORAGE_KEYS = {
   PROFILES: 'ipca_casa_profiles_v1',
@@ -37,6 +39,7 @@ const STORAGE_KEYS = {
   DEMO_SEEDED_PLANS_B: 'ipca_casa_demo_seeded_plans_b_v1',
   DEMO_SEEDED_CLOSURES: 'ipca_casa_demo_seeded_closures_v1',
   QUESTIONNAIRE_DRAFT_PREFIX: 'ipca_casa_q_draft_v2_',
+  IMPORTED_DOCUMENTS: 'ipca_casa_imported_documents_v1',
 };
 
 export const DEFAULT_GROUPS: ConsumptionGroup[] = [
@@ -986,6 +989,17 @@ export const DEMO_MONTHLY_CLOSURES: MonthlyClosure[] = [
   },
 ];
 
+// Imutabilidade estrutural em memória de todos os conjuntos demonstrativos legados
+deepFreeze(DEMO_BASKET_ITEMS);
+deepFreeze(DEMO_BASKET_NEGOCIO);
+deepFreeze(DEMO_BASKET_ESTUDANTE);
+deepFreeze(DEMO_INCOME_NEGOCIO);
+deepFreeze(DEMO_INCOME_ESTUDANTE);
+deepFreeze(DEMO_PLANS_A);
+deepFreeze(DEMO_PLANS_B);
+deepFreeze(DEMO_PLAN_C);
+deepFreeze(DEMO_MONTHLY_CLOSURES);
+
 // ==========================================
 // UNIVERSAL KEY-VALUE STORAGE (Browser + Node)
 // ==========================================
@@ -999,18 +1013,21 @@ export const safeStorage = {
     return memoryStore.get(key) ?? null;
   },
   setItem: (key: string, value: string): void => {
+    if (isDemoMode()) return;
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(key, value);
     }
     memoryStore.set(key, value);
   },
   removeItem: (key: string): void => {
+    if (isDemoMode()) return;
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.removeItem(key);
     }
     memoryStore.delete(key);
   },
   clear: (): void => {
+    if (isDemoMode()) return;
     if (typeof window !== 'undefined' && window.localStorage) {
       try {
         const keysToRemove: string[] = [];
@@ -1077,6 +1094,7 @@ export class StorageService {
   }
 
   static setActiveProfileId(profileId: string): void {
+    assertCanWriteData('Alterar perfil ativo');
     safeStorage.setItem(STORAGE_KEYS.ACTIVE_PROFILE, profileId);
   }
 
@@ -1091,6 +1109,7 @@ export class StorageService {
   }
 
   static saveProfile(profile: FamilyProfile): void {
+    assertCanWriteData('Salvar perfil familiar');
     const profiles = this.getProfiles();
     const idx = profiles.findIndex((p) => p.id === profile.id);
     if (idx >= 0) {
@@ -1106,6 +1125,7 @@ export class StorageService {
   }
 
   static deleteProfile(profileId: string): { success: boolean; message: string } {
+    assertCanWriteData('Excluir perfil familiar');
     const profiles = this.getProfiles();
     if (profiles.length <= 1) {
       return { success: false, message: 'Não é possível excluir o único perfil existente no sistema.' };
@@ -1182,6 +1202,7 @@ export class StorageService {
   }
 
   static saveGroup(group: ConsumptionGroup): void {
+    assertCanWriteData('Salvar categoria de consumo');
     const groups = this.getGroups();
     const idx = groups.findIndex((g) => g.id === group.id);
     if (idx >= 0) {
@@ -1193,6 +1214,7 @@ export class StorageService {
   }
 
   static deleteGroup(groupId: string): { success: boolean; message: string } {
+    assertCanWriteData('Excluir categoria de consumo');
     const groups = this.getGroups();
     const target = groups.find((g) => g.id === groupId);
     if (!target) return { success: false, message: 'Categoria não encontrada.' };
@@ -1225,6 +1247,7 @@ export class StorageService {
   }
 
   static restoreDefaultGroupsForMode(mode: ProfileMode): ConsumptionGroup[] {
+    assertCanWriteData('Restaurar categorias padrão');
     const allGroups = this.getGroups();
     const otherModes = allGroups.filter((g) => (g.profileMode || 'pessoal') !== mode);
     const customInMode = allGroups.filter(
@@ -1289,6 +1312,7 @@ export class StorageService {
   static saveItem(
     item: Omit<BasketItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
   ): BasketItem {
+    assertCanWriteData('Salvar item da cesta');
     const allItems = this.getAllStoredItems();
     const now = new Date().toISOString();
 
@@ -1349,6 +1373,7 @@ export class StorageService {
   }
 
   static archiveItem(itemId: string): void {
+    assertCanWriteData('Arquivar item da cesta');
     const allItems = this.getAllStoredItems();
     const updated = allItems.map((i) =>
       i.id === itemId ? { ...i, isArchived: true, active: false, updatedAt: new Date().toISOString() } : i
@@ -1357,6 +1382,7 @@ export class StorageService {
   }
 
   static restoreItem(itemId: string): void {
+    assertCanWriteData('Restaurar item da cesta');
     const allItems = this.getAllStoredItems();
     const updated = allItems.map((i) =>
       i.id === itemId ? { ...i, isArchived: false, active: true, updatedAt: new Date().toISOString() } : i
@@ -1365,6 +1391,7 @@ export class StorageService {
   }
 
   static deleteItem(itemId: string, permanent = false): void {
+    assertCanWriteData('Excluir item da cesta');
     const allItems = this.getAllStoredItems();
     if (permanent) {
       const filtered = allItems.filter((i) => i.id !== itemId);
@@ -1402,6 +1429,7 @@ export class StorageService {
   }
 
   static recordPrice(priceData: Omit<PriceRecord, 'id' | 'createdAt'>): PriceRecord {
+    assertCanWriteData('Registrar preço no histórico');
     const prices = safeParseArray<PriceRecord>(safeStorage.getItem(STORAGE_KEYS.PRICE_HISTORY));
     const newRecord: PriceRecord = {
       ...priceData,
@@ -1449,6 +1477,7 @@ export class StorageService {
     comparabilityBroken?: boolean;
     notes?: string;
   }): PriceRecord {
+    assertCanWriteData('Adicionar registro de preço');
     const created = this.recordPrice({
       itemId: record.itemId,
       price: record.price,
@@ -1469,6 +1498,7 @@ export class StorageService {
   }
 
   static updatePriceRecord(id: string, updated: Partial<PriceRecord>): PriceRecord | null {
+    assertCanWriteData('Atualizar registro de preço');
     const prices = safeParseArray<PriceRecord>(safeStorage.getItem(STORAGE_KEYS.PRICE_HISTORY));
     const idx = prices.findIndex((p) => p.id === id);
     if (idx < 0) return null;
@@ -1481,6 +1511,7 @@ export class StorageService {
   }
 
   static deletePriceRecord(id: string): void {
+    assertCanWriteData('Excluir registro de preço');
     const prices = safeParseArray<PriceRecord>(safeStorage.getItem(STORAGE_KEYS.PRICE_HISTORY));
     if (prices.length === 0) return;
     const target = prices.find((p) => p.id === id);
@@ -1562,6 +1593,7 @@ export class StorageService {
   }
 
   static addIncomeRecord(record: Omit<IncomeRecord, 'id'>): IncomeRecord {
+    assertCanWriteData('Adicionar registro de renda');
     const all = this.getAllStoredIncome();
     const newRecord: IncomeRecord = {
       ...record,
@@ -1574,6 +1606,7 @@ export class StorageService {
   }
 
   static updateIncomeRecord(id: string, updated: Partial<IncomeRecord>): void {
+    assertCanWriteData('Atualizar registro de renda');
     const all = this.getAllStoredIncome();
     const idx = all.findIndex((i) => i.id === id);
     if (idx >= 0) {
@@ -1583,6 +1616,7 @@ export class StorageService {
   }
 
   static deleteIncomeRecord(id: string): void {
+    assertCanWriteData('Excluir registro de renda');
     const all = this.getAllStoredIncome();
     const filtered = all.filter((i) => i.id !== id);
     safeStorage.setItem(STORAGE_KEYS.INCOME_HISTORY, JSON.stringify(filtered));
@@ -1605,6 +1639,7 @@ export class StorageService {
       workingDaysPerMonth?: number;
     }
   ): IncomeRecord | void {
+    assertCanWriteData('Salvar renda');
     if (typeof initialOrRecord === 'number') {
       const initial = Number.isFinite(initialOrRecord) ? Math.max(0, initialOrRecord) : 0;
       const final =
@@ -1650,6 +1685,7 @@ export class StorageService {
   }
 
   static replaceIncomeRecordsForProfile(profileId: string, records: IncomeRecord[]): void {
+    assertCanWriteData('Substituir registros de renda');
     const others = this.getAllStoredIncome().filter((rec) => rec.profileId !== profileId);
     const targetRecords = records.map((rec) => ({ ...rec, profileId }));
     safeStorage.setItem(
@@ -1659,6 +1695,7 @@ export class StorageService {
   }
 
   static mergePriceRecordsLocal(records: PriceRecord[]): void {
+    assertCanWriteData('Mesclar registros de preço');
     if (!records.length) return;
     const existing = this.getAllPrices();
     const existingIds = new Set(existing.map((p) => p.id));
@@ -1694,6 +1731,7 @@ export class StorageService {
   }
 
   static savePlanA(plan: SubstitutePlanA): void {
+    assertCanWriteData('Salvar estratégia Plano A');
     const plans = safeParseArray<SubstitutePlanA>(safeStorage.getItem(STORAGE_KEYS.PLANS_A));
     const idx = plans.findIndex((p) => p.id === plan.id);
     if (idx >= 0) plans[idx] = plan;
@@ -1702,6 +1740,7 @@ export class StorageService {
   }
 
   static deletePlanA(planId: string): void {
+    assertCanWriteData('Excluir estratégia Plano A');
     const plans = safeParseArray<SubstitutePlanA>(safeStorage.getItem(STORAGE_KEYS.PLANS_A));
     if (plans.length === 0) return;
     const filtered = plans.filter((p) => p.id !== planId);
@@ -1732,6 +1771,7 @@ export class StorageService {
   }
 
   static savePlanB(plan: EfficiencyPlanB): void {
+    assertCanWriteData('Salvar meta Plano B');
     const plans = safeParseArray<EfficiencyPlanB>(safeStorage.getItem(STORAGE_KEYS.PLANS_B));
     const idx = plans.findIndex((p) => p.id === plan.id);
     if (idx >= 0) plans[idx] = plan;
@@ -1740,6 +1780,7 @@ export class StorageService {
   }
 
   static deletePlanB(planId: string): void {
+    assertCanWriteData('Excluir meta Plano B');
     const plans = safeParseArray<EfficiencyPlanB>(safeStorage.getItem(STORAGE_KEYS.PLANS_B));
     if (plans.length === 0) return;
     const filtered = plans.filter((p) => p.id !== planId);
@@ -1786,6 +1827,7 @@ export class StorageService {
   }
 
   static savePlanC(plan: OpportunityPlanC): OpportunityPlanC {
+    assertCanWriteData('Salvar simulação Plano C');
     const targetId = plan.profileId || this.getActiveProfileId();
     const all = this.getAllPlansC();
     const saved: OpportunityPlanC = {
@@ -1800,6 +1842,7 @@ export class StorageService {
   }
 
   static deletePlanC(profileId: string): void {
+    assertCanWriteData('Excluir alocação Plano C');
     const all = this.getAllPlansC();
     if (profileId in all) {
       delete all[profileId];
@@ -1843,6 +1886,7 @@ export class StorageService {
     requiresOverwriteConfirmation?: boolean;
     closure?: MonthlyClosure;
   } {
+    assertCanWriteData('Salvar fechamento mensal');
     const all = safeParseArray<MonthlyClosure>(
       safeStorage.getItem(STORAGE_KEYS.MONTHLY_CLOSURES)
     );
@@ -1879,6 +1923,7 @@ export class StorageService {
   }
 
   static deleteMonthlyClosure(closureId: string): void {
+    assertCanWriteData('Excluir fechamento mensal');
     const all = safeParseArray<MonthlyClosure>(
       safeStorage.getItem(STORAGE_KEYS.MONTHLY_CLOSURES)
     );
@@ -1890,6 +1935,7 @@ export class StorageService {
   // RESET, LIMPEZA E CENÁRIOS
   // ==========================================
   static resetToDemoData(): void {
+    assertCanWriteData('Redefinir dados locais');
     const existingProfiles = safeParseArray<FamilyProfile>(
       safeStorage.getItem(STORAGE_KEYS.PROFILES)
     );
@@ -1993,6 +2039,7 @@ export class StorageService {
   }
 
   static clearToEmptyBasket(): void {
+    assertCanWriteData('Limpar cesta local');
     this.setActiveProfileId(EMPTY_PROFILE_ID);
     const allItems = this.getAllStoredItems();
     const emptyItemIds = new Set(
@@ -2040,6 +2087,7 @@ export class StorageService {
   }
 
   static loadDemoBasket(mode: ProfileMode = 'pessoal'): void {
+    assertCanWriteData('Carregar cesta local');
     if (mode === 'pessoal') {
       this.resetToDemoData();
       return;
@@ -2111,6 +2159,7 @@ export class StorageService {
     profileId: string,
     draft: QuestionnaireDataPayload
   ): void {
+    assertCanWriteData('Salvar rascunho de questionário');
     const key = `${STORAGE_KEYS.QUESTIONNAIRE_DRAFT_PREFIX}${userId}_${profileId}`;
     safeStorage.setItem(key, JSON.stringify(draft));
   }
@@ -2126,6 +2175,7 @@ export class StorageService {
   }
 
   static clearQuestionnaireDraftLocal(userId: string, profileId: string): void {
+    assertCanWriteData('Limpar rascunho de questionário');
     const key = `${STORAGE_KEYS.QUESTIONNAIRE_DRAFT_PREFIX}${userId}_${profileId}`;
     safeStorage.removeItem(key);
   }
@@ -2135,6 +2185,7 @@ export class StorageService {
     targetProfileId?: string,
     mode: 'merge' | 'replace' = 'merge'
   ): { importedCount: number; skippedDuplicates: number } {
+    assertCanWriteData('Importar itens para a cesta');
     const activeId = targetProfileId || this.getActiveProfileId();
     const allStored = this.getAllStoredItems();
     const otherProfileItems = allStored.filter((i) => i.profileId !== activeId);
@@ -2181,6 +2232,78 @@ export class StorageService {
   }
 
   // ==========================================
+  // DOCUMENTOS IMPORTADOS (METADADOS E EXCLUSÃO CONTROLADA)
+  // ==========================================
+  static getImportedDocuments(profileId?: string): ImportedDocumentRecord[] {
+    const all = safeParseArray<ImportedDocumentRecord>(
+      safeStorage.getItem(STORAGE_KEYS.IMPORTED_DOCUMENTS)
+    );
+    const filtered = profileId ? all.filter((d) => d.profileId === profileId) : all;
+    return filtered.sort((a, b) => (b.importedAt || '').localeCompare(a.importedAt || ''));
+  }
+
+  static saveImportedDocument(docRecord: ImportedDocumentRecord): void {
+    assertCanWriteData('Salvar registro de documento importado');
+    const all = safeParseArray<ImportedDocumentRecord>(
+      safeStorage.getItem(STORAGE_KEYS.IMPORTED_DOCUMENTS)
+    );
+    const idx = all.findIndex((d) => d.id === docRecord.id);
+    if (idx >= 0) {
+      all[idx] = docRecord;
+    } else {
+      all.unshift(docRecord);
+    }
+    safeStorage.setItem(STORAGE_KEYS.IMPORTED_DOCUMENTS, JSON.stringify(all));
+  }
+
+  static deleteImportedDocument(docId: string, deleteLinkedRecords = false): void {
+    assertCanWriteData('Excluir documento importado');
+    const all = safeParseArray<ImportedDocumentRecord>(
+      safeStorage.getItem(STORAGE_KEYS.IMPORTED_DOCUMENTS)
+    );
+    const target = all.find((d) => d.id === docId);
+    const remaining = all.filter((d) => d.id !== docId);
+    safeStorage.setItem(STORAGE_KEYS.IMPORTED_DOCUMENTS, JSON.stringify(remaining));
+
+    if (deleteLinkedRecords && target) {
+      if (target.linkedItemIds.length > 0) {
+        const linkedItemsSet = new Set(target.linkedItemIds);
+        const keptItems = this.getAllStoredItems().filter((i) => !linkedItemsSet.has(i.id));
+        safeStorage.setItem(STORAGE_KEYS.BASKET_ITEMS, JSON.stringify(keptItems));
+      }
+      if (target.linkedPriceIds.length > 0) {
+        const linkedPricesSet = new Set(target.linkedPriceIds);
+        const keptPrices = this.getAllPrices().filter((p) => !linkedPricesSet.has(p.id));
+        safeStorage.setItem(STORAGE_KEYS.PRICE_HISTORY, JSON.stringify(keptPrices));
+      }
+      if (target.linkedIncomeIds.length > 0) {
+        const linkedIncomesSet = new Set(target.linkedIncomeIds);
+        const keptIncomes = this.getAllStoredIncome().filter((r) => !linkedIncomesSet.has(r.id));
+        safeStorage.setItem(STORAGE_KEYS.INCOME_HISTORY, JSON.stringify(keptIncomes));
+      }
+    }
+  }
+
+  static upsertItemsLocal(items: BasketItem[], targetProfileId?: string): void {
+    assertCanWriteData('Salvar itens confirmados');
+    const activeId = targetProfileId || this.getActiveProfileId();
+    const allStored = this.getAllStoredItems();
+    const byId = new Map<string, BasketItem>();
+    for (const it of allStored) {
+      byId.set(it.id, it);
+    }
+    for (const next of items) {
+      byId.set(next.id, {
+        ...next,
+        profileId: activeId,
+        active: next.active !== false,
+        isArchived: false,
+      });
+    }
+    safeStorage.setItem(STORAGE_KEYS.BASKET_ITEMS, JSON.stringify(Array.from(byId.values())));
+  }
+
+  // ==========================================
   // BACKUP GERAL & RESTAURAÇÃO
   // ==========================================
   static exportFullBackup() {
@@ -2202,6 +2325,7 @@ export class StorageService {
   }
 
   static restoreFullBackup(data: any, mode: 'merge' | 'replace'): { success: boolean; message: string } {
+    assertCanWriteData('Restaurar backup completo');
     if (!data || typeof data !== 'object') {
       return { success: false, message: 'Arquivo de backup inválido ou ilegível.' };
     }

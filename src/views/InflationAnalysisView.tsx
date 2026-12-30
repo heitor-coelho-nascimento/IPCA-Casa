@@ -315,8 +315,10 @@ export const InflationAnalysisView: React.FC<InflationAnalysisViewProps> = ({
               onClick={() => onNavigateTab('relatorios')}
               className="w-full sm:w-auto min-h-[44px] sm:min-h-0 flex items-center justify-center gap-1.5 bg-[#000000] text-[#ffffff] px-4 py-2 rounded-lg font-mono text-xs hover:bg-[#213145] transition-colors shadow-sm cursor-pointer"
             >
-              <span className="material-symbols-outlined text-[16px]">file_download</span>
-              <span>Exportar Dossiê</span>
+              <span className="material-symbols-outlined text-[16px]">
+                {isDemo ? 'description' : 'file_download'}
+              </span>
+              <span>{isDemo ? 'Ver Relatórios' : 'Exportar Dossiê'}</span>
             </button>
           </div>
         </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BasketItem } from '../types';
 import { getTodayIsoDate, isValidIsoDate } from '../utils/dates';
+import { canWriteData } from '../services/demoPermissions';
 
 interface QuickPriceModalProps {
   isOpen: boolean;
@@ -51,13 +52,13 @@ export const QuickPriceModal: React.FC<QuickPriceModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, saving, onClose]);
 
-  if (!isOpen) return null;
+  if (!isOpen || !canWriteData()) return null;
 
   const currentItem = items.find((i) => i.id === selectedItemId) || items[0];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (!canWriteData() || saving) return;
 
     const numericPrice = newPrice === '' ? NaN : Number(newPrice);
     if (!currentItem || !Number.isFinite(numericPrice) || numericPrice <= 0) {

@@ -6,6 +6,7 @@ import { buildMonthlyClosureSnapshot, compareMonthlyClosures } from '../services
 import { ConfirmModal } from '../components/ConfirmModal';
 import { formatDateRangeLabel, formatIsoDateBR, getTodayIsoDate } from '../utils/dates';
 import { getProfileModeCopy } from '../utils/profileMode';
+import { DEMO_LOCKED_TOOLTIP, canEditData } from '../services/demoPermissions';
 
 interface ReportsViewProps {
   summary: EconomicCalculationSummary;
@@ -79,13 +80,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   }, [sortedClosures]);
 
   const handlePrint = () => {
+    if (isDemo || !canEditData()) return;
     trackExportData('print_pdf');
     window.print();
   };
 
   const handleTriggerSaveClosure = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onSaveMonthlyClosure) return;
+    if (isDemo || !canEditData() || !onSaveMonthlyClosure) return;
     const snapshot = buildMonthlyClosureSnapshot({
       profileId: activeProfile?.id || 'default',
       monthKey: closureMonthKey,
@@ -112,7 +114,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const handleConfirmOverwriteClosure = async () => {
-    if (!pendingOverwriteClosure || !onSaveMonthlyClosure) return;
+    if (isDemo || !canEditData() || !pendingOverwriteClosure || !onSaveMonthlyClosure) return;
     const target = pendingOverwriteClosure;
     setPendingOverwriteClosure(null);
     setIsSavingClosure(true);
@@ -125,7 +127,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const handleConfirmDeleteClosure = async () => {
-    if (!closureToDelete || !onDeleteMonthlyClosure) return;
+    if (isDemo || !canEditData() || !closureToDelete || !onDeleteMonthlyClosure) return;
     const id = closureToDelete.id;
     setClosureToDelete(null);
     await onDeleteMonthlyClosure(id);
@@ -168,9 +170,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <button
             type="button"
             onClick={handlePrint}
-            className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-10 px-5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+            disabled={isDemo}
+            aria-disabled={isDemo}
+            title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+            className={`w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-10 px-5 rounded-lg text-xs font-mono font-semibold transition-all shadow-sm flex items-center justify-center gap-2 ${
+              isDemo
+                ? 'bg-[#dce9ff] text-[#76777d] opacity-60 cursor-not-allowed'
+                : 'bg-[#000000] text-[#ffffff] hover:bg-[#213145] cursor-pointer'
+            }`}
           >
-            <span className="material-symbols-outlined text-[18px]">print</span>
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              {isDemo ? 'lock' : 'print'}
+            </span>
             <span>Imprimir / Gerar PDF</span>
           </button>
         </div>
@@ -202,9 +213,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <input
                 type="month"
                 required
+                disabled={isDemo}
+                readOnly={isDemo}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
                 value={closureMonthKey}
-                onChange={(e) => setClosureMonthKey(e.target.value)}
-                className="h-10 px-3 rounded-lg border border-[#c6c6cd] bg-[#ffffff] font-mono text-xs text-[#0b1c30] focus:outline-none focus:border-[#000000]"
+                onChange={(e) => {
+                  if (isDemo || !canEditData()) return;
+                  setClosureMonthKey(e.target.value);
+                }}
+                className={`h-10 px-3 rounded-lg border border-[#c6c6cd] font-mono text-xs focus:outline-none focus:border-[#000000] ${
+                  isDemo
+                    ? 'bg-[#e5eeff] text-[#76777d] opacity-60 cursor-not-allowed'
+                    : 'bg-[#ffffff] text-[#0b1c30]'
+                }`}
               />
             </div>
 
@@ -214,24 +235,44 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </label>
               <input
                 type="text"
+                disabled={isDemo}
+                readOnly={isDemo}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
                 value={closureNotes}
-                onChange={(e) => setClosureNotes(e.target.value)}
+                onChange={(e) => {
+                  if (isDemo || !canEditData()) return;
+                  setClosureNotes(e.target.value);
+                }}
                 placeholder={
-                  isBiz
+                  isDemo
+                    ? 'Bloqueado no modo demonstração (somente leitura)'
+                    : isBiz
                     ? 'Ex: Reajuste de farinha e energia no mês'
                     : 'Ex: Mês com aumento na conta de luz'
                 }
-                className="h-10 px-3 rounded-lg border border-[#c6c6cd] bg-[#ffffff] text-xs text-[#0b1c30] focus:outline-none focus:border-[#000000]"
+                className={`h-10 px-3 rounded-lg border border-[#c6c6cd] text-xs focus:outline-none focus:border-[#000000] ${
+                  isDemo
+                    ? 'bg-[#e5eeff] text-[#76777d] opacity-60 cursor-not-allowed'
+                    : 'bg-[#ffffff] text-[#0b1c30]'
+                }`}
               />
             </div>
 
             <div className="md:col-span-3">
               <button
                 type="submit"
-                disabled={isSavingClosure}
-                className="w-full min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#006a61] text-[#ffffff] hover:bg-[#004e47] text-xs font-mono font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                disabled={isDemo || isSavingClosure}
+                aria-disabled={isDemo || isSavingClosure}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+                className={`w-full min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg text-xs font-mono font-semibold transition-colors flex items-center justify-center gap-2 ${
+                  isDemo
+                    ? 'bg-[#dce9ff] text-[#76777d] opacity-60 cursor-not-allowed'
+                    : 'bg-[#006a61] text-[#ffffff] hover:bg-[#004e47] cursor-pointer disabled:opacity-60'
+                }`}
               >
-                <span className="material-symbols-outlined text-[18px]">event_available</span>
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  {isDemo ? 'lock' : 'event_available'}
+                </span>
                 <span>{isSavingClosure ? 'Salvando...' : 'Fechar Mês e Salvar Snapshot'}</span>
               </button>
             </div>
@@ -328,12 +369,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <td className="py-2.5 px-3 text-center print:hidden">
                         <button
                           type="button"
-                          onClick={() => setClosureToDelete(cls)}
-                          className="w-10 h-10 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] transition-colors cursor-pointer"
-                          title="Excluir fechamento"
-                          aria-label={`Excluir fechamento de ${cls.monthLabel}`}
+                          disabled={isDemo}
+                          aria-disabled={isDemo}
+                          onClick={() => {
+                            if (isDemo || !canEditData()) return;
+                            setClosureToDelete(cls);
+                          }}
+                          className={`w-10 h-10 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center transition-colors ${
+                            isDemo
+                              ? 'text-[#76777d] opacity-50 cursor-not-allowed'
+                              : 'text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] cursor-pointer'
+                          }`}
+                          title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Excluir fechamento'}
+                          aria-label={
+                            isDemo
+                              ? `Exclusão bloqueada: ${cls.monthLabel}`
+                              : `Excluir fechamento de ${cls.monthLabel}`
+                          }
                         >
-                          <span className="material-symbols-outlined text-[16px]">delete</span>
+                          <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                            {isDemo ? 'lock' : 'delete'}
+                          </span>
                         </button>
                       </td>
                     )}
@@ -731,34 +787,38 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
       </div>
 
-      <ConfirmModal
-        isOpen={Boolean(pendingOverwriteClosure)}
-        title="Substituir Fechamento Existente"
-        message={
-          pendingOverwriteClosure
-            ? `Já existe um fechamento salvo para ${pendingOverwriteClosure.monthLabel}. Deseja substituir o snapshot anterior pelos valores atuais?`
-            : ''
-        }
-        confirmLabel="Sim, Substituir"
-        cancelLabel="Cancelar"
-        onConfirm={handleConfirmOverwriteClosure}
-        onCancel={() => setPendingOverwriteClosure(null)}
-      />
+      {!isDemo && (
+        <>
+          <ConfirmModal
+            isOpen={Boolean(pendingOverwriteClosure)}
+            title="Substituir Fechamento Existente"
+            message={
+              pendingOverwriteClosure
+                ? `Já existe um fechamento salvo para ${pendingOverwriteClosure.monthLabel}. Deseja substituir o snapshot anterior pelos valores atuais?`
+                : ''
+            }
+            confirmLabel="Sim, Substituir"
+            cancelLabel="Cancelar"
+            onConfirm={handleConfirmOverwriteClosure}
+            onCancel={() => setPendingOverwriteClosure(null)}
+          />
 
-      <ConfirmModal
-        isOpen={Boolean(closureToDelete)}
-        title="Excluir Fechamento Mensal"
-        message={
-          closureToDelete
-            ? `Deseja realmente excluir o snapshot de fechamento de ${closureToDelete.monthLabel}?`
-            : ''
-        }
-        confirmLabel="Sim, Excluir"
-        cancelLabel="Cancelar"
-        isDestructive={true}
-        onConfirm={handleConfirmDeleteClosure}
-        onCancel={() => setClosureToDelete(null)}
-      />
+          <ConfirmModal
+            isOpen={Boolean(closureToDelete)}
+            title="Excluir Fechamento Mensal"
+            message={
+              closureToDelete
+                ? `Deseja realmente excluir o snapshot de fechamento de ${closureToDelete.monthLabel}?`
+                : ''
+            }
+            confirmLabel="Sim, Excluir"
+            cancelLabel="Cancelar"
+            isDestructive={true}
+            onConfirm={handleConfirmDeleteClosure}
+            onCancel={() => setClosureToDelete(null)}
+          />
+        </>
+      )}
     </div>
   );
 };

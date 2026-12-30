@@ -91,6 +91,7 @@
         "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
         "profileMode": { "type": "string", "enum": ["pessoal", "negocio", "estudante"] },
         "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "brand": { "type": "string", "maxLength": 100 },
         "description": { "type": "string", "maxLength": 500 },
         "group": { "type": "string", "minLength": 1, "maxLength": 120 },
         "subcategory": { "type": "string", "maxLength": 120 },
@@ -155,6 +156,7 @@
         "source": { "type": "string", "maxLength": 255 },
         "origin": { "type": "string", "maxLength": 255 },
         "region": { "type": "string", "maxLength": 120 },
+        "brand": { "type": "string", "maxLength": 100 },
         "supplierName": { "type": "string", "maxLength": 160 },
         "packageSize": { "type": "number" },
         "packageUnit": { "type": "string", "maxLength": 40 },
@@ -423,6 +425,70 @@
         "status",
         "details",
         "requestedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ImportedDocument": {
+      "title": "Metadados de Documento Financeiro Importado",
+      "description": "Registro auditável e privado de documentos importados pelo titular (sem armazenamento público de arquivos brutos).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "sizeBytes": { "type": "integer" },
+        "fileHash": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentType": {
+          "type": "string",
+          "enum": [
+            "nota_fiscal_imagem",
+            "nota_fiscal_pdf",
+            "nota_fiscal_xml",
+            "extrato_ofx",
+            "extrato_csv",
+            "extrato_xlsx",
+            "extrato_pdf",
+            "contracheque_imagem",
+            "contracheque_pdf",
+            "planilha_produtos_csv",
+            "planilha_produtos_xlsx",
+            "planilha_salarios_csv",
+            "planilha_salarios_xlsx",
+            "lista_produtos_texto",
+            "desconhecido"
+          ]
+        },
+        "establishmentOrInstitution": { "type": "string", "maxLength": 160 },
+        "documentDate": { "type": "string", "maxLength": 32 },
+        "extractedProductsCount": { "type": "integer" },
+        "extractedExpensesCount": { "type": "integer" },
+        "extractedSalariesCount": { "type": "integer" },
+        "linkedItemIds": { "type": "array", "items": { "type": "string", "maxLength": 128 } },
+        "linkedPriceIds": { "type": "array", "items": { "type": "string", "maxLength": 128 } },
+        "linkedIncomeIds": { "type": "array", "items": { "type": "string", "maxLength": 128 } },
+        "importedAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "profileId",
+        "fileName",
+        "mimeType",
+        "sizeBytes",
+        "fileHash",
+        "documentType",
+        "extractedProductsCount",
+        "extractedExpensesCount",
+        "extractedSalariesCount",
+        "linkedItemIds",
+        "linkedPriceIds",
+        "linkedIncomeIds",
+        "importedAt",
         "createdAt",
         "updatedAt"
       ]
@@ -776,6 +842,10 @@
     "/users/{userId}/privacyRequests/{requestId}": {
       "schema": { "$ref": "#/entities/PrivacyRequest" },
       "description": "Solicitações formais de exercício dos direitos previstos no art. 18 da LGPD."
+    },
+    "/users/{userId}/importedDocuments/{docId}": {
+      "schema": { "$ref": "#/entities/ImportedDocument" },
+      "description": "Metadados privados de documentos financeiros importados pelo titular (exclusão controlada pelo usuário)."
     },
     "/users/{userId}/billing/{docId}": {
       "schema": { "$ref": "#/entities/BillingSubscription" },

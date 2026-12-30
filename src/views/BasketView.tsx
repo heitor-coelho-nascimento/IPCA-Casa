@@ -5,6 +5,7 @@ import { CategoryManagerModal } from '../components/CategoryManagerModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { formatIsoDateBR, getTodayIsoDate } from '../utils/dates';
 import { getProfileModeCopy } from '../utils/profileMode';
+import { canEditData, DEMO_LOCKED_TOOLTIP } from '../services/demoPermissions';
 
 interface BasketViewProps {
   summary: EconomicCalculationSummary;
@@ -166,6 +167,10 @@ export const BasketView: React.FC<BasketViewProps> = ({
   };
 
   const handleConfirmDelete = async () => {
+    if (isDemo || !canEditData()) {
+      setItemToDelete(null);
+      return;
+    }
     if (itemToDelete) {
       const targetId = itemToDelete.id;
       setItemToDelete(null);
@@ -326,29 +331,64 @@ export const BasketView: React.FC<BasketViewProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={() => setIsCategoryModalOpen(true)}
-                className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer flex-1 sm:flex-initial"
-                title="Criar ou gerenciar categorias de consumo"
+                disabled={isDemo}
+                aria-disabled={isDemo}
+                onClick={() => {
+                  if (isDemo || !canEditData()) return;
+                  setIsCategoryModalOpen(true);
+                }}
+                className={`min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 rounded-lg text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all shadow-sm flex-1 sm:flex-initial ${
+                  isDemo
+                    ? 'bg-[#eff4ff] text-[#76777d] opacity-65 cursor-not-allowed'
+                    : 'bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] cursor-pointer'
+                }`}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Criar ou gerenciar categorias de consumo'}
               >
-                <span className="material-symbols-outlined text-[18px] text-[#006a61]">category</span>
+                <span className="material-symbols-outlined text-[18px] text-[#006a61]">
+                  {isDemo ? 'lock' : 'category'}
+                </span>
                 <span>Categorias ({groups.length})</span>
               </button>
 
               <button
                 type="button"
-                onClick={onOpenImportExport}
-                className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer flex-1 sm:flex-initial"
+                disabled={isDemo}
+                aria-disabled={isDemo}
+                onClick={() => {
+                  if (isDemo || !canEditData()) return;
+                  onOpenImportExport();
+                }}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Importar ou exportar itens da cesta'}
+                className={`min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 rounded-lg text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all shadow-sm flex-1 sm:flex-initial ${
+                  isDemo
+                    ? 'bg-[#eff4ff] text-[#76777d] opacity-65 cursor-not-allowed'
+                    : 'bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] cursor-pointer'
+                }`}
               >
-                <span className="material-symbols-outlined text-[18px]">sync_alt</span>
+                <span className="material-symbols-outlined text-[18px]">
+                  {isDemo ? 'lock' : 'sync_alt'}
+                </span>
                 <span>Importar / Exportar</span>
               </button>
 
               <button
                 type="button"
-                onClick={onOpenNewItem}
-                className="min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs font-mono font-semibold flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer w-full sm:w-auto"
+                disabled={isDemo}
+                aria-disabled={isDemo}
+                onClick={() => {
+                  if (isDemo || !canEditData()) return;
+                  onOpenNewItem();
+                }}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Cadastrar novo item na cesta'}
+                className={`min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg text-xs font-mono font-semibold flex items-center justify-center gap-2 shadow-md transition-all w-full sm:w-auto ${
+                  isDemo
+                    ? 'bg-[#45464d] text-[#ffffff]/80 opacity-65 cursor-not-allowed'
+                    : 'bg-[#000000] hover:bg-[#213145] text-[#ffffff] cursor-pointer'
+                }`}
               >
-                <span className="material-symbols-outlined text-[18px]">add</span>
+                <span className="material-symbols-outlined text-[18px]">
+                  {isDemo ? 'lock' : 'add'}
+                </span>
                 <span>Novo Item</span>
               </button>
             </div>
@@ -461,17 +501,39 @@ export const BasketView: React.FC<BasketViewProps> = ({
                           <div className="flex items-center gap-2 mt-1">
                             <button
                               type="button"
-                              onClick={onOpenNewItem}
-                              className="h-9 px-4 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] text-xs font-mono font-semibold cursor-pointer"
+                              disabled={isDemo}
+                              aria-disabled={isDemo}
+                              title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Cadastrar primeiro item'}
+                              onClick={() => {
+                                if (isDemo || !canEditData()) return;
+                                onOpenNewItem();
+                              }}
+                              className={`h-9 px-4 rounded-lg text-xs font-mono font-semibold inline-flex items-center gap-1.5 ${
+                                isDemo
+                                  ? 'bg-[#45464d] text-[#ffffff]/80 opacity-65 cursor-not-allowed'
+                                  : 'bg-[#000000] hover:bg-[#213145] text-[#ffffff] cursor-pointer'
+                              }`}
                             >
-                              Cadastrar Primeiro Item
+                              {isDemo && <span className="material-symbols-outlined text-[14px]">lock</span>}
+                              <span>Cadastrar Primeiro Item</span>
                             </button>
                             <button
                               type="button"
-                              onClick={onOpenImportExport}
-                              className="h-9 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-semibold cursor-pointer"
+                              disabled={isDemo}
+                              aria-disabled={isDemo}
+                              title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Importar planilha'}
+                              onClick={() => {
+                                if (isDemo || !canEditData()) return;
+                                onOpenImportExport();
+                              }}
+                              className={`h-9 px-4 rounded-lg text-xs font-mono font-semibold inline-flex items-center gap-1.5 ${
+                                isDemo
+                                  ? 'bg-[#eff4ff] text-[#76777d] opacity-65 cursor-not-allowed'
+                                  : 'bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] cursor-pointer'
+                              }`}
                             >
-                              Importar Planilha
+                              {isDemo && <span className="material-symbols-outlined text-[14px]">lock</span>}
+                              <span>Importar Planilha</span>
                             </button>
                           </div>
                         </div>
@@ -605,12 +667,23 @@ export const BasketView: React.FC<BasketViewProps> = ({
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => onEditItem(item)}
-                            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
-                            title="Editar item"
+                            disabled={isDemo}
+                            aria-disabled={isDemo}
+                            onClick={() => {
+                              if (isDemo || !canEditData()) return;
+                              onEditItem(item);
+                            }}
+                            className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center transition-colors ${
+                              isDemo
+                                ? 'text-[#76777d]/60 opacity-60 cursor-not-allowed'
+                                : 'text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] cursor-pointer'
+                            }`}
+                            title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Editar item'}
                             aria-label={`Editar ${item.name}`}
                           >
-                            <span className="material-symbols-outlined text-[17px]">edit</span>
+                            <span className="material-symbols-outlined text-[17px]">
+                              {isDemo ? 'lock' : 'edit'}
+                            </span>
                           </button>
                           <button
                             type="button"
@@ -623,12 +696,23 @@ export const BasketView: React.FC<BasketViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setItemToDelete(item)}
-                            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] transition-colors cursor-pointer"
-                            title="Excluir item"
+                            disabled={isDemo}
+                            aria-disabled={isDemo}
+                            onClick={() => {
+                              if (isDemo || !canEditData()) return;
+                              setItemToDelete(item);
+                            }}
+                            className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center transition-colors ${
+                              isDemo
+                                ? 'text-[#76777d]/60 opacity-60 cursor-not-allowed'
+                                : 'text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] cursor-pointer'
+                            }`}
+                            title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Excluir item'}
                             aria-label={`Excluir ${item.name}`}
                           >
-                            <span className="material-symbols-outlined text-[17px]">delete</span>
+                            <span className="material-symbols-outlined text-[17px]">
+                              {isDemo ? 'lock' : 'delete'}
+                            </span>
                           </button>
                         </div>
                       </td>
@@ -684,28 +768,32 @@ export const BasketView: React.FC<BasketViewProps> = ({
       </div>
 
       {/* Category Manager Modal */}
-      <CategoryManagerModal
-        isOpen={isCategoryModalOpen}
-        onClose={() => setIsCategoryModalOpen(false)}
-        onCategoriesUpdated={handleCategoriesUpdated}
-        groups={propGroups}
-        profileMode={modeCopy.mode}
-        onSaveGroup={onSaveGroup}
-        onDeleteGroup={onDeleteGroup}
-        onRestoreDefaults={onRestoreDefaultGroups}
-      />
+      {!isDemo && (
+        <CategoryManagerModal
+          isOpen={isCategoryModalOpen}
+          onClose={() => setIsCategoryModalOpen(false)}
+          onCategoriesUpdated={handleCategoriesUpdated}
+          groups={propGroups}
+          profileMode={modeCopy.mode}
+          onSaveGroup={onSaveGroup}
+          onDeleteGroup={onDeleteGroup}
+          onRestoreDefaults={onRestoreDefaultGroups}
+        />
+      )}
 
       {/* Confirm Item Deletion Modal */}
-      <ConfirmModal
-        isOpen={Boolean(itemToDelete)}
-        title="Excluir Item da Cesta"
-        message={`Deseja realmente excluir "${itemToDelete?.name}"? O item será arquivado e removido dos cálculos atuais, preservando o histórico para auditoria.`}
-        confirmLabel="Sim, Excluir"
-        cancelLabel="Cancelar"
-        isDestructive={true}
-        onConfirm={handleConfirmDelete}
-        onCancel={() => setItemToDelete(null)}
-      />
+      {!isDemo && (
+        <ConfirmModal
+          isOpen={Boolean(itemToDelete)}
+          title="Excluir Item da Cesta"
+          message={`Deseja realmente excluir "${itemToDelete?.name}"? O item será arquivado e removido dos cálculos atuais, preservando o histórico para auditoria.`}
+          confirmLabel="Sim, Excluir"
+          cancelLabel="Cancelar"
+          isDestructive={true}
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setItemToDelete(null)}
+        />
+      )}
     </div>
   );
 };

@@ -10,6 +10,7 @@ import { StorageService } from '../services/storage';
 import { frequencyToMonthlyMultiplier } from '../services/units';
 import { getMonthsAgoIsoDate, getTodayIsoDate, isValidIsoDate } from '../utils/dates';
 import { getProfileModeCopy } from '../utils/profileMode';
+import { canWriteData } from '../services/demoPermissions';
 
 interface NewItemDrawerProps {
   isOpen: boolean;
@@ -202,7 +203,7 @@ export const NewItemDrawer: React.FC<NewItemDrawerProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (!canWriteData() || saving) return;
 
     if (!name.trim()) {
       setErrorMsg(

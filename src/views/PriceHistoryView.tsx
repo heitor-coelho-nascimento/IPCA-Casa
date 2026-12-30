@@ -15,6 +15,7 @@ import {
   parseIsoDateToLocalTimestamp,
 } from '../utils/dates';
 import { getProfileModeCopy } from '../utils/profileMode';
+import { canEditData, DEMO_LOCKED_TOOLTIP } from '../services/demoPermissions';
 
 interface PriceHistoryViewProps {
   summary: EconomicCalculationSummary;
@@ -154,6 +155,7 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
   };
 
   const openNewRecordModal = () => {
+    if (isDemo || !canEditData()) return;
     setEditingRecord(null);
     setModalError(null);
     setRecordPrice(selectedItem?.currentPrice || 0);
@@ -166,6 +168,7 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
   };
 
   const openEditRecordModal = (record: PriceHistory) => {
+    if (isDemo || !canEditData()) return;
     setEditingRecord(record);
     setModalError(null);
     setRecordPrice(record.price);
@@ -179,6 +182,7 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
 
   const handleSavePrice = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isDemo || !canEditData()) return;
     setModalError(null);
 
     if (!selectedItemId) {
@@ -253,6 +257,10 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
   };
 
   const handleConfirmDeleteRecord = async () => {
+    if (isDemo || !canEditData()) {
+      setRecordToDelete(null);
+      return;
+    }
     if (!recordToDelete) return;
     const targetId = recordToDelete.id;
     setRecordToDelete(null);
@@ -370,10 +378,18 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
         <button
           type="button"
           onClick={openNewRecordModal}
-          disabled={!selectedItem}
-          className="min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer shrink-0 disabled:opacity-50 w-full sm:w-auto"
+          disabled={isDemo || !selectedItem}
+          aria-disabled={isDemo || !selectedItem}
+          title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Registrar nova cotação'}
+          className={`min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg text-xs font-mono font-semibold transition-all shadow-sm flex items-center justify-center gap-2 shrink-0 w-full sm:w-auto ${
+            isDemo
+              ? 'bg-[#45464d] text-[#ffffff]/80 opacity-65 cursor-not-allowed'
+              : 'bg-[#000000] text-[#ffffff] hover:bg-[#213145] cursor-pointer disabled:opacity-50'
+          }`}
         >
-          <span className="material-symbols-outlined text-[18px]">add_chart</span>
+          <span className="material-symbols-outlined text-[18px]">
+            {isDemo ? 'lock' : 'add_chart'}
+          </span>
           <span>Registrar Nova Cotação</span>
         </button>
       </div>
@@ -697,21 +713,40 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
                                 <div className="inline-flex items-center gap-1">
                                   <button
                                     type="button"
+                                    disabled={isDemo}
+                                    aria-disabled={isDemo}
                                     onClick={() => openEditRecordModal(record)}
-                                    className="w-10 h-10 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] transition-colors cursor-pointer"
-                                    title="Editar cotação"
+                                    className={`w-10 h-10 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center transition-colors ${
+                                      isDemo
+                                        ? 'text-[#76777d]/60 opacity-60 cursor-not-allowed'
+                                        : 'text-[#76777d] hover:bg-[#eff4ff] hover:text-[#0b1c30] cursor-pointer'
+                                    }`}
+                                    title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Editar cotação'}
                                     aria-label="Editar cotação"
                                   >
-                                    <span className="material-symbols-outlined text-[16px]">edit</span>
+                                    <span className="material-symbols-outlined text-[16px]">
+                                      {isDemo ? 'lock' : 'edit'}
+                                    </span>
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => setRecordToDelete(record)}
-                                    className="w-10 h-10 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] transition-colors cursor-pointer"
-                                    title="Excluir cotação"
+                                    disabled={isDemo}
+                                    aria-disabled={isDemo}
+                                    onClick={() => {
+                                      if (isDemo || !canEditData()) return;
+                                      setRecordToDelete(record);
+                                    }}
+                                    className={`w-10 h-10 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center transition-colors ${
+                                      isDemo
+                                        ? 'text-[#76777d]/60 opacity-60 cursor-not-allowed'
+                                        : 'text-[#76777d] hover:bg-[#ffdad6] hover:text-[#ba1a1a] cursor-pointer'
+                                    }`}
+                                    title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Excluir cotação'}
                                     aria-label="Excluir cotação"
                                   >
-                                    <span className="material-symbols-outlined text-[16px]">delete</span>
+                                    <span className="material-symbols-outlined text-[16px]">
+                                      {isDemo ? 'lock' : 'delete'}
+                                    </span>
                                   </button>
                                 </div>
                               </td>
@@ -735,7 +770,7 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
       </div>
 
       {/* Modal Adicionar / Editar Cotação */}
-      {isPriceModalOpen && selectedItem && (
+      {!isDemo && isPriceModalOpen && selectedItem && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 sm:p-4"
           role="dialog"
@@ -919,20 +954,22 @@ export const PriceHistoryView: React.FC<PriceHistoryViewProps> = ({
         </div>
       )}
 
-      <ConfirmModal
-        isOpen={Boolean(recordToDelete)}
-        title="Excluir Cotação Histórica"
-        message={
-          recordToDelete
-            ? `Deseja realmente excluir a cotação de R$ ${formatMoneyBR(recordToDelete.price)} registrada em ${formatIsoDateBR(recordToDelete.referenceDate)}?`
-            : ''
-        }
-        confirmLabel="Sim, Excluir"
-        cancelLabel="Cancelar"
-        isDestructive={true}
-        onConfirm={handleConfirmDeleteRecord}
-        onCancel={() => setRecordToDelete(null)}
-      />
+      {!isDemo && (
+        <ConfirmModal
+          isOpen={Boolean(recordToDelete)}
+          title="Excluir Cotação Histórica"
+          message={
+            recordToDelete
+              ? `Deseja realmente excluir a cotação de R$ ${formatMoneyBR(recordToDelete.price)} registrada em ${formatIsoDateBR(recordToDelete.referenceDate)}?`
+              : ''
+          }
+          confirmLabel="Sim, Excluir"
+          cancelLabel="Cancelar"
+          isDestructive={true}
+          onConfirm={handleConfirmDeleteRecord}
+          onCancel={() => setRecordToDelete(null)}
+        />
+      )}
     </div>
   );
 };

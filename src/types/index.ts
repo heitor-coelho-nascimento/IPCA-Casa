@@ -326,6 +326,7 @@ export interface BasketItem {
   profileId?: string;
   profileMode?: ProfileMode;
   name: string;
+  brand?: string;
   description?: string;
   group: EconomicGroup;
   subcategory?: string;
@@ -370,6 +371,7 @@ export interface PriceRecord {
   origin?: string;
   region?: string;
   supplierName?: string;
+  brand?: string;
   packageSize?: number;
   packageUnit?: string;
   dataOrigin?: DataOrigin;
@@ -976,6 +978,7 @@ export interface UserPrivacyExportBundle {
   consentRecords: ConsentRecord[];
   termsAcceptances: TermsAcceptanceRecord[];
   privacyRequests: PrivacyRequestRecord[];
+  importedDocuments?: ImportedDocumentRecord[];
 }
 
 export type BillingPlanId = 'monthly' | 'annual';
@@ -1286,6 +1289,176 @@ export interface BillingSnapshot {
   environment: BillingEnvironment;
   asaasConfigured: boolean;
 }
+
+// ============================================================================
+// SISTEMA INTELIGENTE DE COLETA E IMPORTAÇÃO DE DADOS REAIS (IPCA-CASA)
+// ============================================================================
+
+export type SmartImportDocumentType =
+  | 'nota_fiscal_xml'
+  | 'nota_fiscal_imagem'
+  | 'nota_fiscal_pdf'
+  | 'extrato_ofx'
+  | 'extrato_csv'
+  | 'extrato_excel'
+  | 'extrato_pdf'
+  | 'lista_produtos_csv'
+  | 'lista_produtos_excel'
+  | 'lista_produtos_texto'
+  | 'contracheque_imagem'
+  | 'contracheque_pdf'
+  | 'contracheque_planilha'
+  | 'desconhecido';
+
+export type SmartImportConfidence = 'alta' | 'media' | 'baixa';
+
+export type ExpenseSmartCategory =
+  | 'Alimentação'
+  | 'Moradia'
+  | 'Transporte'
+  | 'Saúde'
+  | 'Educação'
+  | 'Lazer'
+  | 'Vestuário'
+  | 'Assinaturas'
+  | 'Serviços'
+  | 'Outros gastos';
+
+export type SalaryValueKind = 'bruto' | 'liquido' | 'nao_identificado';
+
+export type DuplicateResolutionAction = 'create_new' | 'update_price' | 'skip';
+
+export interface ExtractedProductItem {
+  id: string;
+  sourceDocId: string;
+  sourceFileName: string;
+  name: string;
+  brand: string;
+  quantity: number | null;
+  unit: string;
+  packageSize: number | null;
+  packageUnit: string;
+  unitPrice: number | null;
+  lineTotal: number | null;
+  purchaseDate: string; // YYYY-MM-DD ou '' quando ausente
+  establishment: string;
+  category: ExpenseSmartCategory;
+  confidence: SmartImportConfidence;
+  missingFields: string[];
+  warnings: string[];
+  isPossibleDuplicate: boolean;
+  matchedExistingItemId?: string;
+  matchedExistingItemName?: string;
+  duplicateAction: DuplicateResolutionAction;
+  included: boolean;
+}
+
+export interface ExtractedExpenseItem {
+  id: string;
+  sourceDocId: string;
+  sourceFileName: string;
+  description: string;
+  amount: number | null;
+  date: string; // YYYY-MM-DD ou ''
+  movementType: 'debito' | 'credito' | 'transferencia' | 'pagamento_cartao';
+  institution: string;
+  category: ExpenseSmartCategory;
+  categoryConfidence: SmartImportConfidence;
+  isAiSuggestion: boolean;
+  categoryReason?: string;
+  needsReview: boolean;
+  isInternalTransfer: boolean;
+  isCardBillPayment: boolean;
+  isPossibleDuplicate: boolean;
+  matchedExistingItemId?: string;
+  exclusionReason?: string;
+  missingFields: string[];
+  recurrenceGroupKey?: string;
+  included: boolean;
+}
+
+export interface DetectedRecurrenceCandidate {
+  id: string;
+  groupKey: string;
+  label: string;
+  category: ExpenseSmartCategory;
+  institution: string;
+  occurrencesCount: number;
+  dates: string[];
+  amounts: number[];
+  latestAmount: number;
+  averageAmount: number;
+  frequencyLabel: string;
+  confidence: SmartImportConfidence;
+  confirmed: boolean;
+  expenseIds: string[];
+}
+
+export interface ExtractedSalaryEntry {
+  id: string;
+  slot: '12_meses_atras' | 'atual' | 'intermediario';
+  sourceDocId?: string;
+  sourceFileName?: string;
+  amount: number | null;
+  grossAmount?: number | null;
+  netAmount?: number | null;
+  referenceDate: string; // YYYY-MM-DD ou ''
+  salaryKind: SalaryValueKind;
+  source: string;
+  confidence: SmartImportConfidence;
+  missingFields: string[];
+  notes?: string;
+}
+
+export interface ProcessedImportDocumentSummary {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  fileHash: string;
+  documentType: SmartImportDocumentType;
+  status: 'processado' | 'parcial' | 'erro';
+  errorMessage?: string;
+  extractedProductsCount: number;
+  extractedExpensesCount: number;
+  extractedSalariesCount: number;
+  establishmentOrInstitution?: string;
+  documentDate?: string;
+  documentTotal?: number | null;
+  warnings: string[];
+}
+
+export interface SmartImportBatchResult {
+  documents: ProcessedImportDocumentSummary[];
+  products: ExtractedProductItem[];
+  expenses: ExtractedExpenseItem[];
+  recurrences: DetectedRecurrenceCandidate[];
+  salaries: ExtractedSalaryEntry[];
+  warnings: string[];
+}
+
+export interface ImportedDocumentRecord {
+  id: string;
+  userId?: string;
+  profileId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  fileHash: string;
+  documentType: SmartImportDocumentType;
+  establishmentOrInstitution?: string;
+  documentDate?: string;
+  extractedProductsCount: number;
+  extractedExpensesCount: number;
+  extractedSalariesCount: number;
+  linkedItemIds: string[];
+  linkedPriceIds: string[];
+  linkedIncomeIds: string[];
+  importedAt: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 
 
 

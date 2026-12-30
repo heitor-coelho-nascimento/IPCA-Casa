@@ -19,6 +19,7 @@ import {
   ConsumptionGroup,
   EfficiencyPlanB,
   FamilyProfile,
+  ImportedDocumentRecord,
   IncomeRecord,
   MonthlyClosure,
   OpportunityPlanC,
@@ -48,6 +49,11 @@ import {
   mapProfileModeToDemoKey,
   parseDemoProfileFromPath,
 } from './config/demoEnvironments';
+import {
+  DEMO_BANNER_MESSAGE,
+  DemoPermissionProvider,
+  setRuntimeDemoLock,
+} from './services/demoPermissions';
 import { POLICY_VERSION, TERMS_VERSION } from './config/privacy';
 import { trackLogin, trackSignUp, trackViewDashboard } from './services/analytics';
 import {
@@ -318,6 +324,7 @@ export default function App() {
   const [authModalError, setAuthModalError] = useState<string | null>(null);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
   const [isOnboardingEditMode, setIsOnboardingEditMode] = useState(false);
+  const [importedDocuments, setImportedDocuments] = useState<ImportedDocumentRecord[]>([]);
   const autoPromptedOnboardingRef = useRef<Set<string>>(new Set());
   const [isConfirmEmptyOpen, setIsConfirmEmptyOpen] = useState(false);
 
@@ -395,6 +402,24 @@ export default function App() {
 
   const isAuthenticatedDashboard = Boolean(currentUser || (isDemo && activeDemoEnv));
   const isFirebaseMode = Boolean(firebaseUid && currentUser && !isDemo && isFirebaseConfigured());
+
+  // Sincroniza o bloqueio global de escrita imediatamente com o modo DEMO
+  setRuntimeDemoLock(isDemo);
+
+  useEffect(() => {
+    setRuntimeDemoLock(isDemo);
+    if (isDemo) {
+      setIsNewItemDrawerOpen(false);
+      setEditingItem(null);
+      setIsQuickPriceOpen(false);
+      setIsImportExportOpen(false);
+      setIsConfirmEmptyOpen(false);
+      setIsOnboardingOpen(false);
+    }
+    return () => {
+      setRuntimeDemoLock(false);
+    };
+  }, [isDemo]);
 
   const guardDemoReadOnly = useCallback(
     (actionLabel: string): boolean => {
@@ -1849,11 +1874,61 @@ export default function App() {
     handleSelectDashboardTab,
   ]);
 
-  // Conclusão do Questionário Inicial / Atualização via Configurações
+  // Carrega metadados de documentos importados quando a Central abre ou conta muda
+  useEffect(() => {
+    if (isDemo) {
+      setImportedDocuments([]);
+      return;
+    }
+    if (!isOnboardingOpen) return;
+    let cancelled = false;
+    if (isFirebaseMode && firebaseUid) {
+      void import('./services/firestore')
+        .then(({ FirestoreService }) => FirestoreService.listImportedDocuments(firebaseUid))
+        .then((docs) => {
+          if (!cancelled) setImportedDocuments(docs);
+        })
+        .catch(() => {
+          if (!cancelled) setImportedDocuments([]);
+        });
+    } else {
+      setImportedDocuments(StorageService.getImportedDocuments(activeProfile.id));
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemo, isOnboardingOpen, isFirebaseMode, firebaseUid, activeProfile.id]);
+
+  // Exclusão controlada de documento importado pelo usuário
+  const handleDeleteImportedDocument = useCallback(
+    async (docId: string, deleteLinkedRecords: boolean) => {
+      if (guardDemoReadOnly('Excluir documento importado')) return;
+      if (isFirebaseMode && firebaseUid) {
+        const { FirestoreService } = await import('./services/firestore');
+        await FirestoreService.deleteImportedDocument(firebaseUid, docId, deleteLinkedRecords);
+        setImportedDocuments((prev) => prev.filter((d) => d.id !== docId));
+      } else {
+        StorageService.deleteImportedDocument(docId, deleteLinkedRecords);
+        setImportedDocuments(StorageService.getImportedDocuments(activeProfile.id));
+        hydrateLocalState(activeProfile.id);
+      }
+    },
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, activeProfile.id, hydrateLocalState]
+  );
+
+  // Conclusão do Questionário Inicial / Central Inteligente de Dados Reais
   const handleFinishOnboarding = async (newProfile: FamilyProfile, bundle?: OnboardingBundle) => {
-    if (guardDemoReadOnly('Salvar questionário de perfil')) return;
+    if (guardDemoReadOnly('Salvar configuração e dados reais')) return;
     const prefill = bundle?.prefillBundle;
+    const smartBundle = bundle?.smartImportBundle;
     const wasEditing = isOnboardingEditMode;
+
+    const resolvedIncomeRecords = smartBundle?.incomeRecordsToSave ?? prefill?.incomeRecords;
+    const resolvedGroups = smartBundle?.consumptionGroups ?? prefill?.consumptionGroups;
+    const resolvedItems = smartBundle?.itemsToSave ?? bundle?.items ?? [];
+    const resolvedPriceRecords = smartBundle?.priceRecordsToSave ?? prefill?.priceRecords;
+    const resolvedImportedDocs = smartBundle?.importedDocuments;
+
     if (isFirebaseMode && firebaseUid && bundle) {
       try {
         const { FirestoreService } = await import('./services/firestore');
@@ -1862,11 +1937,15 @@ export default function App() {
           profile: newProfile,
           initialIncome: bundle.initialIncome,
           currentIncome: bundle.currentIncome,
-          incomeRecords: prefill?.incomeRecords,
-          consumptionGroups: prefill?.consumptionGroups,
-          items: bundle.items,
-          priceRecords: prefill?.priceRecords,
+          incomeRecords: resolvedIncomeRecords,
+          consumptionGroups: resolvedGroups,
+          items: resolvedItems,
+          priceRecords: resolvedPriceRecords,
+          importedDocuments: resolvedImportedDocs,
         });
+        if (resolvedImportedDocs && resolvedImportedDocs.length > 0) {
+          setImportedDocuments((prev) => [...resolvedImportedDocs, ...prev]);
+        }
         setActiveCloudProfileId(newProfile.id);
         setIsOnboardingOpen(false);
         setIsOnboardingEditMode(false);
@@ -1881,9 +1960,11 @@ export default function App() {
           navigateUrl('/painel/visao-geral', true);
           addToast(
             'success',
-            wasEditing
-              ? 'Respostas atualizadas sem duplicar seus registros existentes!'
-              : 'Questionário concluído e painel pré-preenchido com segurança no Cloud Firestore!'
+            smartBundle
+              ? `Dados reais confirmados e salvos: ${smartBundle.stats.newProductsCount + smartBundle.stats.updatedProductsCount} produto(s), ${smartBundle.stats.newExpensesCount + smartBundle.stats.confirmedRecurrencesCount} despesa(s) e ${smartBundle.stats.salaryRecordsCount} registro(s) salarial(is).`
+              : wasEditing
+                ? 'Respostas atualizadas sem duplicar seus registros existentes!'
+                : 'Questionário concluído e painel pré-preenchido com segurança no Cloud Firestore!'
           );
         }
       } catch (err) {
@@ -1902,12 +1983,15 @@ export default function App() {
         addToast('success', 'Cesta de demonstração carregada para exploração!');
       } else {
         hydrateLocalState(newProfile.id);
+        setImportedDocuments(StorageService.getImportedDocuments(newProfile.id));
         setActiveTab('visao-geral');
         addToast(
           'success',
-          wasEditing
-            ? 'Questionário atualizado com sucesso!'
-            : 'Questionário inicial configurado com sucesso!'
+          smartBundle
+            ? `Dados reais salvos: ${smartBundle.stats.newProductsCount + smartBundle.stats.updatedProductsCount} produto(s), ${smartBundle.stats.newExpensesCount + smartBundle.stats.confirmedRecurrencesCount} despesa(s) e ${smartBundle.stats.salaryRecordsCount} registro(s) salarial(is).`
+            : wasEditing
+              ? 'Questionário atualizado com sucesso!'
+              : 'Questionário inicial configurado com sucesso!'
         );
       }
     }
@@ -3163,6 +3247,10 @@ export default function App() {
   );
 
   return (
+    <DemoPermissionProvider
+      isDemo={isDemo}
+      onBlockedAction={(action) => guardDemoReadOnly(action)}
+    >
     <div className="flex min-h-screen min-h-[100dvh] bg-[#f8f9ff] text-[#0b1c30]">
       <SeoHeadManager currentPath={effectiveSeoPath} />
 
@@ -3214,22 +3302,32 @@ export default function App() {
           </div>
         )}
 
-        {/* Banner Permanente e Discreto de Demonstração (Somente Leitura) */}
+        {/* Banner Permanente e Claro de Demonstração (100% Somente Leitura) */}
         {isDemo && activeDemoEnv && (
-          <div className="bg-[#131b2e] text-[#ffffff] px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs border-b border-[#213145]">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
-              <span className="font-mono font-bold uppercase tracking-wider text-[#86f2e4]">
-                🔒 AMBIENTE DE DEMONSTRAÇÃO
-              </span>
-              <span className="text-[#497cff]">•</span>
-              <span className="font-semibold text-[#ffffff] break-words">
-                {activeDemoEnv.meta.environmentHeaderLabel}
-              </span>
-              <span className="text-[#dce9ff] hidden md:inline">
-                — Você está visualizando dados fictícios. As informações não podem ser alteradas.
-              </span>
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="demo-readonly-banner"
+            className="bg-[#131b2e] text-[#ffffff] px-4 sm:px-6 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs border-b border-[#213145]"
+          >
+            <div className="flex flex-col gap-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-mono font-bold uppercase tracking-wider text-[#86f2e4] inline-flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                    lock
+                  </span>
+                  <span>MODO DEMONSTRAÇÃO • SOMENTE LEITURA</span>
+                </span>
+                <span className="text-[#497cff]">•</span>
+                <span className="font-semibold text-[#ffffff] break-words">
+                  {activeDemoEnv.meta.environmentHeaderLabel}
+                </span>
+              </div>
+              <p className="text-[#dce9ff] leading-relaxed break-words">
+                {DEMO_BANNER_MESSAGE}
+              </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleChangeDemoProfile}
@@ -3253,9 +3351,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleGoToPlansFromDemo}
-                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#86f2e4] hover:bg-[#ffffff] text-[#0b1c30] text-[11px] font-bold transition-colors cursor-pointer"
+                  className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#86f2e4] hover:bg-[#ffffff] text-[#0b1c30] text-[11px] font-bold transition-colors cursor-pointer"
                 >
-                  Conhecer planos
+                  Assinar agora
                 </button>
               )}
               <button
@@ -3366,7 +3464,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'pix-ou-cartao' && <PixVsCardView />}
+            {activeTab === 'pix-ou-cartao' && <PixVsCardView isDemo={isDemo} />}
 
             {activeTab === 'ipca-oficial' && (
               <OfficialIPCAView onNavigateTab={handleSelectDashboardTab} analyticsSurface="dashboard" />
@@ -3644,8 +3742,8 @@ export default function App() {
       </main>
       </div>
 
-      {/* Modais Globais sob demanda */}
-      {isNewItemDrawerOpen && (
+      {/* Modais Globais sob demanda (bloqueados em modo DEMO) */}
+      {!isDemo && isNewItemDrawerOpen && (
         <Suspense fallback={null}>
           <NewItemDrawer
             isOpen={isNewItemDrawerOpen}
@@ -3663,7 +3761,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {isQuickPriceOpen && (
+      {!isDemo && isQuickPriceOpen && (
         <Suspense fallback={null}>
           <QuickPriceModal
             isOpen={isQuickPriceOpen}
@@ -3674,7 +3772,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {isImportExportOpen && (
+      {!isDemo && isImportExportOpen && (
         <Suspense fallback={null}>
           <ImportExportModal
             isOpen={isImportExportOpen}
@@ -3688,7 +3786,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {isConfirmEmptyOpen && (
+      {!isDemo && isConfirmEmptyOpen && (
         <Suspense fallback={null}>
           <ConfirmModal
             isOpen={isConfirmEmptyOpen}
@@ -3725,7 +3823,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {(currentUser || (!isFirebaseMode && !isDemo)) && isOnboardingOpen && (
+      {!isDemo && (currentUser || !isFirebaseMode) && isOnboardingOpen && (
         <Suspense fallback={null}>
           <OnboardingModal
             isOpen={isOnboardingOpen && !isMigrationModalOpen}
@@ -3740,15 +3838,18 @@ export default function App() {
             existingItems={items}
             existingIncomeRecords={activeIncomeHistory}
             existingPriceRecords={activePriceHistory}
+            existingImportedDocuments={importedDocuments}
+            isCloudAuthenticated={Boolean(isFirebaseMode && firebaseUid)}
             skipLocalPersistence={isFirebaseMode}
             onSaveDraft={handleSaveOnboardingDraft}
+            onDeleteImportedDocument={handleDeleteImportedDocument}
             onFinish={handleFinishOnboarding}
             onSkip={handleSkipOnboarding}
           />
         </Suspense>
       )}
 
-      {firebaseUid && isMigrationModalOpen && pendingLegacyBundle && (
+      {!isDemo && firebaseUid && isMigrationModalOpen && pendingLegacyBundle && (
         <Suspense fallback={null}>
           <LegacyMigrationModal
             isOpen={isMigrationModalOpen}
@@ -3776,7 +3877,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {isConfirmDiscardLegacyOpen && firebaseUid && (
+      {!isDemo && isConfirmDiscardLegacyOpen && firebaseUid && (
         <Suspense fallback={null}>
           <ConfirmModal
             isOpen={isConfirmDiscardLegacyOpen}
@@ -3797,7 +3898,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {needsTermsAcceptanceGate && currentUser && isFirebaseMode && (
+      {!isDemo && needsTermsAcceptanceGate && currentUser && isFirebaseMode && (
         <div
           role="dialog"
           aria-modal="true"
@@ -3949,5 +4050,6 @@ export default function App() {
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
+    </DemoPermissionProvider>
   );
 }

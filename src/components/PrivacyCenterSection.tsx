@@ -8,6 +8,7 @@ import { openCookiePreferencesModal } from '../services/consent';
 import { trackExportData } from '../services/analytics';
 import {
   ConsentRecord,
+  ImportedDocumentRecord,
   PrivacyRequestRecord,
   PrivacyRightType,
   TermsAcceptanceRecord,
@@ -55,6 +56,8 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
   const [consentRecords, setConsentRecords] = useState<ConsentRecord[]>([]);
   const [termsAcceptances, setTermsAcceptances] = useState<TermsAcceptanceRecord[]>([]);
   const [privacyRequests, setPrivacyRequests] = useState<PrivacyRequestRecord[]>([]);
+  const [importedDocuments, setImportedDocuments] = useState<ImportedDocumentRecord[]>([]);
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
 
   // Solicitação Art. 18
   const [requestType, setRequestType] = useState<PrivacyRightType>('confirmacao_acesso');
@@ -87,14 +90,16 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
     setLoadingRecords(true);
     try {
       const { FirestoreService } = await import('../services/firestore');
-      const [consents, terms, reqs] = await Promise.all([
+      const [consents, terms, reqs, docs] = await Promise.all([
         FirestoreService.listConsentRecords(currentUser.id),
         FirestoreService.listTermsAcceptances(currentUser.id),
         FirestoreService.listPrivacyRequests(currentUser.id),
+        FirestoreService.listImportedDocuments(currentUser.id).catch(() => []),
       ]);
       setConsentRecords(consents);
       setTermsAcceptances(terms);
       setPrivacyRequests(reqs);
+      setImportedDocuments(docs);
     } catch {
       onNotify?.('error', 'Não foi possível carregar o histórico de privacidade no Firestore.');
     } finally {
@@ -123,7 +128,7 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
   };
 
   const handleExportJsonBundle = async () => {
-    if (!currentUser || !isFirebaseMode) {
+    if (isDemo || !currentUser || !isFirebaseMode) {
       onNotify?.('info', 'A exportação completa de conta está disponível para contas autenticadas.');
       return;
     }
@@ -149,7 +154,7 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
   };
 
   const handleExportCsvSummary = async () => {
-    if (!currentUser || !isFirebaseMode) {
+    if (isDemo || !currentUser || !isFirebaseMode) {
       onNotify?.('info', 'A exportação consolidada está disponível para contas autenticadas.');
       return;
     }
@@ -203,7 +208,7 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
 
   const handleCreateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser || !isFirebaseMode) return;
+    if (isDemo || !currentUser || !isFirebaseMode) return;
     const cleanDetails = requestDetails.trim();
     if (cleanDetails.length < 5) {
       onNotify?.('error', 'Descreva sua solicitação com pelo menos 5 caracteres.');
@@ -230,7 +235,7 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
   };
 
   const handleCancelRequest = async (reqId: string) => {
-    if (!currentUser || !isFirebaseMode) return;
+    if (isDemo || !currentUser || !isFirebaseMode) return;
     try {
       const { FirestoreService } = await import('../services/firestore');
       await FirestoreService.cancelPrivacyRequest(currentUser.id, reqId);
@@ -243,7 +248,28 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
     }
   };
 
+  const handleDeleteImportedDoc = async (docId: string, deleteLinkedRecords: boolean) => {
+    if (isDemo || !currentUser || !isFirebaseMode) return;
+    setDeletingDocId(docId);
+    try {
+      const { FirestoreService } = await import('../services/firestore');
+      await FirestoreService.deleteImportedDocument(currentUser.id, docId, deleteLinkedRecords);
+      setImportedDocuments((prev) => prev.filter((d) => d.id !== docId));
+      onNotify?.(
+        'success',
+        deleteLinkedRecords
+          ? 'Documento importado e lançamentos vinculados excluídos com segurança.'
+          : 'Registro do documento excluído (lançamentos confirmados mantidos).'
+      );
+    } catch {
+      onNotify?.('error', 'Não foi possível excluir este documento importado.');
+    } finally {
+      setDeletingDocId(null);
+    }
+  };
+
   const executeAccountDeletion = async (mode: 'password' | 'google') => {
+    if (isDemo) return;
     setDeleteError(null);
     if (deleteTypedConfirm.trim().toUpperCase() !== 'EXCLUIR') {
       setDeleteError('Digite exatamente EXCLUIR no campo de confirmação para prosseguir.');
@@ -375,7 +401,7 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
             Ver Política Completa
           </button>
         )}
-        {isFirebaseMode && currentUser && (
+        {!isDemo && isFirebaseMode && currentUser && (
           <>
             <button
               type="button"
@@ -520,6 +546,56 @@ export const PrivacyCenterSection: React.FC<PrivacyCenterSectionProps> = ({
                   </div>
                 )}
               </form>
+
+              {/* Documentos Financeiros Importados (controle de exclusão) */}
+              {!isDemo && importedDocuments.length > 0 && (
+                <div className="p-4 rounded-xl bg-[#f8f9ff] border border-[#e3eaf9] flex flex-col gap-2.5">
+                  <div>
+                    <h4 className="text-xs font-bold text-[#0b1c30]">
+                      🗂️ Documentos Financeiros Importados ({importedDocuments.length})
+                    </h4>
+                    <p className="text-[11px] text-[#45464d] mt-0.5">
+                      Armazenamos apenas metadados seguros de auditoria (nunca arquivos públicos). Você pode remover qualquer registro a qualquer momento.
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    {importedDocuments.map((docItem) => (
+                      <div
+                        key={docItem.id}
+                        className="p-2.5 rounded-lg bg-[#ffffff] border border-[#eff4ff] flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#0b1c30] truncate">
+                            {docItem.fileName}
+                          </div>
+                          <div className="text-[10px] font-mono text-[#76777d]">
+                            {docItem.documentType} · {formatIsoDateBR(docItem.importedAt)} ·{' '}
+                            {docItem.linkedItemIds.length} item(ns), {docItem.linkedPriceIds.length} preço(s)
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={deletingDocId === docItem.id}
+                            onClick={() => void handleDeleteImportedDoc(docItem.id, false)}
+                            className="px-2.5 py-1 rounded bg-[#eff4ff] hover:bg-[#e3eaf9] text-[#0b1c30] font-mono text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Excluir registro
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingDocId === docItem.id}
+                            onClick={() => void handleDeleteImportedDoc(docItem.id, true)}
+                            className="px-2.5 py-1 rounded bg-[#ffdad6]/50 hover:bg-[#ffdad6] text-[#ba1a1a] font-mono text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Excluir + lançamentos
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Zona de Exclusão: Dados Financeiros vs Conta Permanente */}
               <div className="p-4 rounded-xl bg-[#ffdad6]/20 border border-[#ffdad6] flex flex-col gap-3">

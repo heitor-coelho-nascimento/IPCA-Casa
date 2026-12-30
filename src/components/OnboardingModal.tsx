@@ -4,6 +4,7 @@ import {
   ConsumptionGroup,
   EstudanteQuestionnaireAnswers,
   FamilyProfile,
+  ImportedDocumentRecord,
   IncomeRecord,
   NegocioQuestionnaireAnswers,
   PessoalQuestionnaireAnswers,
@@ -23,17 +24,20 @@ import {
   buildPrefillBundleFromQuestionnaire,
   validateQuestionnaireStep,
 } from '../services/questionnairePrefill';
+import type { ConfirmedSmartImportBundle } from '../services/smartImport/commitPipeline';
 import { StorageService, getDefaultGroupsForMode } from '../services/storage';
 import { ModalitySelectorStep } from './onboarding/ModalitySelectorStep';
 import { PessoalQuestionnaireForm } from './onboarding/PessoalQuestionnaireForm';
 import { NegocioQuestionnaireForm } from './onboarding/NegocioQuestionnaireForm';
 import { EstudanteQuestionnaireForm } from './onboarding/EstudanteQuestionnaireForm';
+import { SmartDataCollectionHub } from './onboarding/SmartDataCollectionHub';
 
 export interface OnboardingBundle {
   initialIncome: number;
   currentIncome: number;
   items: BasketItem[];
   prefillBundle?: PrefillBundleResult;
+  smartImportBundle?: ConfirmedSmartImportBundle;
 }
 
 interface OnboardingModalProps {
@@ -50,9 +54,13 @@ interface OnboardingModalProps {
   existingItems?: BasketItem[];
   existingIncomeRecords?: IncomeRecord[];
   existingPriceRecords?: PriceRecord[];
+  existingImportedDocuments?: ImportedDocumentRecord[];
+  isCloudAuthenticated?: boolean;
+  initialFlowMode?: 'smart_hub' | 'guided_questionnaire';
   skipLocalPersistence?: boolean;
   onFinish: (profile: FamilyProfile, bundle?: OnboardingBundle) => void | Promise<void>;
   onSaveDraft?: (draftProfile: FamilyProfile) => void | Promise<void>;
+  onDeleteImportedDocument?: (docId: string, deleteLinkedRecords: boolean) => Promise<void> | void;
   onSkip: () => void;
 }
 
@@ -70,9 +78,13 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   existingItems = [],
   existingIncomeRecords = [],
   existingPriceRecords = [],
+  existingImportedDocuments = [],
+  isCloudAuthenticated = false,
+  initialFlowMode = 'smart_hub',
   skipLocalPersistence = false,
   onFinish,
   onSaveDraft,
+  onDeleteImportedDocument,
   onSkip,
 }) => {
   const draftOwnerId = userId || 'local';
@@ -82,6 +94,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [selectingModality, setSelectingModality] = useState<boolean>(
     allowModalitySelection && !initialProfile?.profileMode && !isEditingFromSettings
   );
+  const [flowMode, setFlowMode] = useState<'smart_hub' | 'guided_questionnaire'>(initialFlowMode);
   const [mode, setMode] = useState<ProfileMode>(resolvedInitialMode);
   const [step, setStep] = useState<number>(initialStep || initialProfile?.onboardingStep || 1);
 
@@ -116,6 +129,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     const savedQd = initialProfile?.questionnaireData || localDraft;
 
     setMode(targetMode);
+    setFlowMode(initialFlowMode);
     setSelectingModality(
       allowModalitySelection && !initialProfile?.profileMode && !isEditingFromSettings && !savedQd
     );
@@ -183,6 +197,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     isEditingFromSettings,
     targetProfileId,
     userDisplayName,
+    initialFlowMode,
   ]);
 
   useEffect(() => {
@@ -407,6 +422,61 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     }
   };
 
+  const handleConfirmSmartImport = async (smartBundle: ConfirmedSmartImportBundle) => {
+    if (saving) return;
+    setSaving(true);
+    setErrorList([]);
+    try {
+      const profileId = smartBundle.profile.id;
+      StorageService.clearQuestionnaireDraftLocal(draftOwnerId, profileId);
+
+      if (!skipLocalPersistence) {
+        StorageService.saveProfile(smartBundle.profile);
+        StorageService.setActiveProfileId(profileId);
+        for (const grp of smartBundle.consumptionGroups) {
+          if (grp.isCustom) {
+            StorageService.saveGroup(grp);
+          }
+        }
+        if (smartBundle.itemsToSave.length > 0) {
+          StorageService.upsertItemsLocal(smartBundle.itemsToSave, profileId);
+        }
+        if (smartBundle.priceRecordsToSave.length > 0) {
+          StorageService.mergePriceRecordsLocal(smartBundle.priceRecordsToSave);
+        }
+        if (smartBundle.incomeRecordsToSave.length > 0) {
+          for (const inc of smartBundle.incomeRecordsToSave) {
+            StorageService.addIncomeRecord(inc);
+          }
+        }
+        for (const docRec of smartBundle.importedDocuments) {
+          StorageService.saveImportedDocument(docRec);
+        }
+      }
+
+      const sortedIncomes = [...smartBundle.incomeRecordsToSave].sort((a, b) =>
+        a.referenceDate.localeCompare(b.referenceDate)
+      );
+      const initIncome = sortedIncomes[0]?.nominalIncome || 0;
+      const currIncome = sortedIncomes[sortedIncomes.length - 1]?.nominalIncome || initIncome;
+
+      await onFinish(smartBundle.profile, {
+        initialIncome: initIncome,
+        currentIncome: currIncome,
+        items: smartBundle.itemsToSave,
+        smartImportBundle: smartBundle,
+      });
+    } catch (err) {
+      setErrorList([
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível salvar os dados importados. Tente novamente.',
+      ]);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const modalityTitle =
     mode === 'negocio'
       ? 'Negócio / Pequena Empresa'
@@ -414,31 +484,70 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         ? 'Estudante'
         : 'Pessoal / Familiar';
 
+  const resolvedBaseProfileForSmartHub: FamilyProfile = {
+    ...(initialProfile || {
+      id: targetProfileId || `prof_user_${Date.now()}`,
+      name: profileName || `Orçamento de ${userDisplayName}`,
+      membersCount: mode === 'pessoal' ? pessoalAnswers.membersCount : 1,
+      referenceRegion,
+      currency: 'BRL',
+      priceAlertThresholdPercent: 10,
+      isDemo: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }),
+    id: targetProfileId || initialProfile?.id || `prof_user_${Date.now()}`,
+    profileMode: mode,
+    isDemo: false,
+  };
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Questionário de configuração inicial"
+      aria-label="Vamos organizar suas informações financeiras?"
       className="fixed inset-0 bg-[#213145]/60 backdrop-blur-sm z-50 flex items-center justify-center p-2.5 sm:p-4"
     >
-      <div className="bg-[#ffffff] rounded-2xl max-w-3xl w-full max-h-[92dvh] shadow-2xl flex flex-col border border-[#eff4ff] overflow-hidden">
+      <div
+        className={`bg-[#ffffff] rounded-2xl w-full max-h-[92dvh] shadow-2xl flex flex-col border border-[#eff4ff] overflow-hidden ${
+          !selectingModality && flowMode === 'smart_hub' ? 'max-w-5xl' : 'max-w-3xl'
+        }`}
+      >
         {/* Top Header */}
         <div className="px-4 sm:px-6 pt-4 sm:pt-5 pb-3 border-b border-[#eff4ff] flex flex-col gap-2.5 bg-[#ffffff]">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 font-mono text-[#76777d]">
               {selectingModality ? (
                 <span>Seleção de Modalidade</span>
+              ) : flowMode === 'smart_hub' ? (
+                <span>{modalityTitle} · Central Inteligente de Dados Reais</span>
               ) : (
                 <span>
-                  {modalityTitle} · Etapa {step} de 5
+                  {modalityTitle} · Questionário Manual ({step} de 5)
                 </span>
               )}
               {isEditingFromSettings && (
-                <span className="text-[#006a61] font-semibold">· Atualizando respostas</span>
+                <span className="text-[#006a61] font-semibold">· Atualizando dados</span>
               )}
             </div>
 
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {!selectingModality && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorList([]);
+                    setFlowMode((prev) =>
+                      prev === 'smart_hub' ? 'guided_questionnaire' : 'smart_hub'
+                    );
+                  }}
+                  className="min-h-[32px] text-xs font-semibold text-[#006a61] hover:underline cursor-pointer"
+                >
+                  {flowMode === 'smart_hub'
+                    ? 'Questionário manual passo a passo'
+                    : 'Voltar à Central de Importação Real'}
+                </button>
+              )}
               {!selectingModality && allowModalitySelection && !isEditingFromSettings && (
                 <button
                   type="button"
@@ -448,7 +557,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   Trocar modalidade
                 </button>
               )}
-              {!selectingModality && (
+              {!selectingModality && flowMode === 'guided_questionnaire' && (
                 <button
                   type="button"
                   disabled={saving}
@@ -468,7 +577,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             </div>
           </div>
 
-          {!selectingModality && (
+          {!selectingModality && flowMode === 'guided_questionnaire' && (
             <div className="w-full bg-[#eff4ff] h-1.5 rounded-full overflow-hidden">
               <div
                 className="bg-[#006a61] h-full transition-all duration-300"
@@ -492,6 +601,24 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             <ModalitySelectorStep
               selectedMode={mode}
               onSelectMode={handleSelectMode}
+            />
+          ) : flowMode === 'smart_hub' ? (
+            <SmartDataCollectionHub
+              mode={mode}
+              baseProfile={resolvedBaseProfileForSmartHub}
+              profileName={profileName}
+              referenceRegion={referenceRegion}
+              onProfileNameChange={setProfileName}
+              onReferenceRegionChange={setReferenceRegion}
+              existingGroups={existingGroups}
+              existingItems={existingItems}
+              existingPriceRecords={existingPriceRecords}
+              existingIncomeRecords={existingIncomeRecords}
+              existingImportedDocuments={existingImportedDocuments}
+              isCloudAuthenticated={isCloudAuthenticated}
+              onDeleteImportedDocument={onDeleteImportedDocument}
+              onConfirmSave={handleConfirmSmartImport}
+              saving={saving}
             />
           ) : mode === 'pessoal' ? (
             <PessoalQuestionnaireForm
@@ -522,85 +649,87 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           )}
         </div>
 
-        {/* Footer Actions */}
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-[#eff4ff] bg-[#f8f9ff] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
-          {selectingModality ? (
-            <>
-              <button
-                type="button"
-                onClick={onSkip}
-                className="min-h-[40px] text-xs text-[#76777d] hover:text-[#0b1c30] cursor-pointer"
-              >
-                Pular por agora
-              </button>
-              <button
-                type="button"
-                onClick={handleProceedFromModality}
-                className="min-h-[44px] sm:h-10 px-5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#213145] transition-all cursor-pointer flex items-center gap-1.5"
-              >
-                <span>Começar Questionário</span>
-                <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
-              </button>
-            </>
-          ) : (
-            <>
-              {step > 1 ? (
+        {/* Footer Actions (exibido na seleção de modalidade e no questionário manual) */}
+        {(selectingModality || flowMode === 'guided_questionnaire') && (
+          <div className="px-4 sm:px-6 py-3.5 sm:py-4 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-[#eff4ff] bg-[#f8f9ff] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+            {selectingModality ? (
+              <>
                 <button
                   type="button"
-                  onClick={() => {
-                    setErrorList([]);
-                    setStep((s) => Math.max(1, s - 1));
-                  }}
-                  className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#ffffff] border border-[#c6c6cd] text-[#0b1c30] text-xs font-semibold hover:bg-[#eff4ff] transition-colors cursor-pointer"
+                  onClick={onSkip}
+                  className="min-h-[40px] text-xs text-[#76777d] hover:text-[#0b1c30] cursor-pointer"
                 >
-                  Voltar
+                  Pular por agora
                 </button>
-              ) : allowModalitySelection && !isEditingFromSettings ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    setErrorList([]);
-                    setSelectingModality(true);
-                  }}
-                  className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#ffffff] border border-[#c6c6cd] text-[#0b1c30] text-xs font-semibold hover:bg-[#eff4ff] transition-colors cursor-pointer"
+                  onClick={handleProceedFromModality}
+                  className="min-h-[44px] sm:h-10 px-5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#213145] transition-all cursor-pointer flex items-center gap-1.5"
                 >
-                  Mudar Modalidade
-                </button>
-              ) : (
-                <span />
-              )}
-
-              {step < 5 ? (
-                <button
-                  type="button"
-                  onClick={handleNextStep}
-                  className="min-h-[44px] sm:h-10 px-5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#213145] transition-all cursor-pointer shadow-sm flex items-center gap-1.5"
-                >
-                  <span>Avançar</span>
+                  <span>Organizar Meus Dados Reais</span>
                   <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleComplete}
-                  className="min-h-[44px] sm:h-10 px-5 sm:px-6 rounded-lg bg-[#006a61] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#004e47] transition-all cursor-pointer shadow-sm flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <span>
-                    {saving
-                      ? 'Salvando...'
-                      : isEditingFromSettings
-                        ? 'Salvar Atualizações'
-                        : 'Concluir e Ver Análise'}
-                  </span>
-                  <span className="material-symbols-outlined text-[16px]">
-                    {saving ? 'sync' : 'check'}
-                  </span>
-                </button>
-              )}
-            </>
-          )}
-        </div>
+              </>
+            ) : (
+              <>
+                {step > 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorList([]);
+                      setStep((s) => Math.max(1, s - 1));
+                    }}
+                    className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#ffffff] border border-[#c6c6cd] text-[#0b1c30] text-xs font-semibold hover:bg-[#eff4ff] transition-colors cursor-pointer"
+                  >
+                    Voltar
+                  </button>
+                ) : allowModalitySelection && !isEditingFromSettings ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorList([]);
+                      setSelectingModality(true);
+                    }}
+                    className="min-h-[44px] sm:h-9 px-4 rounded-lg bg-[#ffffff] border border-[#c6c6cd] text-[#0b1c30] text-xs font-semibold hover:bg-[#eff4ff] transition-colors cursor-pointer"
+                  >
+                    Mudar Modalidade
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                {step < 5 ? (
+                  <button
+                    type="button"
+                    onClick={handleNextStep}
+                    className="min-h-[44px] sm:h-10 px-5 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#213145] transition-all cursor-pointer shadow-sm flex items-center gap-1.5"
+                  >
+                    <span>Avançar</span>
+                    <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleComplete}
+                    className="min-h-[44px] sm:h-10 px-5 sm:px-6 rounded-lg bg-[#006a61] text-[#ffffff] text-xs font-mono font-semibold hover:bg-[#004e47] transition-all cursor-pointer shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <span>
+                      {saving
+                        ? 'Salvando...'
+                        : isEditingFromSettings
+                          ? 'Salvar Atualizações'
+                          : 'Concluir e Ver Análise'}
+                    </span>
+                    <span className="material-symbols-outlined text-[16px]">
+                      {saving ? 'sync' : 'check'}
+                    </span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

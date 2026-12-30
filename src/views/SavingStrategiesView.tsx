@@ -19,6 +19,7 @@ import {
 import { ConfirmModal } from '../components/ConfirmModal';
 import type { NavTab } from '../components/Sidebar';
 import { getProfileModeCopy } from '../utils/profileMode';
+import { canEditData, DEMO_LOCKED_TOOLTIP } from '../services/demoPermissions';
 
 interface SavingStrategiesViewProps {
   summary: EconomicCalculationSummary;
@@ -205,13 +206,10 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   }, [propPlanC, isDemo, activeProfileId, summary.ipcaIBGE12M]);
 
   const togglePlanA = async (id: string) => {
+    if (isDemo || !canEditData()) return;
     const target = plansA.find((p) => p.id === id);
     if (!target) return;
     const toggled = { ...target, applied: !target.applied };
-    if (isDemo) {
-      await onSavePlanA?.(toggled);
-      return;
-    }
     setPlansA((prev) => prev.map((p) => (p.id === id ? toggled : p)));
     try {
       if (onSavePlanA) {
@@ -226,13 +224,10 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const togglePlanB = async (id: string) => {
+    if (isDemo || !canEditData()) return;
     const target = plansB.find((p) => p.id === id);
     if (!target) return;
     const toggled = { ...target, applied: !target.applied };
-    if (isDemo) {
-      await onSavePlanB?.(toggled);
-      return;
-    }
     setPlansB((prev) => prev.map((p) => (p.id === id ? toggled : p)));
     try {
       if (onSavePlanB) {
@@ -247,20 +242,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const openNewPlanAModal = () => {
-    if (isDemo) {
-      void onSavePlanA?.({
-        id: 'demo-blocked',
-        originalItemId: '',
-        originalItemName: '',
-        originalPrice: 0,
-        substituteName: '',
-        substitutePrice: 0,
-        monthlySavings: 0,
-        qualitativeTradeoff: '',
-        applied: false,
-      });
-      return;
-    }
+    if (isDemo || !canEditData()) return;
     setEditingPlanAId(null);
     setFormAOriginalItemId('');
     setFormAOriginalName('');
@@ -274,10 +256,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const openEditPlanAModal = (plan: SubstitutePlanA) => {
-    if (isDemo) {
-      void onSavePlanA?.(plan);
-      return;
-    }
+    if (isDemo || !canEditData()) return;
     setEditingPlanAId(plan.id);
     setFormAOriginalItemId(plan.originalItemId || '');
     setFormAOriginalName(plan.originalItemName);
@@ -292,6 +271,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
 
   const handleSavePlanAForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isDemo || !canEditData()) return;
     setFormAError(null);
     const origPrice = Number(formAOriginalPrice);
     const subPrice = Number(formASubstitutePrice);
@@ -349,21 +329,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const openNewPlanBModal = () => {
-    if (isDemo) {
-      void onSavePlanB?.({
-        id: 'demo-blocked',
-        resourceName: '',
-        unit: 'kWh',
-        tariffPerUnit: 0,
-        currentConsumption: 0,
-        targetConsumption: 0,
-        currentSpend: 0,
-        estimatedMonthlySavings: 0,
-        progressPercent: 0,
-        applied: false,
-      });
-      return;
-    }
+    if (isDemo || !canEditData()) return;
     setEditingPlanBId(null);
     setFormBResourceName('');
     setFormBUnit('kWh');
@@ -377,10 +343,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const openEditPlanBModal = (plan: EfficiencyPlanB) => {
-    if (isDemo) {
-      void onSavePlanB?.(plan);
-      return;
-    }
+    if (isDemo || !canEditData()) return;
     setEditingPlanBId(plan.id);
     setFormBResourceName(plan.resourceName);
     setFormBUnit(plan.unit);
@@ -395,6 +358,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
 
   const handleSavePlanBForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isDemo || !canEditData()) return;
     setFormBError(null);
     const tariff = Number(formBTariff);
     const currCons = Number(formBCurrentCons);
@@ -508,15 +472,13 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const handleConfirmDelete = async () => {
+    if (isDemo || !canEditData()) {
+      setDeleteTarget(null);
+      return;
+    }
     if (!deleteTarget) return;
     const target = deleteTarget;
     setDeleteTarget(null);
-    if (isDemo) {
-      if (target.kind === 'A') await onDeletePlanA?.(target.id);
-      else if (target.kind === 'B') await onDeletePlanB?.(target.id);
-      else await onDeletePlanC?.(target.id);
-      return;
-    }
     try {
       if (target.kind === 'A') {
         if (onDeletePlanA) {
@@ -600,6 +562,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   const isPlanCSaved = Boolean(propPlanC && !propPlanC.isSimulated);
 
   const handleSavePlanCClick = async () => {
+    if (isDemo || !canEditData()) return;
     const payload: OpportunityPlanC = {
       id: propPlanC?.id || `opp_${targetProfId}`,
       profileId: targetProfId,
@@ -614,10 +577,6 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
       isSimulated: false,
       updatedAt: new Date().toISOString(),
     };
-    if (isDemo) {
-      await onSavePlanC?.(payload);
-      return;
-    }
     setIsSavingBusy(true);
     try {
       if (onSavePlanC) {
@@ -634,10 +593,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
   };
 
   const handleApplyAllPlans = async () => {
-    if (isDemo) {
-      await handleSavePlanCClick();
-      return;
-    }
+    if (isDemo || !canEditData()) return;
     setIsSavingBusy(true);
     try {
       if (onSavePlanA) {
@@ -709,19 +665,36 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
+                disabled={isDemo}
+                aria-disabled={isDemo}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Adicionar nova substituição'}
                 onClick={openNewPlanAModal}
-                className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                className={`flex-1 sm:flex-initial min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg text-xs font-mono font-medium transition-colors flex items-center justify-center gap-2 ${
+                  isDemo
+                    ? 'bg-[#eff4ff] text-[#76777d] opacity-65 cursor-not-allowed'
+                    : 'bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] cursor-pointer'
+                }`}
               >
-                <span className="material-symbols-outlined text-[18px]">add_circle</span>
+                <span className="material-symbols-outlined text-[18px]">
+                  {isDemo ? 'lock' : 'add_circle'}
+                </span>
                 <span>Nova Substituição</span>
               </button>
               <button
                 type="button"
                 onClick={handleApplyAllPlans}
-                disabled={isSavingBusy}
-                className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 text-xs font-mono font-semibold transition-opacity flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                disabled={isDemo || isSavingBusy}
+                aria-disabled={isDemo || isSavingBusy}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Aplicar ao plano do mês'}
+                className={`flex-1 sm:flex-initial min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg text-xs font-mono font-semibold transition-opacity flex items-center justify-center gap-2 shadow-sm ${
+                  isDemo
+                    ? 'bg-[#45464d] text-[#ffffff]/80 opacity-65 cursor-not-allowed'
+                    : 'bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 cursor-pointer'
+                }`}
               >
-                <span className="material-symbols-outlined text-[18px]">bolt</span>
+                <span className="material-symbols-outlined text-[18px]">
+                  {isDemo ? 'lock' : 'bolt'}
+                </span>
                 <span>{isSavingBusy ? 'Sincronizando...' : 'Aplicar ao Plano do Mês'}</span>
               </button>
             </div>
@@ -892,10 +865,19 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
               )}
               <button
                 type="button"
+                disabled={isDemo}
+                aria-disabled={isDemo}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Adicionar substituição'}
                 onClick={openNewPlanAModal}
-                className="h-9 px-3.5 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] font-mono text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                className={`h-9 px-3.5 rounded-lg font-mono text-xs font-semibold flex items-center gap-1.5 ${
+                  isDemo
+                    ? 'bg-[#45464d] text-[#ffffff]/80 opacity-65 cursor-not-allowed'
+                    : 'bg-[#000000] hover:bg-[#213145] text-[#ffffff] cursor-pointer'
+                }`}
               >
-                <span className="material-symbols-outlined text-[16px]">add</span>
+                <span className="material-symbols-outlined text-[16px]">
+                  {isDemo ? 'lock' : 'add'}
+                </span>
                 <span>Adicionar</span>
               </button>
             </div>
@@ -958,38 +940,65 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                           <div className="inline-flex items-center justify-center gap-1.5">
                             <button
                               type="button"
+                              disabled={isDemo}
+                              aria-disabled={isDemo}
                               onClick={() => togglePlanA(plan.id)}
-                              className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
-                                plan.applied
-                                  ? 'bg-[#006a61] text-[#ffffff]'
-                                  : 'bg-[#eff4ff] text-[#76777d] hover:bg-[#e5eeff]'
+                              className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center transition-colors ${
+                                isDemo
+                                  ? 'bg-[#eff4ff] text-[#76777d] opacity-60 cursor-not-allowed'
+                                  : plan.applied
+                                  ? 'bg-[#006a61] text-[#ffffff] cursor-pointer'
+                                  : 'bg-[#eff4ff] text-[#76777d] hover:bg-[#e5eeff] cursor-pointer'
                               }`}
-                              title={plan.applied ? 'Substituição ativa (clique para pausar)' : 'Clique para ativar'}
+                              title={
+                                isDemo
+                                  ? DEMO_LOCKED_TOOLTIP
+                                  : plan.applied
+                                  ? 'Substituição ativa (clique para pausar)'
+                                  : 'Clique para ativar'
+                              }
                               aria-label={plan.applied ? 'Pausar substituição' : 'Ativar substituição'}
                             >
                               <span className="material-symbols-outlined text-[18px]">
-                                {plan.applied ? 'check' : 'add'}
+                                {isDemo ? 'lock' : plan.applied ? 'check' : 'add'}
                               </span>
                             </button>
                             <button
                               type="button"
+                              disabled={isDemo}
+                              aria-disabled={isDemo}
                               onClick={() => openEditPlanAModal(plan)}
-                              className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] inline-flex items-center justify-center cursor-pointer"
-                              title="Editar substituição"
+                              className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center ${
+                                isDemo
+                                  ? 'bg-[#eff4ff] text-[#76777d] opacity-60 cursor-not-allowed'
+                                  : 'bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] cursor-pointer'
+                              }`}
+                              title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Editar substituição'}
                               aria-label="Editar substituição"
                             >
-                              <span className="material-symbols-outlined text-[16px]">edit</span>
+                              <span className="material-symbols-outlined text-[16px]">
+                                {isDemo ? 'lock' : 'edit'}
+                              </span>
                             </button>
                             <button
                               type="button"
-                              onClick={() =>
-                                setDeleteTarget({ kind: 'A', id: plan.id, label: plan.originalItemName })
-                              }
-                              className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg bg-[#ffdad6]/40 hover:bg-[#ffdad6] text-[#ba1a1a] inline-flex items-center justify-center cursor-pointer"
-                              title="Excluir substituição"
+                              disabled={isDemo}
+                              aria-disabled={isDemo}
+                              onClick={() => {
+                                if (isDemo || !canEditData()) return;
+                                setDeleteTarget({ kind: 'A', id: plan.id, label: plan.originalItemName });
+                              }}
+                              className={`w-10 h-10 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center ${
+                                isDemo
+                                  ? 'bg-[#eff4ff] text-[#76777d] opacity-60 cursor-not-allowed'
+                                  : 'bg-[#ffdad6]/40 hover:bg-[#ffdad6] text-[#ba1a1a] cursor-pointer'
+                              }`}
+                              title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Excluir substituição'}
                               aria-label="Excluir substituição"
                             >
-                              <span className="material-symbols-outlined text-[16px]">delete</span>
+                              <span className="material-symbols-outlined text-[16px]">
+                                {isDemo ? 'lock' : 'delete'}
+                              </span>
                             </button>
                           </div>
                         </td>
@@ -1044,10 +1053,19 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
               )}
               <button
                 type="button"
+                disabled={isDemo}
+                aria-disabled={isDemo}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Criar nova meta de eficiência'}
                 onClick={openNewPlanBModal}
-                className="h-9 px-3.5 rounded-lg bg-[#000000] hover:bg-[#213145] text-[#ffffff] font-mono text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                className={`h-9 px-3.5 rounded-lg font-mono text-xs font-semibold flex items-center gap-1.5 ${
+                  isDemo
+                    ? 'bg-[#45464d] text-[#ffffff]/80 opacity-65 cursor-not-allowed'
+                    : 'bg-[#000000] hover:bg-[#213145] text-[#ffffff] cursor-pointer'
+                }`}
               >
-                <span className="material-symbols-outlined text-[16px]">add</span>
+                <span className="material-symbols-outlined text-[16px]">
+                  {isDemo ? 'lock' : 'add'}
+                </span>
                 <span>Nova Meta</span>
               </button>
             </div>
@@ -1076,30 +1094,54 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
+                            disabled={isDemo}
+                            aria-disabled={isDemo}
+                            title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
                             onClick={() => togglePlanB(eff.id)}
-                            className={`text-[11px] font-mono px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
-                              eff.applied ? 'bg-[#006a61] text-[#ffffff]' : 'bg-[#eff4ff] text-[#76777d]'
+                            className={`text-[11px] font-mono px-2 py-0.5 rounded font-semibold transition-colors ${
+                              isDemo
+                                ? 'bg-[#eff4ff] text-[#76777d] opacity-65 cursor-not-allowed'
+                                : eff.applied
+                                ? 'bg-[#006a61] text-[#ffffff] cursor-pointer'
+                                : 'bg-[#eff4ff] text-[#76777d] cursor-pointer'
                             }`}
                           >
                             {eff.applied ? 'Ativo' : 'Pausado'}
                           </button>
                           <button
                             type="button"
+                            disabled={isDemo}
+                            aria-disabled={isDemo}
                             onClick={() => openEditPlanBModal(eff)}
-                            className="w-7 h-7 rounded bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] inline-flex items-center justify-center cursor-pointer"
-                            title="Editar meta"
+                            className={`w-7 h-7 rounded inline-flex items-center justify-center ${
+                              isDemo
+                                ? 'bg-[#eff4ff] text-[#76777d] opacity-60 cursor-not-allowed'
+                                : 'bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] cursor-pointer'
+                            }`}
+                            title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Editar meta'}
                           >
-                            <span className="material-symbols-outlined text-[15px]">edit</span>
+                            <span className="material-symbols-outlined text-[15px]">
+                              {isDemo ? 'lock' : 'edit'}
+                            </span>
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              setDeleteTarget({ kind: 'B', id: eff.id, label: eff.resourceName })
-                            }
-                            className="w-7 h-7 rounded bg-[#ffdad6]/40 hover:bg-[#ffdad6] text-[#ba1a1a] inline-flex items-center justify-center cursor-pointer"
-                            title="Excluir meta"
+                            disabled={isDemo}
+                            aria-disabled={isDemo}
+                            onClick={() => {
+                              if (isDemo || !canEditData()) return;
+                              setDeleteTarget({ kind: 'B', id: eff.id, label: eff.resourceName });
+                            }}
+                            className={`w-7 h-7 rounded inline-flex items-center justify-center ${
+                              isDemo
+                                ? 'bg-[#eff4ff] text-[#76777d] opacity-60 cursor-not-allowed'
+                                : 'bg-[#ffdad6]/40 hover:bg-[#ffdad6] text-[#ba1a1a] cursor-pointer'
+                            }`}
+                            title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Excluir meta'}
                           >
-                            <span className="material-symbols-outlined text-[15px]">delete</span>
+                            <span className="material-symbols-outlined text-[15px]">
+                              {isDemo ? 'lock' : 'delete'}
+                            </span>
                           </button>
                         </div>
                       </div>
@@ -1172,7 +1214,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
               >
                 {isPlanCSaved ? 'Salvo no Perfil' : 'Simulação Dinâmica'}
               </span>
-              {isPlanCSaved && (
+              {isPlanCSaved && !isDemo && (
                 <button
                   type="button"
                   onClick={() =>
@@ -1193,7 +1235,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Left: Interactive Parameters + Calculated Matrix */}
             <div className="lg:col-span-7 bg-[#ffffff] rounded-xl p-6 shadow-sm flex flex-col justify-between gap-5 border border-[#eff4ff]">
-              <div className="flex flex-col gap-4">
+              <fieldset disabled={isDemo} className="flex flex-col gap-4 border-0 p-0 m-0 min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-3 bg-[#eff4ff] p-3.5 rounded-lg">
                   <div className="flex items-center gap-3">
                     <span className="material-symbols-outlined text-[24px] text-[#497cff]">savings</span>
@@ -1207,11 +1249,20 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                       </div>
                     </div>
                   </div>
-                  <label className="flex items-center gap-2 text-xs font-mono text-[#0b1c30] cursor-pointer">
+                  <label
+                    title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+                    className={`flex items-center gap-2 text-xs font-mono text-[#0b1c30] ${
+                      isDemo ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'
+                    }`}
+                  >
                     <input
                       type="checkbox"
+                      disabled={isDemo}
                       checked={useLinkedSavings}
-                      onChange={(e) => setUseLinkedSavings(e.target.checked)}
+                      onChange={(e) => {
+                        if (isDemo || !canEditData()) return;
+                        setUseLinkedSavings(e.target.checked);
+                      }}
                       className="accent-[#006a61]"
                     />
                     <span>Vincular aos Planos A + B</span>
@@ -1228,10 +1279,14 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                       type="number"
                       min="0"
                       step="10"
-                      disabled={useLinkedSavings}
+                      disabled={isDemo || useLinkedSavings}
+                      readOnly={isDemo}
                       value={useLinkedSavings ? Number(totalMonthlySavings.toFixed(2)) : customMonthlyDeposit}
-                      onChange={(e) => setCustomMonthlyDeposit(Math.max(0, parseFloat(e.target.value) || 0))}
-                      className="h-9 px-3 rounded-lg bg-[#eff4ff] disabled:opacity-60 font-mono text-xs font-semibold text-[#0b1c30] focus:outline-none"
+                      onChange={(e) => {
+                        if (isDemo || !canEditData()) return;
+                        setCustomMonthlyDeposit(Math.max(0, parseFloat(e.target.value) || 0));
+                      }}
+                      className="h-9 px-3 rounded-lg bg-[#eff4ff] disabled:opacity-60 disabled:cursor-not-allowed font-mono text-xs font-semibold text-[#0b1c30] focus:outline-none"
                     />
                   </div>
                   <div className="flex flex-col gap-1">
@@ -1242,9 +1297,14 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                       type="number"
                       step="0.1"
                       min="0"
+                      disabled={isDemo}
+                      readOnly={isDemo}
                       value={nominalAnnualRate}
-                      onChange={(e) => setNominalAnnualRate(Math.max(0, parseFloat(e.target.value) || 0))}
-                      className="h-9 px-3 rounded-lg bg-[#eff4ff] font-mono text-xs font-semibold text-[#0b1c30] focus:outline-none"
+                      onChange={(e) => {
+                        if (isDemo || !canEditData()) return;
+                        setNominalAnnualRate(Math.max(0, parseFloat(e.target.value) || 0));
+                      }}
+                      className="h-9 px-3 rounded-lg bg-[#eff4ff] disabled:opacity-60 disabled:cursor-not-allowed font-mono text-xs font-semibold text-[#0b1c30] focus:outline-none"
                     />
                   </div>
                   <div className="flex flex-col gap-1">
@@ -1254,9 +1314,14 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                     <input
                       type="number"
                       step="0.1"
+                      disabled={isDemo}
+                      readOnly={isDemo}
                       value={expectedAnnualInflation}
-                      onChange={(e) => setExpectedAnnualInflation(parseFloat(e.target.value) || 0)}
-                      className="h-9 px-3 rounded-lg bg-[#eff4ff] font-mono text-xs font-semibold text-[#0b1c30] focus:outline-none"
+                      onChange={(e) => {
+                        if (isDemo || !canEditData()) return;
+                        setExpectedAnnualInflation(parseFloat(e.target.value) || 0);
+                      }}
+                      className="h-9 px-3 rounded-lg bg-[#eff4ff] disabled:opacity-60 disabled:cursor-not-allowed font-mono text-xs font-semibold text-[#0b1c30] focus:outline-none"
                     />
                   </div>
                 </div>
@@ -1289,7 +1354,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                     <span className="text-[11px] text-[#005049]">ao ano real</span>
                   </div>
                 </div>
-              </div>
+              </fieldset>
 
               {/* Scenarios */}
               <div className="flex flex-col gap-2 pt-2 border-t border-[#eff4ff]">
@@ -1300,10 +1365,17 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
                   <button
                     type="button"
                     onClick={handleSavePlanCClick}
-                    disabled={isSavingBusy}
-                    className="h-8 px-3 rounded-lg bg-[#000000] hover:bg-[#213145] disabled:opacity-60 text-[#ffffff] font-mono text-[11px] font-semibold cursor-pointer"
+                    disabled={isDemo || isSavingBusy}
+                    aria-disabled={isDemo || isSavingBusy}
+                    title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Salvar taxas do Plano C'}
+                    className={`h-8 px-3 rounded-lg font-mono text-[11px] font-semibold inline-flex items-center gap-1.5 ${
+                      isDemo
+                        ? 'bg-[#45464d] text-[#ffffff]/80 opacity-65 cursor-not-allowed'
+                        : 'bg-[#000000] hover:bg-[#213145] disabled:opacity-60 text-[#ffffff] cursor-pointer'
+                    }`}
                   >
-                    Salvar Taxas do Plano C
+                    {isDemo && <span className="material-symbols-outlined text-[13px]">lock</span>}
+                    <span>Salvar Taxas do Plano C</span>
                   </button>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs p-3 bg-[#eff4ff] rounded-lg font-mono">
@@ -1408,23 +1480,31 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
               onClick={() => onNavigateTab && onNavigateTab('relatorios')}
               className="flex-1 md:flex-initial min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs font-mono font-medium transition-colors cursor-pointer"
             >
-              Exportar Metas (PDF)
+              {isDemo ? 'Ver Relatórios' : 'Exportar Metas (PDF)'}
             </button>
             <button
               type="button"
               onClick={handleApplyAllPlans}
-              disabled={isSavingBusy}
-              className="flex-1 md:flex-initial min-h-[44px] sm:min-h-0 sm:h-10 px-5 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 text-xs font-mono font-semibold transition-opacity shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+              disabled={isDemo || isSavingBusy}
+              aria-disabled={isDemo || isSavingBusy}
+              title={isDemo ? DEMO_LOCKED_TOOLTIP : 'Salvar plano de otimização'}
+              className={`flex-1 md:flex-initial min-h-[44px] sm:min-h-0 sm:h-10 px-5 rounded-lg text-xs font-mono font-semibold transition-opacity shadow-sm flex items-center justify-center gap-2 ${
+                isDemo
+                  ? 'bg-[#45464d] text-[#ffffff]/80 opacity-65 cursor-not-allowed'
+                  : 'bg-[#000000] text-[#ffffff] hover:bg-[#213145] disabled:opacity-60 cursor-pointer'
+              }`}
             >
               <span>Salvar Plano de Otimização</span>
-              <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
+              <span className="material-symbols-outlined text-[18px]">
+                {isDemo ? 'lock' : 'arrow_forward'}
+              </span>
             </button>
           </div>
         </div>
       </div>
 
       {/* Modal: Criar / Editar Substituição (Plano A) */}
-      {isPlanAModalOpen && (
+      {!isDemo && isPlanAModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4 backdrop-blur-xs"
           role="dialog"
@@ -1596,7 +1676,7 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
       )}
 
       {/* Modal: Criar / Editar Meta de Eficiência (Plano B) */}
-      {isPlanBModalOpen && (
+      {!isDemo && isPlanBModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4 backdrop-blur-xs"
           role="dialog"
@@ -1750,20 +1830,22 @@ export const SavingStrategiesView: React.FC<SavingStrategiesViewProps> = ({
       )}
 
       {/* Confirmação Segura (substitui window.confirm) */}
-      <ConfirmModal
-        isOpen={Boolean(deleteTarget)}
-        title="Excluir Estratégia"
-        message={
-          deleteTarget
-            ? `Tem certeza que deseja remover "${deleteTarget.label}"? Os cálculos de alívio e projeções serão recalculados imediatamente.`
-            : ''
-        }
-        confirmLabel="Remover"
-        cancelLabel="Cancelar"
-        isDestructive={true}
-        onConfirm={handleConfirmDelete}
-        onCancel={() => setDeleteTarget(null)}
-      />
+      {!isDemo && (
+        <ConfirmModal
+          isOpen={Boolean(deleteTarget)}
+          title="Excluir Estratégia"
+          message={
+            deleteTarget
+              ? `Tem certeza que deseja remover "${deleteTarget.label}"? Os cálculos de alívio e projeções serão recalculados imediatamente.`
+              : ''
+          }
+          confirmLabel="Remover"
+          cancelLabel="Cancelar"
+          isDestructive={true}
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
     </div>
   );
 };

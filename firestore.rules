@@ -16,11 +16,16 @@ service cloud.firestore {
     }
 
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null && request.auth.token.email_verified == true &&
+        (!('firebase' in request.auth.token) || request.auth.token.firebase.sign_in_provider != 'anonymous');
+    }
+
+    function isNotDemoId(id) {
+      return id is string && !id.matches('^(demo|profile-demo).*');
     }
 
     function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId && isNotDemoId(userId);
     }
 
     function isValidId(id) {
@@ -40,7 +45,7 @@ service cloud.firestore {
     }
 
     function isValidDataOrigin(val) {
-      return val in ['usuario', 'oficial_ibge', 'demonstrativo', 'estimado', 'simulado', 'cache'];
+      return val in ['usuario', 'oficial_ibge', 'estimado', 'simulado', 'cache'];
     }
 
     function isValidProfileMode(val) {
@@ -298,6 +303,7 @@ service cloud.firestore {
           'suppliers', 'dashboardPreferences', 'questionnaireData', 'isDemo', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
+        isNotDemoId(data.id) &&
         data.id == profileId &&
         data.userId == request.auth.uid &&
         data.userId == userId &&
@@ -333,7 +339,7 @@ service cloud.firestore {
           'unit', 'active', 'isArchived', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'userId', 'profileId', 'profileMode', 'name', 'description', 'group', 'subcategory', 'classification',
+          'id', 'userId', 'profileId', 'profileMode', 'name', 'brand', 'description', 'group', 'subcategory', 'classification',
           'monthlySpend', 'oldPrice', 'currentPrice', 'oldPriceDate', 'currentPriceDate',
           'unit', 'quantity', 'baseQuantity', 'packageSize', 'packageUnit',
           'consumptionFrequency', 'frequencyDays', 'expenseNature', 'recurrenceType',
@@ -346,8 +352,10 @@ service cloud.firestore {
         data.userId == request.auth.uid &&
         data.userId == userId &&
         isValidId(data.profileId) &&
+        isNotDemoId(data.profileId) &&
         (!('profileMode' in data) || isValidProfileMode(data.profileMode)) &&
         isBoundedString(data.name, 1, 200) &&
+        (!('brand' in data) || isBoundedString(data.brand, 0, 100)) &&
         (!('description' in data) || isBoundedString(data.description, 0, 500)) &&
         isBoundedString(data.group, 1, 120) &&
         (!('subcategory' in data) || isBoundedString(data.subcategory, 0, 120)) &&
@@ -383,7 +391,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'userId', 'itemId', 'price', 'referenceDate', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
           'id', 'userId', 'profileId', 'itemId', 'price', 'referenceDate', 'unit', 'source',
-          'origin', 'region', 'supplierName', 'packageSize', 'packageUnit', 'dataOrigin', 'comparabilityBroken',
+          'origin', 'region', 'brand', 'supplierName', 'packageSize', 'packageUnit', 'dataOrigin', 'comparabilityBroken',
           'notes', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -398,6 +406,7 @@ service cloud.firestore {
         (!('source' in data) || isBoundedString(data.source, 0, 255)) &&
         (!('origin' in data) || isBoundedString(data.origin, 0, 255)) &&
         (!('region' in data) || isBoundedString(data.region, 0, 120)) &&
+        (!('brand' in data) || isBoundedString(data.brand, 0, 100)) &&
         (!('supplierName' in data) || isBoundedString(data.supplierName, 0, 160)) &&
         (!('packageSize' in data) || isNonNegativeNumber(data.packageSize)) &&
         (!('packageUnit' in data) || isBoundedString(data.packageUnit, 0, 40)) &&
@@ -422,6 +431,7 @@ service cloud.firestore {
         data.userId == request.auth.uid &&
         data.userId == userId &&
         isValidId(data.profileId) &&
+        isNotDemoId(data.profileId) &&
         (!('profileMode' in data) || isValidProfileMode(data.profileMode)) &&
         isBoundedString(data.referenceDate, 1, 32) &&
         isNonNegativeNumber(data.nominalIncome) &&
@@ -485,6 +495,7 @@ service cloud.firestore {
         data.userId == request.auth.uid &&
         data.userId == userId &&
         isValidId(data.profileId) &&
+        isNotDemoId(data.profileId) &&
         data.planType in ['PLAN_A', 'PLAN_B', 'PLAN_C'] &&
         isBoundedString(data.title, 1, 200) &&
         (!('description' in data) || isBoundedString(data.description, 0, 600)) &&
@@ -557,6 +568,7 @@ service cloud.firestore {
         data.userId == request.auth.uid &&
         data.userId == userId &&
         isValidId(data.profileId) &&
+        isNotDemoId(data.profileId) &&
         isBoundedString(data.monthKey, 7, 10) &&
         data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
         isBoundedString(data.monthLabel, 1, 32) &&
@@ -668,6 +680,57 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidImportedDocument(data, userId, docId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'profileId', 'fileName', 'mimeType', 'sizeBytes', 'fileHash',
+          'documentType', 'extractedProductsCount', 'extractedExpensesCount', 'extractedSalariesCount',
+          'linkedItemIds', 'linkedPriceIds', 'linkedIncomeIds', 'importedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'profileId', 'fileName', 'mimeType', 'sizeBytes', 'fileHash',
+          'documentType', 'establishmentOrInstitution', 'documentDate',
+          'extractedProductsCount', 'extractedExpensesCount', 'extractedSalariesCount',
+          'linkedItemIds', 'linkedPriceIds', 'linkedIncomeIds', 'importedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == docId &&
+        data.userId == request.auth.uid &&
+        data.userId == userId &&
+        isValidId(data.profileId) &&
+        isNotDemoId(data.profileId) &&
+        isBoundedString(data.fileName, 1, 180) &&
+        isBoundedString(data.mimeType, 1, 100) &&
+        data.sizeBytes is int &&
+        data.sizeBytes >= 0 &&
+        data.sizeBytes <= 10485760 &&
+        isBoundedString(data.fileHash, 1, 128) &&
+        data.documentType in [
+          'nota_fiscal_imagem', 'nota_fiscal_pdf', 'nota_fiscal_xml',
+          'extrato_ofx', 'extrato_csv', 'extrato_xlsx', 'extrato_pdf',
+          'contracheque_imagem', 'contracheque_pdf',
+          'planilha_produtos_csv', 'planilha_produtos_xlsx',
+          'planilha_salarios_csv', 'planilha_salarios_xlsx',
+          'lista_produtos_texto', 'desconhecido'
+        ] &&
+        (!('establishmentOrInstitution' in data) || isBoundedString(data.establishmentOrInstitution, 0, 160)) &&
+        (!('documentDate' in data) || isBoundedString(data.documentDate, 0, 32)) &&
+        data.extractedProductsCount is int &&
+        data.extractedProductsCount >= 0 &&
+        data.extractedProductsCount <= 2000 &&
+        data.extractedExpensesCount is int &&
+        data.extractedExpensesCount >= 0 &&
+        data.extractedExpensesCount <= 5000 &&
+        data.extractedSalariesCount is int &&
+        data.extractedSalariesCount >= 0 &&
+        data.extractedSalariesCount <= 200 &&
+        isStringList(data.linkedItemIds, 200) &&
+        isStringList(data.linkedPriceIds, 200) &&
+        isStringList(data.linkedIncomeIds, 50) &&
+        isBoundedString(data.importedAt, 1, 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // 4. Collection Rules
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -760,7 +823,7 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'profileMode', 'name', 'description', 'group', 'subcategory', 'classification', 'monthlySpend',
+            'profileMode', 'name', 'brand', 'description', 'group', 'subcategory', 'classification', 'monthlySpend',
             'oldPrice', 'currentPrice', 'oldPriceDate', 'currentPriceDate',
             'unit', 'quantity', 'baseQuantity', 'packageSize', 'packageUnit',
             'consumptionFrequency', 'frequencyDays', 'expenseNature', 'recurrenceType',
@@ -792,7 +855,7 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'price', 'referenceDate', 'unit', 'source', 'origin', 'region', 'supplierName',
+            'price', 'referenceDate', 'unit', 'source', 'origin', 'region', 'brand', 'supplierName',
             'packageSize', 'packageUnit', 'dataOrigin', 'comparabilityBroken', 'notes', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(priceId) && userExists(userId);
@@ -974,6 +1037,21 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(requestId) && userExists(userId);
+      }
+
+      // Imported Financial Documents Metadata (Immutable audit record; owner can delete anytime)
+      match /importedDocuments/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId) && userExists(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(docId) &&
+          isValidImportedDocument(incoming(), userId, docId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          userExists(userId) &&
+          profileExists(userId, incoming().profileId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(docId) && userExists(userId);
       }
 
       // Billing Subscription (Written exclusively by Backend Admin SDK, Owner read-only)

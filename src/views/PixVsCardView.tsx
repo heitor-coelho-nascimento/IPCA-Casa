@@ -16,6 +16,11 @@ import {
   type RateReferenceType,
 } from '../services/pixVsCard';
 import { formatCurrencyBR, formatPercentBR } from '../utils/formatters';
+import { DEMO_LOCKED_TOOLTIP, canEditData } from '../services/demoPermissions';
+
+interface PixVsCardViewProps {
+  isDemo?: boolean;
+}
 
 interface FormStrings {
   originalPrice: string;
@@ -94,7 +99,7 @@ const INVESTMENT_PRODUCT_OPTIONS: Array<{
 const QUICK_INSTALLMENTS = [1, 3, 6, 10, 12];
 const QUICK_FIRST_DUE_DAYS = [0, 15, 30, 40];
 
-export const PixVsCardView: React.FC = () => {
+export const PixVsCardView: React.FC<PixVsCardViewProps> = ({ isDemo = false }) => {
   const initialDefaults = useMemo(() => createDefaultPixVsCardInput(), []);
 
   const [form, setForm] = useState<FormStrings>(() => buildInitialStrings(initialDefaults));
@@ -129,6 +134,7 @@ export const PixVsCardView: React.FC = () => {
   const [pointsEnabled, setPointsEnabled] = useState<boolean>(initialDefaults.points.enabled);
 
   const handleOriginalPriceChange = (raw: string) => {
+    if (isDemo || !canEditData()) return;
     const parsedOriginal = parseLocaleNumber(raw);
     setForm((prev) => {
       const next: FormStrings = { ...prev, originalPrice: raw };
@@ -159,6 +165,7 @@ export const PixVsCardView: React.FC = () => {
   };
 
   const handlePixPriceChange = (raw: string) => {
+    if (isDemo || !canEditData()) return;
     setPixInputMode('price');
     const parsedPix = parseLocaleNumber(raw);
     setForm((prev) => {
@@ -173,6 +180,7 @@ export const PixVsCardView: React.FC = () => {
   };
 
   const handlePixDiscountChange = (raw: string) => {
+    if (isDemo || !canEditData()) return;
     setPixInputMode('discount');
     const parsedDisc = parseLocaleNumber(raw);
     setForm((prev) => {
@@ -187,6 +195,7 @@ export const PixVsCardView: React.FC = () => {
   };
 
   const handleInstallmentsCountChange = (raw: string) => {
+    if (isDemo || !canEditData()) return;
     const parsedCount = parseLocaleNumber(raw);
     setForm((prev) => {
       const next: FormStrings = { ...prev, installmentsCount: raw };
@@ -206,11 +215,13 @@ export const PixVsCardView: React.FC = () => {
   };
 
   const handleInstallmentAmountChange = (raw: string) => {
+    if (isDemo || !canEditData()) return;
     setInstallmentManuallyEdited(true);
     setForm((prev) => ({ ...prev, installmentAmount: raw }));
   };
 
   const handleSplitWithoutInterest = () => {
+    if (isDemo || !canEditData()) return;
     const orig = parseLocaleNumber(form.originalPrice);
     const count = Math.trunc(parseLocaleNumber(form.installmentsCount));
     if (Number.isFinite(orig) && orig > 0 && Number.isFinite(count) && count >= 1) {
@@ -223,6 +234,7 @@ export const PixVsCardView: React.FC = () => {
   };
 
   const handleInvestmentTypeChange = (nextType: InvestmentProductType) => {
+    if (isDemo || !canEditData()) return;
     setInvestmentType(nextType);
     if (nextType === 'poupanca') {
       setRateReference('custom');
@@ -236,6 +248,7 @@ export const PixVsCardView: React.FC = () => {
   };
 
   const handleReset = () => {
+    if (isDemo || !canEditData()) return;
     const fresh = createDefaultPixVsCardInput();
     setForm(buildInitialStrings(fresh));
     setPixInputMode('discount');
@@ -249,6 +262,11 @@ export const PixVsCardView: React.FC = () => {
     setCashbackMode(fresh.cashback.mode);
     setCashbackBase(fresh.cashback.base);
     setPointsEnabled(fresh.points.enabled);
+  };
+
+  const updateFormField = <K extends keyof FormStrings>(field: K, value: FormStrings[K]) => {
+    if (isDemo || !canEditData()) return;
+    setForm((prev) => ({ ...prev, [field]: value }));
   };
 
   const engineInput = useMemo<PixVsCardInput>(() => {
@@ -398,10 +416,17 @@ export const PixVsCardView: React.FC = () => {
           <button
             type="button"
             onClick={handleReset}
-            className="min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#ffffff] border border-[#d6e2f5] hover:border-[#0b1c30] text-[#0b1c30] text-xs sm:text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            disabled={isDemo}
+            aria-disabled={isDemo}
+            title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+            className={`min-h-[44px] sm:min-h-0 sm:h-10 px-4 rounded-lg bg-[#ffffff] border border-[#d6e2f5] text-xs sm:text-sm font-medium flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+              isDemo
+                ? 'text-[#76777d] opacity-60 cursor-not-allowed'
+                : 'hover:border-[#0b1c30] text-[#0b1c30] cursor-pointer'
+            }`}
           >
             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-              restart_alt
+              {isDemo ? 'lock' : 'restart_alt'}
             </span>
             <span>Restaurar padrão</span>
           </button>
@@ -418,14 +443,28 @@ export const PixVsCardView: React.FC = () => {
             >
               <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#eff4ff]">
                 <div>
-                  <h2 id="pix-card-basic-heading" className="text-base font-bold text-[#0b1c30]">
-                    Dados da compra
+                  <h2 id="pix-card-basic-heading" className="text-base font-bold text-[#0b1c30] flex items-center gap-1.5">
+                    {isDemo && (
+                      <span className="material-symbols-outlined text-[16px] text-[#76777d]" aria-hidden="true">
+                        lock
+                      </span>
+                    )}
+                    <span>Dados da compra</span>
                   </h2>
                   <p className="text-xs text-[#45464d] mt-0.5">
-                    Preencha os 5 campos principais — o resultado atualiza automaticamente.
+                    {isDemo
+                      ? 'Simulação ilustrativa bloqueada para edição no modo demonstração.'
+                      : 'Preencha os 5 campos principais — o resultado atualiza automaticamente.'}
                   </p>
                 </div>
               </div>
+              <fieldset
+                disabled={isDemo}
+                title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+                className={`flex flex-col gap-4 border-0 p-0 m-0 min-w-0 ${
+                  isDemo ? 'opacity-70 [&_input]:cursor-not-allowed [&_button]:cursor-not-allowed' : ''
+                }`}
+              >
 
               {/* 1. Preço total da compra */}
               <div className="flex flex-col gap-1.5">
@@ -641,9 +680,8 @@ export const PixVsCardView: React.FC = () => {
                       type="text"
                       inputMode="numeric"
                       value={form.firstDueDays}
-                      onChange={(e) =>
-                        setForm((prev) => ({ ...prev, firstDueDays: e.target.value }))
-                      }
+                      readOnly={isDemo}
+                      onChange={(e) => updateFormField('firstDueDays', e.target.value)}
                       placeholder="30"
                       className={`w-full min-h-[44px] pl-3 pr-12 rounded-lg bg-[#f8f9ff] border text-sm font-mono tabular-nums text-[#0b1c30] focus:outline-none focus:bg-[#ffffff] focus:ring-2 focus:ring-[#006a61] ${
                         fieldErrorMap.firstDueDays ? 'border-[#ba1a1a]' : 'border-[#d6e2f5]'
@@ -658,9 +696,7 @@ export const PixVsCardView: React.FC = () => {
                       <button
                         key={days}
                         type="button"
-                        onClick={() =>
-                          setForm((prev) => ({ ...prev, firstDueDays: String(days) }))
-                        }
+                        onClick={() => updateFormField('firstDueDays', String(days))}
                         className={`min-h-[36px] px-2.5 rounded text-[11px] font-mono font-medium transition-colors cursor-pointer ${
                           form.firstDueDays.trim() === String(days)
                             ? 'bg-[#131b2e] text-[#ffffff]'
@@ -682,6 +718,7 @@ export const PixVsCardView: React.FC = () => {
                   </p>
                 )}
               </div>
+              </fieldset>
             </section>
 
             {/* Etapa 2: Personalizar cálculo (recolhida por padrão) */}
@@ -709,16 +746,26 @@ export const PixVsCardView: React.FC = () => {
               </button>
 
               {showAdvanced && (
-                <div
+                <fieldset
                   id="pvc-advanced-panel"
-                  className="px-5 sm:px-6 pb-6 pt-4 border-t border-[#eff4ff] flex flex-col gap-5"
+                  disabled={isDemo}
+                  title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+                  className={`px-5 sm:px-6 pb-6 pt-4 border-t border-[#eff4ff] border-x-0 border-b-0 m-0 min-w-0 flex flex-col gap-5 ${
+                    isDemo
+                      ? 'opacity-70 [&_input]:cursor-not-allowed [&_select]:cursor-not-allowed [&_button]:cursor-not-allowed'
+                      : ''
+                  }`}
                 >
                   {/* Disciplina de investimento */}
-                  <label className="flex items-start gap-3 p-3.5 rounded-lg bg-[#f8f9ff] border border-[#e5eeff] cursor-pointer">
+                  <label className={`flex items-start gap-3 p-3.5 rounded-lg bg-[#f8f9ff] border border-[#e5eeff] ${isDemo ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                     <input
                       type="checkbox"
                       checked={keepMoneyInvested}
-                      onChange={(e) => setKeepMoneyInvested(e.target.checked)}
+                      disabled={isDemo}
+                      onChange={(e) => {
+                        if (isDemo || !canEditData()) return;
+                        setKeepMoneyInvested(e.target.checked);
+                      }}
                       className="mt-0.5 w-4 h-4 rounded border-[#c6c6cd] text-[#006a61] focus:ring-[#006a61]"
                     />
                     <div className="text-xs leading-relaxed">
@@ -830,8 +877,14 @@ export const PixVsCardView: React.FC = () => {
                             <button
                               key={refOpt.id}
                               type="button"
-                              onClick={() => setRateReference(refOpt.id)}
-                              className={`min-h-[38px] px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                              disabled={isDemo}
+                              onClick={() => {
+                                if (isDemo || !canEditData()) return;
+                                setRateReference(refOpt.id);
+                              }}
+                              className={`min-h-[38px] px-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                                isDemo ? 'cursor-not-allowed' : 'cursor-pointer'
+                              } ${
                                 rateReference === refOpt.id
                                   ? 'bg-[#ffffff] text-[#0b1c30] shadow-xs'
                                   : 'text-[#45464d] hover:text-[#0b1c30]'
@@ -986,14 +1039,18 @@ export const PixVsCardView: React.FC = () => {
 
                   {/* Cashback */}
                   <div className="pt-4 border-t border-[#eff4ff] flex flex-col gap-3">
-                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <label className={`flex items-center justify-between gap-3 ${isDemo ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                       <span className="text-xs font-bold text-[#0b1c30]">
                         Incluir cashback no cartão
                       </span>
                       <input
                         type="checkbox"
                         checked={cashbackEnabled}
-                        onChange={(e) => setCashbackEnabled(e.target.checked)}
+                        disabled={isDemo}
+                        onChange={(e) => {
+                          if (isDemo || !canEditData()) return;
+                          setCashbackEnabled(e.target.checked);
+                        }}
                         className="w-4 h-4 rounded border-[#c6c6cd] text-[#006a61] focus:ring-[#006a61]"
                       />
                     </label>
@@ -1150,14 +1207,18 @@ export const PixVsCardView: React.FC = () => {
 
                   {/* Pontos / Milhas */}
                   <div className="pt-4 border-t border-[#eff4ff] flex flex-col gap-3">
-                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <label className={`flex items-center justify-between gap-3 ${isDemo ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                       <span className="text-xs font-bold text-[#0b1c30]">
                         Incluir pontos ou milhas
                       </span>
                       <input
                         type="checkbox"
                         checked={pointsEnabled}
-                        onChange={(e) => setPointsEnabled(e.target.checked)}
+                        disabled={isDemo}
+                        onChange={(e) => {
+                          if (isDemo || !canEditData()) return;
+                          setPointsEnabled(e.target.checked);
+                        }}
                         className="w-4 h-4 rounded border-[#c6c6cd] text-[#006a61] focus:ring-[#006a61]"
                       />
                     </label>
@@ -1273,7 +1334,7 @@ export const PixVsCardView: React.FC = () => {
                       </div>
                     )}
                   </div>
-                </div>
+                </fieldset>
               )}
             </section>
           </div>

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { DemoEnvironmentDataset, DemoFinancialMovement } from '../config/demoEnvironments';
 import { formatIsoDateBR } from '../utils/dates';
+import { DEMO_LOCKED_TOOLTIP } from '../services/demoPermissions';
 
 export interface DemoFinancialOverviewSectionProps {
   demoEnvironment: DemoEnvironmentDataset;
@@ -95,10 +96,12 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
         <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
           <button
             type="button"
-            onClick={() => onBlockedWrite('Cadastrar nova receita ou despesa')}
-            className="min-h-[40px] sm:h-9 px-3.5 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#0b1c30] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            disabled
+            aria-disabled="true"
+            title={DEMO_LOCKED_TOOLTIP}
+            className="min-h-[40px] sm:h-9 px-3.5 rounded-lg bg-[#eff4ff] text-[#76777d] opacity-60 text-xs font-semibold flex items-center gap-1.5 cursor-not-allowed"
           >
-            <span className="material-symbols-outlined text-[16px]">lock</span>
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">lock</span>
             <span>Nova movimentação</span>
           </button>
           <button
@@ -296,10 +299,13 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
               </div>
               <button
                 type="button"
-                onClick={() => onBlockedWrite('Adicionar nova receita')}
-                className="min-h-[38px] sm:h-8 px-3 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#45464d] text-[11px] font-semibold cursor-pointer shrink-0"
+                disabled
+                aria-disabled="true"
+                title={DEMO_LOCKED_TOOLTIP}
+                className="min-h-[38px] sm:h-8 px-3 rounded-lg bg-[#eff4ff] text-[#76777d] opacity-60 text-[11px] font-semibold inline-flex items-center gap-1 cursor-not-allowed shrink-0"
               >
-                + Receita
+                <span className="material-symbols-outlined text-[14px]" aria-hidden="true">lock</span>
+                <span>+ Receita</span>
               </button>
             </div>
 
@@ -361,12 +367,13 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
                             </button>
                             <button
                               type="button"
-                              onClick={() => onBlockedWrite(`Editar "${rev.description}"`)}
-                              title="Edição bloqueada na demonstração"
-                              aria-label={`Editar ${rev.description}`}
-                              className="w-9 h-9 sm:w-auto sm:h-auto sm:p-1.5 rounded-md flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] cursor-pointer"
+                              disabled
+                              aria-disabled="true"
+                              title={DEMO_LOCKED_TOOLTIP}
+                              aria-label={`Edição bloqueada: ${rev.description}`}
+                              className="w-9 h-9 sm:w-auto sm:h-auto sm:p-1.5 rounded-md flex items-center justify-center text-[#76777d] opacity-50 cursor-not-allowed"
                             >
-                              <span className="material-symbols-outlined text-[16px]">edit</span>
+                              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">lock</span>
                             </button>
                           </div>
                         </td>
@@ -397,10 +404,13 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
               </div>
               <button
                 type="button"
-                onClick={() => onBlockedWrite('Adicionar nova despesa')}
-                className="min-h-[38px] sm:h-8 px-3 rounded-lg bg-[#eff4ff] hover:bg-[#dce9ff] text-[#45464d] text-[11px] font-semibold cursor-pointer shrink-0"
+                disabled
+                aria-disabled="true"
+                title={DEMO_LOCKED_TOOLTIP}
+                className="min-h-[38px] sm:h-8 px-3 rounded-lg bg-[#eff4ff] text-[#76777d] opacity-60 text-[11px] font-semibold inline-flex items-center gap-1 cursor-not-allowed shrink-0"
               >
-                + Despesa
+                <span className="material-symbols-outlined text-[14px]" aria-hidden="true">lock</span>
+                <span>+ Despesa</span>
               </button>
             </div>
 
@@ -467,12 +477,13 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
                             </button>
                             <button
                               type="button"
-                              onClick={() => onBlockedWrite(`Excluir "${exp.description}"`)}
-                              title="Exclusão bloqueada na demonstração"
-                              aria-label={`Excluir ${exp.description}`}
-                              className="w-9 h-9 sm:w-auto sm:h-auto sm:p-1.5 rounded-md flex items-center justify-center text-[#76777d] hover:bg-[#eff4ff] cursor-pointer"
+                              disabled
+                              aria-disabled="true"
+                              title={DEMO_LOCKED_TOOLTIP}
+                              aria-label={`Exclusão bloqueada: ${exp.description}`}
+                              className="w-9 h-9 sm:w-auto sm:h-auto sm:p-1.5 rounded-md flex items-center justify-center text-[#76777d] opacity-50 cursor-not-allowed"
                             >
-                              <span className="material-symbols-outlined text-[16px]">delete</span>
+                              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">lock</span>
                             </button>
                           </div>
                         </td>
@@ -510,10 +521,13 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => onBlockedWrite(`Editar "${selectedMovement.description}"`)}
-              className="h-8 px-3 rounded-lg bg-[#ffffff] border border-[#dce9ff] text-xs font-semibold text-[#45464d] hover:text-[#0b1c30] cursor-pointer"
+              disabled
+              aria-disabled="true"
+              title={DEMO_LOCKED_TOOLTIP}
+              className="h-8 px-3 rounded-lg bg-[#ffffff] border border-[#dce9ff] text-xs font-semibold text-[#76777d] opacity-60 inline-flex items-center gap-1 cursor-not-allowed"
             >
-              Editar lançamento
+              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">lock</span>
+              <span>Editar lançamento</span>
             </button>
             <button
               type="button"
@@ -652,10 +666,13 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
               </div>
               <button
                 type="button"
-                onClick={() => onBlockedWrite('Cadastrar novo cliente')}
-                className="min-h-[38px] sm:h-8 px-3 rounded-lg bg-[#eff4ff] text-xs font-semibold text-[#45464d] hover:text-[#0b1c30] cursor-pointer"
+                disabled
+                aria-disabled="true"
+                title={DEMO_LOCKED_TOOLTIP}
+                className="min-h-[38px] sm:h-8 px-3 rounded-lg bg-[#eff4ff] text-xs font-semibold text-[#76777d] opacity-60 inline-flex items-center gap-1 cursor-not-allowed"
               >
-                + Cliente
+                <span className="material-symbols-outlined text-[14px]" aria-hidden="true">lock</span>
+                <span>+ Cliente</span>
               </button>
             </div>
 
@@ -770,10 +787,13 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
             </div>
             <button
               type="button"
-              onClick={() => onBlockedWrite('Criar ou editar meta financeira')}
-              className="h-8 px-3 rounded-lg bg-[#eff4ff] text-xs font-semibold text-[#45464d] hover:text-[#0b1c30] cursor-pointer"
+              disabled
+              aria-disabled="true"
+              title={DEMO_LOCKED_TOOLTIP}
+              className="h-8 px-3 rounded-lg bg-[#eff4ff] text-xs font-semibold text-[#76777d] opacity-60 inline-flex items-center gap-1 cursor-not-allowed"
             >
-              + Nova meta
+              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">lock</span>
+              <span>+ Nova meta</span>
             </button>
           </div>
 

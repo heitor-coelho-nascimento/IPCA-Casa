@@ -47,6 +47,14 @@ import {
 } from './server/billingService.js';
 import { TransactionalEmailService } from './server/emailService.js';
 import { ensureConfiguredCoupons } from './server/couponService.js';
+import {
+  SMART_IMPORT_MAX_FILES_PER_BATCH,
+  type SmartImportAiProvider,
+  type SmartImportFileInput,
+  applyAiCategorySuggestions,
+  processSmartImportBatch,
+} from './server/smartImportService.js';
+import type { BasketItem, PriceRecord } from './src/types/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -80,6 +88,7 @@ export interface ServerAppOptions {
   billingEnv?: NodeJS.ProcessEnv;
   staticDistDir?: string;
   tokenCacheTtlMs?: number;
+  smartImportAiProvider?: SmartImportAiProvider;
 }
 
 interface VerifiedBearerAccount {
@@ -495,6 +504,9 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
   // Payloads de webhook do Asaas podem incluir metadados de split/cartão/Pix maiores que 32kb
   app.use('/api/webhooks/asaas', express.json({ limit: '128kb' }));
 
+  // Payloads de importação de documentos (notas fiscais, extratos, contracheques em lote)
+  app.use('/api/smart-import', express.json({ limit: '24mb' }));
+
   // Limite estrito de tamanho para payloads JSON / URL-encoded nas demais rotas
   app.use(express.json({ limit: '32kb' }));
   app.use(express.urlencoded({ extended: false, limit: '32kb' }));
@@ -608,6 +620,24 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     },
   });
 
+  const smartImportLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: options.apiRateLimitMax ?? 25,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
+    handler: (req, res) => {
+      logSecurityAudit('rate_limit_smart_import', {
+        ip: maskSecurityIdentifier(req.ip),
+        path: req.path,
+      });
+      res.status(429).json({
+        code: 'RATE_LIMIT_EXCEEDED',
+        error: 'Muitas importações de documentos em sequência. Aguarde alguns minutos.',
+      });
+    },
+  });
+
   const enforceDistributedLimit = async (
     scope: string,
     subjectKey: string,
@@ -684,12 +714,34 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
   });
 
   // 1b. Endpoints públicos somente leitura da Demonstração (bloqueio estrito de escrita no backend)
+  app.use('/api', (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      return next();
+    }
+    if (req.path.startsWith('/webhooks/')) {
+      return next();
+    }
+    const demoHeader = String(req.headers['x-demo-mode'] || '').trim().toLowerCase();
+    const bodyIsDemo =
+      req.body && typeof req.body === 'object' && (req.body as Record<string, unknown>).isDemo === true;
+    if (demoHeader === 'true' || demoHeader === '1' || bodyIsDemo) {
+      res.setHeader('X-Demo-ReadOnly', 'true');
+      return res.status(403).json({
+        code: 'DEMO_READ_ONLY',
+        error:
+          'Este é um ambiente de demonstração. Operações de escrita estão bloqueadas no modo demonstrativo.',
+      });
+    }
+    return next();
+  });
+
   app.get('/api/demo/profiles', (_req, res) => {
     res.setHeader('X-Demo-ReadOnly', 'true');
     res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.status(200).json({
       readOnly: true,
-      notice: 'Você está visualizando dados fictícios. As informações não podem ser alteradas.',
+      notice:
+        'Você está utilizando a versão demonstrativa do IPCA-CASA. Os dados são ilustrativos e não podem ser alterados. Assine para desbloquear todos os recursos.',
       profiles: getDemoProfileCards(),
     });
   });
@@ -706,7 +758,8 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.status(200).json({
       readOnly: true,
-      notice: 'Você está visualizando dados fictícios. As informações não podem ser alteradas.',
+      notice:
+        'Você está utilizando a versão demonstrativa do IPCA-CASA. Os dados são ilustrativos e não podem ser alterados. Assine para desbloquear todos os recursos.',
       environment: getDemoEnvironment(rawKey),
     });
   });
@@ -953,6 +1006,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
         'priceHistory',
         'basketItems',
         'incomeHistory',
+        'importedDocuments',
         'strategies',
         'monthlyClosures',
         'consumptionGroups',
@@ -1353,6 +1407,179 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       code: 'METHOD_NOT_ALLOWED',
       error: 'Método não permitido. O endpoint de validação de saque aceita apenas requisições POST.',
     });
+  });
+
+  // ============================================
+  // 5. CENTRAL INTELIGENTE DE IMPORTAÇÃO DE DADOS REAIS (OCR + PARSERS)
+  //    - Requer Firebase Auth (Bearer token verificado)
+  //    - Bloqueio estrito para modo DEMO
+  //    - Sem retenção de documentos brutos (store: false na Gemini API)
+  // ============================================
+  app.post('/api/smart-import/extract', smartImportLimiter, async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (String(req.get('x-demo-mode') || '').toLowerCase() === 'true') {
+        return res.status(403).json({
+          code: 'DEMO_READ_ONLY',
+          error: 'O modo demonstração é somente visualização. Crie sua conta para importar documentos reais.',
+        });
+      }
+
+      const auth = await verifyAuth(req);
+      if (auth.ok === false) {
+        logSecurityAudit('smart_import_auth_failed', { path: req.path, code: auth.code });
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+
+      if (
+        !(await enforceDistributedLimit(
+          'smart_import_extract',
+          auth.user.uid,
+          options.apiRateLimitMax ?? 25,
+          15 * 60 * 1000,
+          res
+        ))
+      ) {
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        files?: unknown;
+        pastedShoppingList?: unknown;
+        existingItems?: unknown;
+        existingPrices?: unknown;
+      };
+
+      const rawFiles = Array.isArray(body.files) ? body.files : [];
+      const pastedShoppingList =
+        typeof body.pastedShoppingList === 'string' ? body.pastedShoppingList.slice(0, 60000) : '';
+
+      if (rawFiles.length === 0 && !pastedShoppingList.trim()) {
+        return res.status(400).json({
+          code: 'EMPTY_IMPORT_PAYLOAD',
+          error: 'Envie ao menos um documento (imagem, PDF, XML, OFX, CSV, Excel) ou cole uma lista de compras.',
+        });
+      }
+
+      if (rawFiles.length > SMART_IMPORT_MAX_FILES_PER_BATCH) {
+        return res.status(400).json({
+          code: 'TOO_MANY_FILES',
+          error: `Envie no máximo ${SMART_IMPORT_MAX_FILES_PER_BATCH} arquivos por lote.`,
+        });
+      }
+
+      const files: SmartImportFileInput[] = rawFiles
+        .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object'))
+        .map((f) => ({
+          fileName: typeof f.fileName === 'string' ? f.fileName : 'documento',
+          mimeType: typeof f.mimeType === 'string' ? f.mimeType : 'application/octet-stream',
+          base64Content: typeof f.base64Content === 'string' ? f.base64Content : '',
+          hint:
+            f.hint === 'produtos' || f.hint === 'despesas' || f.hint === 'salarios'
+              ? f.hint
+              : 'auto',
+        }));
+
+      const existingItems = Array.isArray(body.existingItems)
+        ? (body.existingItems.slice(0, 500) as BasketItem[])
+        : [];
+      const existingPrices = Array.isArray(body.existingPrices)
+        ? (body.existingPrices.slice(0, 1000) as PriceRecord[])
+        : [];
+
+      const result = await processSmartImportBatch({
+        files,
+        pastedShoppingList,
+        existingItems,
+        existingPrices,
+        aiProvider: options.smartImportAiProvider,
+      });
+
+      logSecurityAudit('smart_import_extract_completed', {
+        uid: maskSecurityIdentifier(auth.user.uid),
+        docs: result.documents.length,
+        products: result.products.length,
+        expenses: result.expenses.length,
+        salaries: result.salaries.length,
+      });
+
+      return res.status(200).json({ result });
+    } catch (err) {
+      const safeMsg =
+        err instanceof Error && err.message
+          ? err.message.slice(0, 220)
+          : 'Não foi possível processar os documentos enviados.';
+      console.error('[IPCA-Casa SmartImport Error]', safeMsg);
+      return res.status(400).json({
+        code: 'SMART_IMPORT_ERROR',
+        error: safeMsg,
+      });
+    }
+  });
+
+  app.post('/api/smart-import/suggest-categories', smartImportLimiter, async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (String(req.get('x-demo-mode') || '').toLowerCase() === 'true') {
+        return res.status(403).json({
+          code: 'DEMO_READ_ONLY',
+          error: 'O modo demonstração é somente visualização.',
+        });
+      }
+
+      const auth = await verifyAuth(req);
+      if (auth.ok === false) {
+        logSecurityAudit('smart_import_auth_failed', { path: req.path, code: auth.code });
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+
+      if (
+        !(await enforceDistributedLimit(
+          'smart_import_suggest',
+          auth.user.uid,
+          options.apiRateLimitMax ?? 25,
+          15 * 60 * 1000,
+          res
+        ))
+      ) {
+        return;
+      }
+
+      const body = (req.body || {}) as { expenses?: unknown };
+      if (!Array.isArray(body.expenses) || body.expenses.length === 0) {
+        return res.status(400).json({
+          code: 'EMPTY_EXPENSES',
+          error: 'Envie ao menos uma despesa para sugestão de categoria.',
+        });
+      }
+
+      const sanitizedExpenses = body.expenses
+        .slice(0, 60)
+        .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+        .map((e) => ({
+          id: String(e.id || '').slice(0, 80),
+          description: String(e.description || '').slice(0, 180),
+          amount: typeof e.amount === 'number' && Number.isFinite(e.amount) ? e.amount : null,
+          institution: typeof e.institution === 'string' ? e.institution.slice(0, 120) : undefined,
+        }))
+        .filter((e) => e.id && e.description);
+
+      const suggestions = await applyAiCategorySuggestions({
+        expenses: sanitizedExpenses,
+        aiProvider: options.smartImportAiProvider,
+      });
+
+      return res.status(200).json({ suggestions });
+    } catch (err) {
+      const safeMsg =
+        err instanceof Error && err.message
+          ? err.message.slice(0, 220)
+          : 'Não foi possível sugerir categorias com IA no momento.';
+      return res.status(502).json({
+        code: 'SMART_IMPORT_SUGGEST_ERROR',
+        error: safeMsg,
+      });
+    }
   });
 
   // Fallback explícito para rotas /api inexistentes

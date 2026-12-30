@@ -10,6 +10,7 @@ import {
   parseCsvForPreview,
 } from '../utils/csvImport';
 import { sanitizeCsvCell } from '../utils/safeUrl';
+import { canWriteData } from '../services/demoPermissions';
 
 const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
 const MAX_JSON_IMPORT_ITEMS = 2000;
@@ -75,7 +76,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, importing, onClose]);
 
-  if (!isOpen) return null;
+  if (!isOpen || !canWriteData()) return null;
 
   const targetProfileId = activeProfileId || items[0]?.profileId || 'profile-clean-slate';
   const isBiz = profileMode === 'negocio';
@@ -83,6 +84,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
 
   // Exportar CSV formatado para planilhas em Português do Brasil (separador ponto e vírgula)
   const handleExportCSV = () => {
+    if (!canWriteData()) return;
     const headers = [
       'ID',
       'Produto ou Serviço',
@@ -129,6 +131,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
 
   // Exportar Backup JSON
   const handleExportJSON = () => {
+    if (!canWriteData()) return;
     const scopedItems = items.map((item) => ({
       ...item,
       profileMode: item.profileMode || profileMode,
@@ -335,7 +338,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({
   };
 
   const handleConfirmImport = async () => {
-    if (importing) return;
+    if (!canWriteData() || importing) return;
 
     let itemsToImport: BasketItem[] = [];
     if (csvPreview) {

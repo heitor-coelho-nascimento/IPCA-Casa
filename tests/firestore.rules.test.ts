@@ -88,7 +88,7 @@ describe('Segurança Firestore, Blueprint e Guardrails Anti-Dirty-Dozen (IPCA-Ca
 
   it('Impõe Query Enforcer (sem get/exists em allow list) e integridade referencial nas subcoleções', () => {
     const listRules = RULES_TEXT.match(/allow list:[^\n]+/g) || [];
-    expect(listRules.length).toBe(15);
+    expect(listRules.length).toBe(16);
     for (const rule of listRules) {
       if (!rule.includes('if false;')) {
         expect(rule).toContain('isOwner(userId)');

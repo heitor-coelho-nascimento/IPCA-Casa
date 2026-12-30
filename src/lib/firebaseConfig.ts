@@ -37,6 +37,11 @@ export const BLUEPRINT_LIMITS = {
   SUPPLIERS_LIST_MAX: 40,
   CATEGORIES_LIST_MAX: 40,
   DRAFT_ITEMS_LIST_MAX: 60,
+  BRAND_MAX: 100,
+  DOC_FILENAME_MAX: 180,
+  DOC_MIME_MAX: 100,
+  DOC_HASH_MAX: 128,
+  DOC_TYPE_MAX: 48,
 } as const;
 
 export function isFirebaseConfigured(): boolean {

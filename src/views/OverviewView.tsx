@@ -17,6 +17,7 @@ import { formatDateRangeLabel, formatIsoDateBR, parseIsoDateToLocalTimestamp } f
 import { getProfileModeCopy } from '../utils/profileMode';
 import type { DemoEnvironmentDataset } from '../config/demoEnvironments';
 import { DemoFinancialOverviewSection } from '../components/DemoFinancialOverviewSection';
+import { DEMO_LOCKED_TOOLTIP, canEditData } from '../services/demoPermissions';
 
 interface OverviewViewProps {
   summary: EconomicCalculationSummary;
@@ -364,7 +365,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   );
 
   const handleThresholdSelect = async (nextThreshold: number) => {
-    if (isDemo) {
+    if (isDemo || !canEditData()) {
       onDemoWriteBlocked?.('Alterar limite de alerta de variação de preço');
       return;
     }
@@ -417,19 +418,43 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           {/* Ações Rápidas */}
           <div className="flex items-center gap-2 flex-wrap">
             <button
-              onClick={onOpenNewItem}
-              className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
+              onClick={() => {
+                if (isDemo || !canEditData()) return;
+                onOpenNewItem();
+              }}
+              disabled={isDemo}
+              aria-disabled={isDemo}
+              title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+              className={`min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm ${
+                isDemo
+                  ? 'bg-[#eff4ff] text-[#76777d] opacity-60 cursor-not-allowed'
+                  : 'bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] cursor-pointer'
+              }`}
               type="button"
             >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">receipt_long</span>
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                {isDemo ? 'lock' : 'receipt_long'}
+              </span>
               <span>Cadastrar Item</span>
             </button>
             <button
-              onClick={onOpenQuickPrice}
-              className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
+              onClick={() => {
+                if (isDemo || !canEditData()) return;
+                onOpenQuickPrice();
+              }}
+              disabled={isDemo}
+              aria-disabled={isDemo}
+              title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+              className={`min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm ${
+                isDemo
+                  ? 'bg-[#eff4ff] text-[#76777d] opacity-60 cursor-not-allowed'
+                  : 'bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] cursor-pointer'
+              }`}
               type="button"
             >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">edit_calendar</span>
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                {isDemo ? 'lock' : 'edit_calendar'}
+              </span>
               <span>Atualizar Preço</span>
             </button>
             <button
@@ -437,8 +462,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               className="min-h-[44px] sm:min-h-0 sm:h-10 px-3.5 sm:px-4 rounded-lg bg-[#eff4ff] hover:bg-[#e5eeff] text-[#0b1c30] text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors shadow-sm cursor-pointer"
               type="button"
             >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
-              <span>Exportar Resumo</span>
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                {isDemo ? 'description' : 'download'}
+              </span>
+              <span>{isDemo ? 'Ver Relatórios' : 'Exportar Resumo'}</span>
             </button>
             <button
               onClick={() => onNavigateTab('impacto-no-bolso')}
@@ -494,10 +521,22 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <div className="flex flex-col sm:flex-row lg:flex-col gap-3 shrink-0">
                 <button
                   type="button"
-                  onClick={onOpenNewItem}
-                  className="h-11 px-6 rounded-xl bg-[#ffffff] text-[#0b1c30] hover:bg-[#eff4ff] text-xs font-mono font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={isDemo}
+                  aria-disabled={isDemo}
+                  title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+                  onClick={() => {
+                    if (isDemo || !canEditData()) return;
+                    onOpenNewItem();
+                  }}
+                  className={`h-11 px-6 rounded-xl text-xs font-mono font-bold transition-all shadow-md flex items-center justify-center gap-2 ${
+                    isDemo
+                      ? 'bg-[#ffffff]/70 text-[#76777d] opacity-60 cursor-not-allowed'
+                      : 'bg-[#ffffff] text-[#0b1c30] hover:bg-[#eff4ff] cursor-pointer'
+                  }`}
                 >
-                  <span className="material-symbols-outlined text-[18px]">add</span>
+                  <span className="material-symbols-outlined text-[18px]">
+                    {isDemo ? 'lock' : 'add'}
+                  </span>
                   <span>Cadastrar Primeiro Item</span>
                 </button>
                 <button
@@ -1398,15 +1437,32 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               {/* Limite configurável para alertas comparáveis */}
               <div className="mt-3 p-2.5 rounded-lg bg-[#eff4ff] flex flex-col gap-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[#45464d] font-medium">Avisar quando subir acima de:</span>
+                  <span className="text-[#45464d] font-medium flex items-center gap-1">
+                    {isDemo && (
+                      <span className="material-symbols-outlined text-[14px] text-[#76777d]" aria-hidden="true">
+                        lock
+                      </span>
+                    )}
+                    <span>Avisar quando subir acima de:</span>
+                  </span>
                   <div className="flex items-center gap-1">
                     <input
                       type="number"
                       min={1}
                       max={100}
                       value={localThreshold}
-                      onChange={(e) => handleThresholdSelect(parseFloat(e.target.value) || 10)}
-                      className="w-14 h-7 px-2 rounded border border-[#c6c6cd] bg-[#ffffff] font-mono text-xs text-right focus:outline-none focus:border-[#000000]"
+                      disabled={isDemo}
+                      readOnly={isDemo}
+                      title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+                      onChange={(e) => {
+                        if (isDemo || !canEditData()) return;
+                        handleThresholdSelect(parseFloat(e.target.value) || 10);
+                      }}
+                      className={`w-14 h-7 px-2 rounded border border-[#c6c6cd] font-mono text-xs text-right focus:outline-none focus:border-[#000000] ${
+                        isDemo
+                          ? 'bg-[#e5eeff] text-[#76777d] opacity-60 cursor-not-allowed'
+                          : 'bg-[#ffffff]'
+                      }`}
                     />
                     <span className="font-mono text-[#45464d]">%</span>
                   </div>
@@ -1416,11 +1472,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     <button
                       key={preset}
                       type="button"
-                      onClick={() => handleThresholdSelect(preset)}
-                      className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold cursor-pointer transition-colors ${
-                        localThreshold === preset
-                          ? 'bg-[#000000] text-[#ffffff]'
-                          : 'bg-[#ffffff] text-[#45464d] hover:bg-[#dce9ff]'
+                      disabled={isDemo}
+                      aria-disabled={isDemo}
+                      title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+                      onClick={() => {
+                        if (isDemo || !canEditData()) return;
+                        handleThresholdSelect(preset);
+                      }}
+                      className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold transition-colors ${
+                        isDemo
+                          ? 'opacity-60 cursor-not-allowed bg-[#ffffff] text-[#76777d]'
+                          : localThreshold === preset
+                          ? 'bg-[#000000] text-[#ffffff] cursor-pointer'
+                          : 'bg-[#ffffff] text-[#45464d] hover:bg-[#dce9ff] cursor-pointer'
                       }`}
                     >
                       +{preset}%

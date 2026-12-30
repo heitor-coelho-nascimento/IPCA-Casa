@@ -24,6 +24,7 @@ import {
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
 import { extractAuthProvider } from '../lib/firebaseAuthOnly';
 import { BLUEPRINT_LIMITS, sanitizeFirestoreId } from '../lib/firebaseConfig';
+import { assertCanWriteData } from './demoPermissions';
 import type {
   AccountingType,
   BasketItem,
@@ -38,6 +39,7 @@ import type {
   EstudanteQuestionnaireAnswers,
   ExpenseNature,
   FamilyProfile,
+  ImportedDocumentRecord,
   IncomePredictability,
   IncomeRecord,
   IncomeRole,
@@ -55,6 +57,7 @@ import type {
   QuestionnaireDataPayload,
   QuestionnaireItemEntry,
   RecurrenceType,
+  SmartImportDocumentType,
   StrategyStatus,
   SubstitutePlanA,
   SurplusFrequency,
@@ -1057,6 +1060,9 @@ export function buildBasketItemWritePayload(
 
   const itemMode = sanitizeProfileMode(item.profileMode);
   if (itemMode) mutable.profileMode = itemMode;
+  if (typeof item.brand === 'string' && item.brand.trim()) {
+    mutable.brand = clampString(item.brand, BLUEPRINT_LIMITS.BRAND_MAX);
+  }
   if (typeof item.description === 'string') {
     mutable.description = item.description.trim().slice(0, BLUEPRINT_LIMITS.ITEM_DESC_MAX);
   }
@@ -1129,6 +1135,7 @@ export function buildPriceRecordWritePayload(
     source?: string;
     origin?: string;
     region?: string;
+    brand?: string;
     supplierName?: string;
     packageSize?: number;
     packageUnit?: string;
@@ -1162,6 +1169,9 @@ export function buildPriceRecordWritePayload(
   }
   if (typeof record.region === 'string') {
     mutable.region = clampString(record.region, BLUEPRINT_LIMITS.REGION_MAX);
+  }
+  if (typeof record.brand === 'string' && record.brand.trim()) {
+    mutable.brand = clampString(record.brand, BLUEPRINT_LIMITS.BRAND_MAX);
   }
   if (typeof record.supplierName === 'string' && record.supplierName.trim()) {
     mutable.supplierName = clampString(record.supplierName, BLUEPRINT_LIMITS.SUPPLIER_NAME_MAX);
@@ -1515,6 +1525,7 @@ export class FirestoreService {
   static async ensureUserBootstrapped(
     firebaseUser: User
   ): Promise<{ user: UserAccount; isNewUser: boolean }> {
+    assertCanWriteData('Inicializar conta no Firestore');
     const uid = sanitizeFirestoreId(firebaseUser.uid, 'usr');
     const normalizedEmail = (firebaseUser.email || '').trim().toLowerCase();
     const emailVerified = Boolean(firebaseUser.emailVerified);
@@ -1916,6 +1927,7 @@ export class FirestoreService {
               expenseNature: sanitizeExpenseNature(raw.expenseNature),
               recurrenceType: sanitizeRecurrenceType(raw.recurrenceType),
               accountingType: sanitizeAccountingType(raw.accountingType),
+              brand: typeof raw.brand === 'string' ? raw.brand : undefined,
               supplierName: typeof raw.supplierName === 'string' ? raw.supplierName : undefined,
               paidDirectly: typeof raw.paidDirectly === 'boolean' ? raw.paidDirectly : undefined,
               comparabilityBroken:
@@ -2065,6 +2077,7 @@ export class FirestoreService {
                 source: typeof raw.source === 'string' ? raw.source : undefined,
                 origin: typeof raw.origin === 'string' ? raw.origin : undefined,
                 region: typeof raw.region === 'string' ? raw.region : undefined,
+                brand: typeof raw.brand === 'string' ? raw.brand : undefined,
                 supplierName: typeof raw.supplierName === 'string' ? raw.supplierName : undefined,
                 packageSize: typeof raw.packageSize === 'number' ? raw.packageSize : undefined,
                 packageUnit: typeof raw.packageUnit === 'string' ? raw.packageUnit : undefined,
@@ -2302,6 +2315,7 @@ export class FirestoreService {
   }
 
   static async saveProfile(userId: string, profile: FamilyProfile): Promise<void> {
+    assertCanWriteData('Salvar perfil no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const profileId = sanitizeFirestoreId(profile.id, 'prof');
@@ -2322,6 +2336,7 @@ export class FirestoreService {
   }
 
   static async saveMonthlyClosure(userId: string, closure: MonthlyClosure): Promise<void> {
+    assertCanWriteData('Salvar fechamento mensal no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const profileId = sanitizeFirestoreId(closure.profileId, 'prof');
@@ -2350,6 +2365,7 @@ export class FirestoreService {
   }
 
   static async deleteMonthlyClosure(userId: string, closureId: string): Promise<void> {
+    assertCanWriteData('Excluir fechamento mensal no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanId = sanitizeFirestoreId(closureId, 'cls');
@@ -2362,6 +2378,7 @@ export class FirestoreService {
   }
 
   static async deleteProfile(userId: string, profileId: string): Promise<void> {
+    assertCanWriteData('Excluir perfil no Firestore');
     if (!db) return;
     const firestore = db;
     const uid = sanitizeFirestoreId(userId, 'usr');
@@ -2406,6 +2423,7 @@ export class FirestoreService {
   }
 
   static async deleteAllUserFinancialData(userId: string, defaultProfileName?: string): Promise<void> {
+    assertCanWriteData('Apagar dados financeiros no Firestore');
     if (!db) return;
     const firestore = db;
     const uid = sanitizeFirestoreId(userId, 'usr');
@@ -2466,6 +2484,7 @@ export class FirestoreService {
   }
 
   static async resyncBasketItemPriceFromHistory(userId: string, itemId: string): Promise<void> {
+    assertCanWriteData('Ressincronizar preço no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanItemId = sanitizeFirestoreId(itemId, 'item');
@@ -2521,6 +2540,7 @@ export class FirestoreService {
     item: BasketItem,
     recordInitialPrice = true
   ): Promise<void> {
+    assertCanWriteData('Salvar item da cesta no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const itemId = sanitizeFirestoreId(item.id, 'item');
@@ -2580,6 +2600,7 @@ export class FirestoreService {
   }
 
   static async archiveBasketItem(userId: string, itemId: string): Promise<void> {
+    assertCanWriteData('Arquivar/excluir item da cesta no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanItemId = sanitizeFirestoreId(itemId, 'item');
@@ -2616,6 +2637,7 @@ export class FirestoreService {
     },
     resyncItem = true
   ): Promise<void> {
+    assertCanWriteData('Adicionar registro de preço no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const priceId = sanitizeFirestoreId(record.id, 'price');
@@ -2639,6 +2661,7 @@ export class FirestoreService {
     priceId: string,
     updated: Partial<PriceRecord>
   ): Promise<void> {
+    assertCanWriteData('Atualizar registro de preço no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanPriceId = sanitizeFirestoreId(priceId, 'price');
@@ -2705,6 +2728,7 @@ export class FirestoreService {
   }
 
   static async deletePriceRecord(userId: string, priceId: string): Promise<void> {
+    assertCanWriteData('Excluir registro de preço no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanPriceId = sanitizeFirestoreId(priceId, 'price');
@@ -2728,6 +2752,7 @@ export class FirestoreService {
     userId: string,
     record: Omit<IncomeRecord, 'id'> & { id?: string }
   ): Promise<void> {
+    assertCanWriteData('Adicionar registro de renda no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const incomeId = sanitizeFirestoreId(record.id, 'inc');
@@ -2745,6 +2770,7 @@ export class FirestoreService {
     incomeId: string,
     updated: Partial<IncomeRecord>
   ): Promise<void> {
+    assertCanWriteData('Atualizar registro de renda no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanId = sanitizeFirestoreId(incomeId, 'inc');
@@ -2816,6 +2842,7 @@ export class FirestoreService {
   }
 
   static async deleteIncomeRecord(userId: string, incomeId: string): Promise<void> {
+    assertCanWriteData('Excluir registro de renda no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanId = sanitizeFirestoreId(incomeId, 'inc');
@@ -2846,6 +2873,7 @@ export class FirestoreService {
       profileMode?: ProfileMode;
     }
   ): Promise<void> {
+    assertCanWriteData('Salvar faixa de renda no Firestore');
     if (!db) return;
     const firestore = db;
     const uid = sanitizeFirestoreId(userId, 'usr');
@@ -2910,6 +2938,7 @@ export class FirestoreService {
   }
 
   static async saveConsumptionGroup(userId: string, group: ConsumptionGroup): Promise<void> {
+    assertCanWriteData('Salvar categoria de consumo no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const groupId = sanitizeFirestoreId(group.id, 'grp');
@@ -2954,6 +2983,7 @@ export class FirestoreService {
   }
 
   static async deleteConsumptionGroup(userId: string, groupId: string): Promise<void> {
+    assertCanWriteData('Excluir categoria de consumo no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanId = sanitizeFirestoreId(groupId, 'grp');
@@ -2966,6 +2996,7 @@ export class FirestoreService {
   }
 
   static async saveStrategyPlanA(userId: string, plan: SubstitutePlanA): Promise<void> {
+    assertCanWriteData('Salvar estratégia Plano A no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const strategyId = sanitizeFirestoreId(plan.id, 'sub');
@@ -2986,6 +3017,7 @@ export class FirestoreService {
   }
 
   static async saveStrategyPlanB(userId: string, plan: EfficiencyPlanB): Promise<void> {
+    assertCanWriteData('Salvar meta Plano B no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const strategyId = sanitizeFirestoreId(plan.id, 'eff');
@@ -3006,6 +3038,7 @@ export class FirestoreService {
   }
 
   static async saveStrategyPlanC(userId: string, plan: OpportunityPlanC): Promise<void> {
+    assertCanWriteData('Salvar alocação Plano C no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const profileId = sanitizeFirestoreId(plan.profileId, 'prof');
@@ -3031,6 +3064,7 @@ export class FirestoreService {
   }
 
   static async deleteStrategy(userId: string, strategyId: string): Promise<void> {
+    assertCanWriteData('Excluir estratégia no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanId = sanitizeFirestoreId(strategyId, 'str');
@@ -3047,6 +3081,7 @@ export class FirestoreService {
     bundle: LegacyLocalBundle,
     fallbackProfileId: string
   ): Promise<void> {
+    assertCanWriteData('Migrar dados legados para o Firestore');
     if (!db) {
       throw new Error('Cloud Firestore não está configurado para migração.');
     }
@@ -3243,6 +3278,7 @@ export class FirestoreService {
   }
 
   static async saveQuestionnaireDraft(userId: string, profile: FamilyProfile): Promise<void> {
+    assertCanWriteData('Salvar rascunho de questionário no Firestore');
     await this.saveProfile(userId, profile);
   }
 
@@ -3255,7 +3291,9 @@ export class FirestoreService {
     consumptionGroups?: ConsumptionGroup[];
     items: BasketItem[];
     priceRecords?: PriceRecord[];
+    importedDocuments?: ImportedDocumentRecord[];
   }): Promise<void> {
+    assertCanWriteData('Salvar dados de onboarding no Firestore');
     const { userId, profile } = params;
     await this.saveProfile(userId, profile);
 
@@ -3323,12 +3361,163 @@ export class FirestoreService {
         }
       }
     }
+
+    if (params.importedDocuments && params.importedDocuments.length > 0) {
+      await Promise.all(
+        params.importedDocuments.map((docRec) =>
+          this.saveImportedDocument(userId, { ...docRec, profileId: profile.id })
+        )
+      );
+    }
+  }
+
+  static async saveImportedDocument(
+    userId: string,
+    record: ImportedDocumentRecord
+  ): Promise<void> {
+    assertCanWriteData('Salvar metadados de documento importado no Firestore');
+    if (!db) return;
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const docId = sanitizeFirestoreId(record.id, 'doc');
+    const profileId = sanitizeFirestoreId(record.profileId, 'prof');
+    const path = `users/${uid}/importedDocuments/${docId}`;
+
+    const payload: Record<string, unknown> = {
+      id: docId,
+      userId: uid,
+      profileId,
+      fileName: clampString(record.fileName, BLUEPRINT_LIMITS.DOC_FILENAME_MAX, 'documento'),
+      mimeType: clampString(record.mimeType, BLUEPRINT_LIMITS.DOC_MIME_MAX, 'application/octet-stream'),
+      sizeBytes: Math.max(0, Math.round(nonNegativeNumber(record.sizeBytes, 0))),
+      fileHash: clampString(record.fileHash, BLUEPRINT_LIMITS.DOC_HASH_MAX, 'hash'),
+      documentType: clampString(record.documentType, BLUEPRINT_LIMITS.DOC_TYPE_MAX, 'desconhecido'),
+      extractedProductsCount: Math.max(0, Math.round(nonNegativeNumber(record.extractedProductsCount, 0))),
+      extractedExpensesCount: Math.max(0, Math.round(nonNegativeNumber(record.extractedExpensesCount, 0))),
+      extractedSalariesCount: Math.max(0, Math.round(nonNegativeNumber(record.extractedSalariesCount, 0))),
+      linkedItemIds: sanitizeStringArray(record.linkedItemIds, 200, BLUEPRINT_LIMITS.ID_MAX),
+      linkedPriceIds: sanitizeStringArray(record.linkedPriceIds, 200, BLUEPRINT_LIMITS.ID_MAX),
+      linkedIncomeIds: sanitizeStringArray(record.linkedIncomeIds, 50, BLUEPRINT_LIMITS.ID_MAX),
+      importedAt: clampString(record.importedAt || new Date().toISOString(), BLUEPRINT_LIMITS.VERSION_MAX),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (typeof record.establishmentOrInstitution === 'string' && record.establishmentOrInstitution.trim()) {
+      payload.establishmentOrInstitution = clampString(
+        record.establishmentOrInstitution,
+        BLUEPRINT_LIMITS.SUPPLIER_NAME_MAX
+      );
+    }
+    if (typeof record.documentDate === 'string' && record.documentDate.trim()) {
+      payload.documentDate = clampString(record.documentDate, BLUEPRINT_LIMITS.DATE_MAX);
+    }
+
+    try {
+      await setDoc(doc(db, path), payload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  static async listImportedDocuments(userId: string): Promise<ImportedDocumentRecord[]> {
+    if (!db) return [];
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const path = `users/${uid}/importedDocuments`;
+    try {
+      const snap = await getDocs(
+        query(collection(db, path), where('userId', '==', uid), limit(200))
+      );
+      return snap.docs
+        .map((d) => {
+          const raw = d.data();
+          return {
+            id: String(raw.id || d.id),
+            userId: String(raw.userId || uid),
+            profileId: String(raw.profileId || ''),
+            fileName: String(raw.fileName || 'documento'),
+            mimeType: String(raw.mimeType || 'application/octet-stream'),
+            sizeBytes: finiteNumber(raw.sizeBytes, 0),
+            fileHash: String(raw.fileHash || ''),
+            documentType: String(raw.documentType || 'desconhecido') as SmartImportDocumentType,
+            establishmentOrInstitution:
+              typeof raw.establishmentOrInstitution === 'string'
+                ? raw.establishmentOrInstitution
+                : undefined,
+            documentDate: typeof raw.documentDate === 'string' ? raw.documentDate : undefined,
+            extractedProductsCount: finiteNumber(raw.extractedProductsCount, 0),
+            extractedExpensesCount: finiteNumber(raw.extractedExpensesCount, 0),
+            extractedSalariesCount: finiteNumber(raw.extractedSalariesCount, 0),
+            linkedItemIds: Array.isArray(raw.linkedItemIds)
+              ? raw.linkedItemIds.map((x) => String(x))
+              : [],
+            linkedPriceIds: Array.isArray(raw.linkedPriceIds)
+              ? raw.linkedPriceIds.map((x) => String(x))
+              : [],
+            linkedIncomeIds: Array.isArray(raw.linkedIncomeIds)
+              ? raw.linkedIncomeIds.map((x) => String(x))
+              : [],
+            importedAt: String(raw.importedAt || timestampToIso(raw.createdAt)),
+            createdAt: timestampToIso(raw.createdAt),
+            updatedAt: timestampToIso(raw.updatedAt),
+          };
+        })
+        .sort((a, b) => b.importedAt.localeCompare(a.importedAt));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  }
+
+  static async deleteImportedDocument(
+    userId: string,
+    docId: string,
+    deleteLinkedRecords = false
+  ): Promise<void> {
+    assertCanWriteData('Excluir documento importado no Firestore');
+    if (!db) return;
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const cleanDocId = sanitizeFirestoreId(docId, 'doc');
+    const docPath = `users/${uid}/importedDocuments/${cleanDocId}`;
+
+    try {
+      const docRef = doc(db, docPath);
+      const snap = await getDoc(docRef);
+      const raw = snap.exists() ? snap.data() : null;
+
+      if (deleteLinkedRecords && raw) {
+        const linkedItemIds = Array.isArray(raw.linkedItemIds)
+          ? raw.linkedItemIds.map((x) => sanitizeFirestoreId(String(x), 'item'))
+          : [];
+        const linkedPriceIds = Array.isArray(raw.linkedPriceIds)
+          ? raw.linkedPriceIds.map((x) => sanitizeFirestoreId(String(x), 'price'))
+          : [];
+        const linkedIncomeIds = Array.isArray(raw.linkedIncomeIds)
+          ? raw.linkedIncomeIds.map((x) => sanitizeFirestoreId(String(x), 'inc'))
+          : [];
+
+        await Promise.all([
+          ...linkedPriceIds.map((pid) =>
+            deleteDoc(doc(db!, `users/${uid}/priceHistory/${pid}`)).catch(() => undefined)
+          ),
+          ...linkedItemIds.map((iid) =>
+            deleteDoc(doc(db!, `users/${uid}/basketItems/${iid}`)).catch(() => undefined)
+          ),
+          ...linkedIncomeIds.map((rid) =>
+            deleteDoc(doc(db!, `users/${uid}/incomeHistory/${rid}`)).catch(() => undefined)
+          ),
+        ]);
+      }
+
+      await deleteDoc(docRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
   }
 
   static async recordConsent(
     userId: string,
     record: Omit<ConsentRecord, 'userId' | 'createdAt' | 'updatedAt'>
   ): Promise<void> {
+    assertCanWriteData('Registrar consentimento no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const recordId = sanitizeFirestoreId(record.id, 'consent');
@@ -3395,6 +3584,7 @@ export class FirestoreService {
       acceptedAt?: string;
     }
   ): Promise<TermsAcceptanceRecord | null> {
+    assertCanWriteData('Registrar aceite de termos no Firestore');
     if (!db) return null;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const acceptanceId = sanitizeFirestoreId(`terms_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, 'terms');
@@ -3500,6 +3690,7 @@ export class FirestoreService {
       details: string;
     }
   ): Promise<PrivacyRequestRecord | null> {
+    assertCanWriteData('Criar solicitação LGPD no Firestore');
     if (!db) return null;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const requestId = sanitizeFirestoreId(`req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, 'req');
@@ -3559,6 +3750,7 @@ export class FirestoreService {
   }
 
   static async cancelPrivacyRequest(userId: string, requestId: string): Promise<void> {
+    assertCanWriteData('Cancelar solicitação LGPD no Firestore');
     if (!db) return;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanId = sanitizeFirestoreId(requestId, 'req');
@@ -3608,6 +3800,7 @@ export class FirestoreService {
       basketItems,
       priceHistory,
       incomeHistory,
+      importedDocuments,
       strategies,
       monthlyClosures,
       consentRecords,
@@ -3621,6 +3814,7 @@ export class FirestoreService {
       safeDocs('basketItems'),
       safeDocs('priceHistory'),
       safeDocs('incomeHistory'),
+      safeDocs('importedDocuments').catch(() => []),
       safeDocs('strategies'),
       safeDocs('monthlyClosures'),
       safeDocs('consentRecords'),
@@ -3651,6 +3845,7 @@ export class FirestoreService {
       basketItems: basketItems as unknown as BasketItem[],
       priceHistory: priceHistory as unknown as PriceRecord[],
       incomeHistory: incomeHistory as unknown as IncomeRecord[],
+      importedDocuments: importedDocuments as unknown as ImportedDocumentRecord[],
       strategies: strategies as UserPrivacyExportBundle['strategies'],
       monthlyClosures: monthlyClosures as unknown as MonthlyClosure[],
       consentRecords: consentRecords as unknown as ConsentRecord[],

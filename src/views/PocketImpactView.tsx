@@ -19,6 +19,7 @@ import {
   isValidIsoDate,
 } from '../utils/dates';
 import { getProfileModeCopy } from '../utils/profileMode';
+import { DEMO_LOCKED_TOOLTIP, canEditData } from '../services/demoPermissions';
 
 interface PocketImpactViewProps {
   summary: EconomicCalculationSummary;
@@ -174,6 +175,7 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
   const personalMonthlyImpact = calculateEstimatedMonthlyImpact(referenceSpend, summary.ipcaCasa12M);
 
   const handleSaveIncome = async () => {
+    if (isDemo || !canEditData()) return;
     setIncomeErrorMsg(null);
     setIncomeSavedMsg(null);
 
@@ -560,7 +562,9 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
           <div className="flex items-center justify-between pb-3 border-b border-[#eff4ff]">
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-xl bg-[#eff4ff] flex items-center justify-center text-[#0b1c30]">
-                <span className="material-symbols-outlined text-[20px]">tune</span>
+                <span className="material-symbols-outlined text-[20px]">
+                  {isDemo ? 'lock' : 'tune'}
+                </span>
               </div>
               <div>
                 <h3 className="text-base font-bold text-[#0b1c30]">
@@ -571,7 +575,9 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                       : 'Parâmetros Financeiros da Casa'}
                 </h3>
                 <p className="text-xs text-[#45464d]">
-                  {isBiz
+                  {isDemo
+                    ? 'Parâmetros ilustrativos bloqueados para edição no modo demonstração.'
+                    : isBiz
                     ? 'Informe faturamento inicial e atual para medir a pressão nos custos.'
                     : isStudent
                       ? 'Se possuir renda, bolsa ou auxílio, informe os valores abaixo para acompanhar o poder de compra.'
@@ -581,6 +587,13 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
             </div>
           </div>
 
+          <fieldset
+            disabled={isDemo}
+            title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+            className={`flex flex-col gap-4 border-0 p-0 m-0 min-w-0 ${
+              isDemo ? 'opacity-70 [&_input]:cursor-not-allowed [&_button]:cursor-not-allowed' : ''
+            }`}
+          >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-mono text-[#45464d] font-medium">
@@ -594,8 +607,13 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                 type="number"
                 min="0"
                 step="100"
+                disabled={isDemo}
+                readOnly={isDemo}
                 value={initialIncomeInput}
-                onChange={(e) => setInitialIncomeInput(Math.max(0, parseFloat(e.target.value) || 0))}
+                onChange={(e) => {
+                  if (isDemo || !canEditData()) return;
+                  setInitialIncomeInput(Math.max(0, parseFloat(e.target.value) || 0));
+                }}
                 placeholder="Ex: 5000"
                 className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono font-bold text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
               />
@@ -604,8 +622,13 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
               </label>
               <input
                 type="date"
+                disabled={isDemo}
+                readOnly={isDemo}
                 value={initialDateInput}
-                onChange={(e) => setInitialDateInput(e.target.value)}
+                onChange={(e) => {
+                  if (isDemo || !canEditData()) return;
+                  setInitialDateInput(e.target.value);
+                }}
                 className="h-9 px-3 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
               />
             </div>
@@ -618,8 +641,13 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                 type="number"
                 min="0"
                 step="100"
+                disabled={isDemo}
+                readOnly={isDemo}
                 value={currentIncomeInput}
-                onChange={(e) => setCurrentIncomeInput(Math.max(0, parseFloat(e.target.value) || 0))}
+                onChange={(e) => {
+                  if (isDemo || !canEditData()) return;
+                  setCurrentIncomeInput(Math.max(0, parseFloat(e.target.value) || 0));
+                }}
                 placeholder="Ex: 5500"
                 className="h-10 px-3.5 rounded-lg border border-[#c6c6cd] text-xs font-mono font-bold text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
               />
@@ -628,8 +656,13 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
               </label>
               <input
                 type="date"
+                disabled={isDemo}
+                readOnly={isDemo}
                 value={finalDateInput}
-                onChange={(e) => setFinalDateInput(e.target.value)}
+                onChange={(e) => {
+                  if (isDemo || !canEditData()) return;
+                  setFinalDateInput(e.target.value);
+                }}
                 className="h-9 px-3 rounded-lg border border-[#c6c6cd] text-xs font-mono text-[#0b1c30] bg-[#ffffff] focus:outline-none focus:border-[#000000]"
               />
               <span className="text-[11px] text-[#76777d]">
@@ -648,8 +681,14 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setUseCustomSpend(false)}
-                  className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer transition-colors ${
+                  disabled={isDemo}
+                  onClick={() => {
+                    if (isDemo || !canEditData()) return;
+                    setUseCustomSpend(false);
+                  }}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors ${
+                    isDemo ? 'cursor-not-allowed' : 'cursor-pointer'
+                  } ${
                     !useCustomSpend ? 'bg-[#131b2e] text-[#ffffff]' : 'bg-[#eff4ff] text-[#45464d]'
                   }`}
                 >
@@ -657,13 +696,17 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={isDemo}
                   onClick={() => {
+                    if (isDemo || !canEditData()) return;
                     if (customSpend <= 0 && basketSpend > 0) {
                       setCustomSpend(basketSpend);
                     }
                     setUseCustomSpend(true);
                   }}
-                  className={`px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer transition-colors ${
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors ${
+                    isDemo ? 'cursor-not-allowed' : 'cursor-pointer'
+                  } ${
                     useCustomSpend ? 'bg-[#131b2e] text-[#ffffff]' : 'bg-[#eff4ff] text-[#45464d]'
                   }`}
                 >
@@ -679,16 +722,25 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
                   min="0"
                   max="30000"
                   step="250"
+                  disabled={isDemo}
                   value={Math.min(30000, Math.max(0, customSpend))}
-                  onChange={(e) => setCustomSpend(parseFloat(e.target.value) || 0)}
+                  onChange={(e) => {
+                    if (isDemo || !canEditData()) return;
+                    setCustomSpend(parseFloat(e.target.value) || 0);
+                  }}
                   className="w-full sm:flex-1 accent-[#000000] cursor-pointer"
                 />
                 <input
                   type="number"
                   min="0"
                   step="100"
+                  disabled={isDemo}
+                  readOnly={isDemo}
                   value={customSpend}
-                  onChange={(e) => setCustomSpend(Math.max(0, parseFloat(e.target.value) || 0))}
+                  onChange={(e) => {
+                    if (isDemo || !canEditData()) return;
+                    setCustomSpend(Math.max(0, parseFloat(e.target.value) || 0));
+                  }}
                   className="w-full sm:w-32 h-10 sm:h-9 px-3 sm:px-2 rounded-lg border border-[#c6c6cd] text-xs font-mono text-right font-bold text-[#0b1c30]"
                 />
               </div>
@@ -696,16 +748,32 @@ export const PocketImpactView: React.FC<PocketImpactViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#eff4ff]">
-            <span className="text-xs text-[#76777d]">Cálculos reagem instantaneamente às alterações</span>
+            <span className="text-xs text-[#76777d]">
+              {isDemo
+                ? 'Modo demonstração (somente leitura)'
+                : 'Cálculos reagem instantaneamente às alterações'}
+            </span>
             <button
               type="button"
               onClick={handleSaveIncome}
-              disabled={isSavingIncome}
-              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg bg-[#000000] text-[#ffffff] hover:bg-[#213145] text-xs font-mono font-semibold transition-all cursor-pointer shadow-sm disabled:opacity-60"
+              disabled={isDemo || isSavingIncome}
+              aria-disabled={isDemo || isSavingIncome}
+              title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+              className={`w-full sm:w-auto min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-lg text-xs font-mono font-semibold transition-all shadow-sm inline-flex items-center justify-center gap-1.5 ${
+                isDemo
+                  ? 'bg-[#dce9ff] text-[#76777d] opacity-60 cursor-not-allowed'
+                  : 'bg-[#000000] text-[#ffffff] hover:bg-[#213145] cursor-pointer disabled:opacity-60'
+              }`}
             >
-              {isSavingIncome ? 'Salvando...' : 'Salvar Parâmetros'}
+              {isDemo && (
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  lock
+                </span>
+              )}
+              <span>{isSavingIncome ? 'Salvando...' : 'Salvar Parâmetros'}</span>
             </button>
           </div>
+          </fieldset>
         </div>
 
         {/* Comparação Lado a Lado das 3 Perspectivas (6 colunas) */}

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ConsumptionGroup, ProfileMode } from '../types';
 import { StorageService, getDefaultGroupsForMode } from '../services/storage';
 import { getProfileModeCopy } from '../utils/profileMode';
+import { canWriteData } from '../services/demoPermissions';
 
 interface CategoryManagerModalProps {
   isOpen: boolean;
@@ -55,7 +56,7 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, saving, onClose]);
 
-  if (!isOpen) return null;
+  if (!isOpen || !canWriteData()) return null;
 
   const handleStartEdit = (group: ConsumptionGroup) => {
     setEditingGroupId(group.id);
@@ -75,7 +76,7 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
 
   const handleSaveGroup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || saving) return;
+    if (!canWriteData() || !name.trim() || saving) return;
 
     setSaving(true);
     try {
@@ -132,6 +133,7 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
   };
 
   const handleDeleteGroup = async (groupId: string) => {
+    if (!canWriteData()) return;
     try {
       if (onDeleteGroup) {
         const res = await onDeleteGroup(groupId);
@@ -148,6 +150,7 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
   };
 
   const handleRestoreDefaultsClick = async () => {
+    if (!canWriteData()) return;
     setSaving(true);
     try {
       if (onRestoreDefaults) {

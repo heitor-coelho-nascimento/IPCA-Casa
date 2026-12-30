@@ -9,6 +9,7 @@ import {
   parseIsoDateToLocalTimestamp,
 } from '../utils/dates';
 import { getProfileModeCopy } from '../utils/profileMode';
+import { DEMO_LOCKED_TOOLTIP, canEditData } from '../services/demoPermissions';
 
 interface PurchasingPowerViewProps {
   summary: EconomicCalculationSummary;
@@ -235,6 +236,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
   ]);
 
   const handlePreset = (type: 'breakeven' | 'gain1' | 'gain2') => {
+    if (isDemo || !canEditData()) return;
     setActivePreset(type);
     if (type === 'breakeven') setTargetRealGain(0.0);
     if (type === 'gain1') setTargetRealGain(1.0);
@@ -242,6 +244,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
   };
 
   const handleApplyToPlan = async () => {
+    if (isDemo || !canEditData()) return;
     setSaveNotice(null);
     if (!Number.isFinite(baseSalary) || baseSalary <= 0) {
       setSaveNotice({
@@ -1104,12 +1107,16 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <span className="w-8 h-8 rounded-lg bg-[#eff4ff] flex items-center justify-center text-[#0b1c30]">
-                <span className="material-symbols-outlined text-[18px]">calculate</span>
+                <span className="material-symbols-outlined text-[18px]">
+                  {isDemo ? 'lock' : 'calculate'}
+                </span>
               </span>
               <h2 className="text-lg font-semibold text-[#0b1c30]">Simulador de Reajuste e Atualização de Renda</h2>
             </div>
             <p className="text-xs text-[#45464d] mt-1">
-              Atualize sua renda inicial, atual e datas de referência ou calcule o salário necessário para neutralizar o IPCA-Casa.
+              {isDemo
+                ? 'Simulação ilustrativa bloqueada para edição no modo demonstração.'
+                : 'Atualize sua renda inicial, atual e datas de referência ou calcule o salário necessário para neutralizar o IPCA-Casa.'}
             </p>
           </div>
 
@@ -1117,27 +1124,48 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
           <div className="inline-flex p-1 bg-[#eff4ff] rounded-lg gap-1 self-start md:self-auto font-mono text-xs flex-wrap">
             <button
               type="button"
+              disabled={isDemo}
+              aria-disabled={isDemo}
+              title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
               onClick={() => handlePreset('breakeven')}
-              className={`px-3 py-1.5 rounded-md font-semibold transition-all cursor-pointer ${
-                activePreset === 'breakeven' ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm' : 'text-[#45464d] hover:text-[#0b1c30]'
+              className={`px-3 py-1.5 rounded-md font-semibold transition-all ${
+                isDemo
+                  ? 'opacity-60 cursor-not-allowed text-[#76777d]'
+                  : activePreset === 'breakeven'
+                  ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm cursor-pointer'
+                  : 'text-[#45464d] hover:text-[#0b1c30] cursor-pointer'
               }`}
             >
               Empate Inflacionário (0,0%)
             </button>
             <button
               type="button"
+              disabled={isDemo}
+              aria-disabled={isDemo}
+              title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
               onClick={() => handlePreset('gain1')}
-              className={`px-3 py-1.5 rounded-md font-semibold transition-all cursor-pointer ${
-                activePreset === 'gain1' ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm' : 'text-[#45464d] hover:text-[#0b1c30]'
+              className={`px-3 py-1.5 rounded-md font-semibold transition-all ${
+                isDemo
+                  ? 'opacity-60 cursor-not-allowed text-[#76777d]'
+                  : activePreset === 'gain1'
+                  ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm cursor-pointer'
+                  : 'text-[#45464d] hover:text-[#0b1c30] cursor-pointer'
               }`}
             >
               Ganho Real +1,0%
             </button>
             <button
               type="button"
+              disabled={isDemo}
+              aria-disabled={isDemo}
+              title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
               onClick={() => handlePreset('gain2')}
-              className={`px-3 py-1.5 rounded-md font-semibold transition-all cursor-pointer ${
-                activePreset === 'gain2' ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm' : 'text-[#45464d] hover:text-[#0b1c30]'
+              className={`px-3 py-1.5 rounded-md font-semibold transition-all ${
+                isDemo
+                  ? 'opacity-60 cursor-not-allowed text-[#76777d]'
+                  : activePreset === 'gain2'
+                  ? 'bg-[#ffffff] text-[#0b1c30] shadow-sm cursor-pointer'
+                  : 'text-[#45464d] hover:text-[#0b1c30] cursor-pointer'
               }`}
             >
               Ganho Real +2,5%
@@ -1167,7 +1195,13 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
         {/* Simulator Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
           {/* Controls (7 cols) */}
-          <div className="lg:col-span-7 flex flex-col gap-4">
+          <fieldset
+            disabled={isDemo}
+            title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+            className={`lg:col-span-7 flex flex-col gap-4 border-0 p-0 m-0 min-w-0 ${
+              isDemo ? 'opacity-70 [&_input]:cursor-not-allowed' : ''
+            }`}
+          >
             <div className="flex flex-col gap-2">
               <div className="flex justify-between items-center">
                 <label className="text-xs font-mono font-semibold text-[#0b1c30] uppercase">
@@ -1182,8 +1216,10 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
                 min="-2.0"
                 max="5.0"
                 step="0.25"
+                disabled={isDemo}
                 value={targetRealGain}
                 onChange={(e) => {
+                  if (isDemo || !canEditData()) return;
                   const val = parseFloat(e.target.value);
                   setTargetRealGain(val);
                   setActivePreset(val === 0 ? 'breakeven' : val === 1 ? 'gain1' : 'gain2');
@@ -1208,8 +1244,11 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
                     type="number"
                     min="0"
                     step="100"
+                    disabled={isDemo}
+                    readOnly={isDemo}
                     value={currentActualSalary}
                     onChange={(e) => {
+                      if (isDemo || !canEditData()) return;
                       const val = Math.max(0, parseFloat(e.target.value) || 0);
                       setCurrentActualSalary(val);
                       if (baseSalary === 0) setBaseSalary(val);
@@ -1241,8 +1280,13 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
                     type="number"
                     min="0"
                     step="100"
+                    disabled={isDemo}
+                    readOnly={isDemo}
                     value={baseSalary}
-                    onChange={(e) => setBaseSalary(Math.max(0, parseFloat(e.target.value) || 0))}
+                    onChange={(e) => {
+                      if (isDemo || !canEditData()) return;
+                      setBaseSalary(Math.max(0, parseFloat(e.target.value) || 0));
+                    }}
                     placeholder={isBiz ? 'Ex: 10.000,00' : isStudent ? 'Ex: 1.000,00' : 'Ex: 4.800,00'}
                     className="w-full h-10 pl-9 pr-3 rounded-lg bg-[#eff4ff] text-[#0b1c30] font-mono text-sm focus:outline-none focus:bg-[#ffffff]"
                   />
@@ -1269,8 +1313,13 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
                   </span>
                   <input
                     type="date"
+                    disabled={isDemo}
+                    readOnly={isDemo}
                     value={initialDateInput}
-                    onChange={(e) => setInitialDateInput(e.target.value)}
+                    onChange={(e) => {
+                      if (isDemo || !canEditData()) return;
+                      setInitialDateInput(e.target.value);
+                    }}
                     className="w-full h-9 px-3 rounded-lg bg-[#ffffff] text-[#0b1c30] font-mono text-xs focus:outline-none"
                   />
                 </div>
@@ -1281,8 +1330,13 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
                   </span>
                   <input
                     type="date"
+                    disabled={isDemo}
+                    readOnly={isDemo}
                     value={finalDateInput}
-                    onChange={(e) => setFinalDateInput(e.target.value)}
+                    onChange={(e) => {
+                      if (isDemo || !canEditData()) return;
+                      setFinalDateInput(e.target.value);
+                    }}
                     className="w-full h-9 px-3 rounded-lg bg-[#ffffff] text-[#0b1c30] font-mono text-xs focus:outline-none"
                   />
                 </div>
@@ -1295,8 +1349,13 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
                     <input
                       type="number"
                       step="0.01"
+                      disabled={isDemo}
+                      readOnly={isDemo}
                       value={appliedInflation}
-                      onChange={(e) => setAppliedInflation(parseFloat(e.target.value) || 0)}
+                      onChange={(e) => {
+                        if (isDemo || !canEditData()) return;
+                        setAppliedInflation(parseFloat(e.target.value) || 0);
+                      }}
                       className="w-full h-9 pl-3 pr-8 rounded-lg bg-[#ffffff] text-[#0b1c30] font-mono text-xs focus:outline-none"
                     />
                     <span className="absolute right-3 text-[#76777d] font-mono text-xs font-semibold">%</span>
@@ -1311,7 +1370,7 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
                 O sistema calcula automaticamente o salário que empata com o aumento dos seus preços e o impacto mensal em Reais.
               </span>
             </div>
-          </div>
+          </fieldset>
 
           {/* Result Card (5 cols) */}
           <div className="lg:col-span-5 bg-[#131b2e] text-[#ffffff] rounded-xl p-4 sm:p-6 shadow-sm flex flex-col justify-between gap-4 min-w-0">
@@ -1367,11 +1426,19 @@ export const PurchasingPowerView: React.FC<PurchasingPowerViewProps> = ({
 
             <button
               onClick={handleApplyToPlan}
-              disabled={isSaving}
-              className="w-full min-h-[44px] sm:min-h-0 sm:h-10 mt-1 bg-[#ffffff] text-[#0b1c30] rounded-lg text-xs font-semibold hover:bg-[#eff4ff] disabled:opacity-60 transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+              disabled={isDemo || isSaving}
+              aria-disabled={isDemo || isSaving}
+              title={isDemo ? DEMO_LOCKED_TOOLTIP : undefined}
+              className={`w-full min-h-[44px] sm:min-h-0 sm:h-10 mt-1 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-2 shadow-sm ${
+                isDemo
+                  ? 'bg-[#ffffff]/20 text-[#bec6e0] opacity-70 cursor-not-allowed'
+                  : 'bg-[#ffffff] text-[#0b1c30] hover:bg-[#eff4ff] disabled:opacity-60 cursor-pointer'
+              }`}
               type="button"
             >
-              <span className="material-symbols-outlined text-[18px]">save</span>
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                {isDemo ? 'lock' : 'save'}
+              </span>
               <span>{isSaving ? 'Sincronizando...' : 'Salvar Renda no Planejamento'}</span>
             </button>
           </div>
