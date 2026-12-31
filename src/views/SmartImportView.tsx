@@ -340,6 +340,10 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
   const [reviewSubTab, setReviewSubTab] = useState<ReviewSubTab>('notas');
   const [confirmedQuickExpenseIds, setConfirmedQuickExpenseIds] = useState<Record<string, boolean>>({});
   const [editingQuickExpenseId, setEditingQuickExpenseId] = useState<string | null>(null);
+  const [editingExpenseRowId, setEditingExpenseRowId] = useState<string | null>(null);
+  const [expenseSearchQuery, setExpenseSearchQuery] = useState('');
+  const [expenseFilterMode, setExpenseFilterMode] = useState<'todos' | 'revisar' | 'ignorados'>('todos');
+  const [expandedIgnoredDocIds, setExpandedIgnoredDocIds] = useState<Record<string, boolean>>({});
 
   // Estado do Histórico de Importações
   const [historySearch, setHistorySearch] = useState('');
@@ -1016,8 +1020,8 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
               Deixe o IPCA-Minha Casa organizar suas finanças para você.
             </h1>
             <p className="text-sm sm:text-[15px] text-[#45464d] leading-relaxed">
-              Envie seu extrato bancário ou uma nota fiscal e deixe nossa inteligência artificial
-              identificar e organizar seus gastos automaticamente.
+              Envie seu extrato bancário ou uma nota fiscal e deixe o sistema ler, validar saldos e
+              organizar suas movimentações automaticamente.
             </p>
           </div>
 
@@ -1635,6 +1639,234 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
             </div>
           )}
 
+          {/* RESUMO DO EXTRATO ANALISADO — Validação matemática de saldo, páginas lidas e linhas ignoradas */}
+          {batchResult.documents.some((doc) => Boolean(doc.statementValidation)) && (
+            <div className="p-5 bg-[#f8f9ff] border-b border-[#dce9ff] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#0b1c30]">
+                  RESUMO DO EXTRATO ANALISADO · CONFERÊNCIA DE INTEGRIDADE
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {batchResult.documents
+                  .filter((doc) => Boolean(doc.statementValidation))
+                  .map((doc) => {
+                    const v = doc.statementValidation!;
+                    const docExpenses = expensesState.filter(
+                      (e) => e.sourceDocId === doc.id || e.sourceFileName === doc.fileName
+                    );
+                    const autoCategorizedCount = docExpenses.filter(
+                      (e) =>
+                        !e.isInternalTransfer &&
+                        !e.isCardBillPayment &&
+                        e.category !== 'Outros' &&
+                        e.category !== 'Outros gastos' &&
+                        e.categoryConfidence !== 'baixa'
+                    ).length;
+                    const needsReviewExpensesCount = docExpenses.filter(
+                      (e) =>
+                        !e.isInternalTransfer &&
+                        !e.isCardBillPayment &&
+                        (e.needsReview ||
+                          e.category === 'Outros' ||
+                          e.category === 'Outros gastos' ||
+                          e.categoryConfidence === 'baixa' ||
+                          e.establishmentDivision === 'nao_identificado')
+                    ).length;
+                    const isIgnoredExpanded = Boolean(expandedIgnoredDocIds[doc.id]);
+
+                    return (
+                      <div
+                        key={`stmt-audit-${doc.id}`}
+                        className="rounded-xl border border-[#dce9ff] bg-[#ffffff] p-4 space-y-3 text-xs"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-semibold text-[#0b1c30]">
+                                {doc.establishmentOrInstitution || doc.fileName}
+                              </span>
+                              <span className="text-[11px] font-mono text-[#5a5c64]">
+                                ({doc.fileName})
+                              </span>
+                            </div>
+                            <div className="text-[#5a5c64] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              {doc.periodStart || doc.periodEnd ? (
+                                <span>
+                                  Período:{' '}
+                                  <strong className="text-[#0b1c30]">
+                                    {doc.periodStart ? formatIsoDateBR(doc.periodStart) : '—'} a{' '}
+                                    {doc.periodEnd ? formatIsoDateBR(doc.periodEnd) : '—'}
+                                  </strong>
+                                </span>
+                              ) : (
+                                <span>Período não identificado no cabeçalho</span>
+                              )}
+                              {typeof v.pagesTotal === 'number' && v.pagesTotal > 0 && (
+                                <span>
+                                  · Páginas lidas:{' '}
+                                  <strong className="font-mono text-[#0b1c30]">
+                                    {v.pagesProcessed ?? v.pagesTotal}/{v.pagesTotal}
+                                  </strong>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {v.balanceCheckStatus === 'matched' && !v.needsReview ? (
+                              <span className="px-2.5 py-1 rounded-lg bg-[#e6f7f5] text-[#00514a] font-semibold">
+                                Saldo conferido com precisão
+                              </span>
+                            ) : v.balanceCheckStatus === 'divergent' ? (
+                              <span className="px-2.5 py-1 rounded-lg bg-[#ffdad6] text-[#93000a] font-semibold">
+                                Divergência de saldo — revisão obrigatória
+                              </span>
+                            ) : v.needsReview ? (
+                              <span className="px-2.5 py-1 rounded-lg bg-[#fef3c7] text-[#92400e] font-semibold">
+                                Requer conferência manual
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-1 rounded-lg bg-[#eff4ff] text-[#0b1c30] font-semibold">
+                                Leitura concluída
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Métricas numéricas do extrato */}
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                          <div className="rounded-lg bg-[#f8f9ff] border border-[#eff4ff] p-2.5">
+                            <div className="text-[10px] font-mono uppercase text-[#5a5c64]">Movimentações</div>
+                            <div className="text-sm font-mono font-bold tabular-nums text-[#0b1c30]">
+                              {v.totalTransactionsIdentified}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-[#f8f9ff] border border-[#eff4ff] p-2.5">
+                            <div className="text-[10px] font-mono uppercase text-[#5a5c64]">
+                              Entradas ({v.inflowsCount})
+                            </div>
+                            <div className="text-sm font-mono font-bold tabular-nums text-[#006a61]">
+                              {formatBRL(v.totalInflows)}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-[#f8f9ff] border border-[#eff4ff] p-2.5">
+                            <div className="text-[10px] font-mono uppercase text-[#5a5c64]">
+                              Saídas ({v.outflowsCount})
+                            </div>
+                            <div className="text-sm font-mono font-bold tabular-nums text-[#0b1c30]">
+                              {formatBRL(v.totalOutflows)}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-[#f8f9ff] border border-[#eff4ff] p-2.5">
+                            <div className="text-[10px] font-mono uppercase text-[#5a5c64]">Categorizadas</div>
+                            <div className="text-sm font-mono font-bold tabular-nums text-[#006a61]">
+                              {autoCategorizedCount}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-[#f8f9ff] border border-[#eff4ff] p-2.5">
+                            <div className="text-[10px] font-mono uppercase text-[#5a5c64]">Revisar</div>
+                            <div
+                              className={`text-sm font-mono font-bold tabular-nums ${
+                                needsReviewExpensesCount > 0 ? 'text-[#b45309]' : 'text-[#0b1c30]'
+                              }`}
+                            >
+                              {needsReviewExpensesCount}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-[#f8f9ff] border border-[#eff4ff] p-2.5">
+                            <div className="text-[10px] font-mono uppercase text-[#5a5c64]">Linhas ignoradas</div>
+                            <div className="text-sm font-mono font-bold tabular-nums text-[#5a5c64]">
+                              {v.ignoredLinesCount}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Equação de conferência de saldo */}
+                        {(typeof v.openingBalance === 'number' || typeof v.closingBalance === 'number') && (
+                          <div
+                            className={`rounded-lg px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums ${
+                              v.balanceCheckStatus === 'matched'
+                                ? 'bg-[#eefaf8] text-[#00514a] border border-[#ccebe7]'
+                                : v.balanceCheckStatus === 'divergent'
+                                ? 'bg-[#fff5f5] text-[#93000a] border border-[#f5c2c0]'
+                                : 'bg-[#f8f9ff] text-[#45464d] border border-[#dce9ff]'
+                            }`}
+                          >
+                            {typeof v.openingBalance === 'number' && (
+                              <span>Saldo inicial: {formatBRL(v.openingBalance)}</span>
+                            )}
+                            <span>+ Entradas: {formatBRL(v.totalInflows)}</span>
+                            <span>− Saídas: {formatBRL(v.totalOutflows)}</span>
+                            {typeof v.expectedClosingBalance === 'number' && (
+                              <span>= Calculado: {formatBRL(v.expectedClosingBalance)}</span>
+                            )}
+                            {typeof v.closingBalance === 'number' && (
+                              <span className="font-bold">
+                                · Saldo final do extrato: {formatBRL(v.closingBalance)}
+                              </span>
+                            )}
+                            {typeof v.balanceDelta === 'number' && Math.abs(v.balanceDelta) > 0.05 && (
+                              <span className="font-bold">
+                                (Diferença: {formatBRL(v.balanceDelta)})
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Alertas de integridade / divergência */}
+                        {v.issues.length > 0 && (
+                          <div className="rounded-lg border border-[#f5d08a] bg-[#fffdf5] p-3 space-y-1 text-[#7c4d03]">
+                            <div className="font-semibold">
+                              Pontos detectados na validação (nenhum dado foi inventado):
+                            </div>
+                            <ul className="list-disc pl-4 space-y-0.5">
+                              {v.issues.map((issue, idx) => (
+                                <li key={`${doc.id}-issue-${idx}`}>{issue}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {/* Detalhamento transparente de linhas ignoradas */}
+                        {v.ignoredReasons.length > 0 && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedIgnoredDocIds((prev) => ({
+                                  ...prev,
+                                  [doc.id]: !prev[doc.id],
+                                }))
+                              }
+                              className="text-[11px] font-semibold text-[#006a61] hover:underline cursor-pointer"
+                            >
+                              {isIgnoredExpanded
+                                ? 'Ocultar motivos das linhas ignoradas'
+                                : `Ver detalhes das ${v.ignoredLinesCount} linha(s) ignorada(s) (cabeçalhos, saldos, rodapés)`}
+                            </button>
+                            {isIgnoredExpanded && (
+                              <div className="mt-2 flex flex-wrap gap-2">
+                                {v.ignoredReasons.map((item) => (
+                                  <span
+                                    key={`${doc.id}-ign-${item.reason}`}
+                                    className="px-2 py-0.5 rounded bg-[#eff4ff] text-[#45464d] text-[11px]"
+                                  >
+                                    {item.reason}: <strong className="font-mono">{item.count}</strong>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+
           {/* REVISÃO SIMPLIFICADA — Itens que precisam da sua atenção antes de integrar */}
           {quickReviewTotalCount > 0 && (
             <div className="p-5 bg-[#fbfcff] border-b border-[#dce9ff] space-y-3">
@@ -2216,111 +2448,317 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
                     Nenhuma saída de extrato bancário identificada neste lote.
                   </p>
                 ) : (
-                  <div className="rounded-xl border border-[#dce9ff] overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-[#f8f9ff] text-[#45464d] font-mono uppercase text-[10px]">
-                        <tr>
-                          <th className="py-2.5 px-3">Incluir</th>
-                          <th className="py-2.5 px-3">Data</th>
-                          <th className="py-2.5 px-3">Descrição</th>
-                          <th className="py-2.5 px-3">Meio</th>
-                          <th className="py-2.5 px-3">Categoria</th>
-                          <th className="py-2.5 px-3 text-right">Valor</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#eff4ff]">
-                        {expensesState.map((exp) => {
-                          const isTransferOrBill = exp.isInternalTransfer || exp.isCardBillPayment;
-                          return (
-                            <tr
-                              key={exp.id}
-                              className={isTransferOrBill ? 'bg-[#fbfcff] text-[#76777d]' : ''}
-                            >
-                              <td className="py-2.5 px-3">
-                                <input
-                                  type="checkbox"
-                                  checked={exp.included && !isTransferOrBill}
-                                  disabled={isTransferOrBill}
-                                  onChange={(e) => {
-                                    const checked = e.target.checked;
-                                    setExpensesState((prev) =>
-                                      prev.map((item) =>
-                                        item.id === exp.id ? { ...item, included: checked } : item
-                                      )
-                                    );
-                                  }}
-                                  className="w-4 h-4 accent-[#006a61] cursor-pointer"
-                                />
-                              </td>
-                              <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                                {exp.date ? formatIsoDateBR(exp.date) : '—'}
-                              </td>
-                              <td className="py-2.5 px-3">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-medium text-[#0b1c30]">{exp.description}</span>
-                                  {exp.installmentCurrent && exp.installmentTotal ? (
-                                    <span className="px-1.5 py-0.5 rounded bg-[#eef2ff] text-[#3730a3] font-mono text-[10px] font-semibold">
-                                      Parcela {exp.installmentCurrent}/{exp.installmentTotal}
-                                    </span>
-                                  ) : null}
-                                </div>
-                                {exp.establishmentDivision && !isTransferOrBill && (
-                                  <div className="text-[11px] text-[#5a5c64]">
-                                    Divisão: {getDivisionDefinition(exp.establishmentDivision).label}
-                                    {exp.classificationSource === 'user_learned'
-                                      ? ' · Preferência memorizada'
-                                      : exp.classificationSource === 'brasilapi_cnae'
-                                      ? ' · Identificado via CNPJ'
-                                      : exp.establishmentDivision === 'nao_identificado'
-                                      ? ' · Confirme acima ou na Cesta de Produtos'
-                                      : ''}
-                                  </div>
-                                )}
-                                {isTransferOrBill && (
-                                  <div className="text-[11px] text-[#92400e]">
-                                    {exp.isInternalTransfer
-                                      ? 'Transferência entre contas próprias — ignorada para evitar duplicidade'
-                                      : 'Pagamento de fatura de cartão — ignorado para evitar duplicidade'}
-                                  </div>
-                                )}
-                                {exp.isPossibleDuplicate && !isTransferOrBill && (
-                                  <div className="text-[11px] text-[#92400e]">
-                                    {exp.exclusionReason || 'Possível duplicidade com lançamento existente'}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-3 whitespace-nowrap text-[#5a5c64]">
-                                {exp.paymentChannel || 'Outro'}
-                              </td>
-                              <td className="py-2.5 px-3">
-                                <select
-                                  value={exp.category}
-                                  disabled={isTransferOrBill}
-                                  onChange={(e) => {
-                                    const nextCat = e.target.value as ExpenseSmartCategory;
-                                    setExpensesState((prev) =>
-                                      prev.map((item) =>
-                                        item.id === exp.id ? { ...item, category: nextCat } : item
-                                      )
-                                    );
-                                  }}
-                                  className="min-h-[34px] px-2 rounded-lg border border-[#dce9ff] bg-[#ffffff] text-xs text-[#0b1c30]"
+                  <div className="space-y-3">
+                    {/* Busca e filtros rápidos para revisar extratos extensos com dezenas ou centenas de lançamentos */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <input
+                        type="search"
+                        value={expenseSearchQuery}
+                        onChange={(e) => setExpenseSearchQuery(e.target.value)}
+                        placeholder="Filtrar por estabelecimento, descrição ou categoria..."
+                        aria-label="Filtrar movimentações do extrato"
+                        className="min-h-[38px] flex-1 px-3 rounded-lg border border-[#dce9ff] bg-[#ffffff] text-xs text-[#0b1c30] placeholder:text-[#76777d]"
+                      />
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {(
+                          [
+                            { id: 'todos', label: `Todas (${expensesState.length})` },
+                            {
+                              id: 'revisar',
+                              label: `Revisar (${
+                                expensesState.filter(
+                                  (e) =>
+                                    !e.isInternalTransfer &&
+                                    !e.isCardBillPayment &&
+                                    (e.needsReview ||
+                                      e.category === 'Outros' ||
+                                      e.category === 'Outros gastos' ||
+                                      e.categoryConfidence === 'baixa' ||
+                                      e.establishmentDivision === 'nao_identificado')
+                                ).length
+                              })`,
+                            },
+                            {
+                              id: 'ignorados',
+                              label: `Ignoradas/Transf. (${
+                                expensesState.filter(
+                                  (e) => !e.included || e.isInternalTransfer || e.isCardBillPayment
+                                ).length
+                              })`,
+                            },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setExpenseFilterMode(f.id)}
+                            className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                              expenseFilterMode === f.id
+                                ? 'bg-[#0b1c30] text-[#ffffff] border-[#0b1c30]'
+                                : 'bg-[#ffffff] text-[#45464d] border-[#dce9ff] hover:border-[#0b1c30]'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-[#dce9ff] overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#f8f9ff] text-[#45464d] font-mono uppercase text-[10px]">
+                          <tr>
+                            <th className="py-2.5 px-3">Incluir</th>
+                            <th className="py-2.5 px-3">Data</th>
+                            <th className="py-2.5 px-3">Descrição</th>
+                            <th className="py-2.5 px-3">Meio</th>
+                            <th className="py-2.5 px-3">Categoria</th>
+                            <th className="py-2.5 px-3 text-right">Valor</th>
+                            <th className="py-2.5 px-3 text-right">Ações</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#eff4ff]">
+                          {expensesState
+                            .filter((exp) => {
+                              const isTransferOrBill = exp.isInternalTransfer || exp.isCardBillPayment;
+                              if (expenseFilterMode === 'revisar') {
+                                if (isTransferOrBill) return false;
+                                const pending =
+                                  exp.needsReview ||
+                                  exp.category === 'Outros' ||
+                                  exp.category === 'Outros gastos' ||
+                                  exp.categoryConfidence === 'baixa' ||
+                                  exp.establishmentDivision === 'nao_identificado';
+                                if (!pending) return false;
+                              } else if (expenseFilterMode === 'ignorados') {
+                                if (exp.included && !isTransferOrBill) return false;
+                              }
+                              const q = expenseSearchQuery.trim().toLowerCase();
+                              if (!q) return true;
+                              return (
+                                exp.description.toLowerCase().includes(q) ||
+                                (exp.merchantName || '').toLowerCase().includes(q) ||
+                                exp.category.toLowerCase().includes(q) ||
+                                (exp.paymentChannel || '').toLowerCase().includes(q)
+                              );
+                            })
+                            .map((exp) => {
+                              const isTransferOrBill = exp.isInternalTransfer || exp.isCardBillPayment;
+                              const isRowEditing = editingExpenseRowId === exp.id;
+                              return (
+                                <tr
+                                  key={exp.id}
+                                  className={isTransferOrBill ? 'bg-[#fbfcff] text-[#76777d]' : ''}
                                 >
-                                  {SMART_IMPORT_PRIMARY_CATEGORIES.map((cat) => (
-                                    <option key={cat} value={cat}>
-                                      {cat}
-                                    </option>
-                                  ))}
-                                </select>
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-[#0b1c30]">
-                                {formatBRL(exp.amount)}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                                  <td className="py-2.5 px-3">
+                                    <input
+                                      type="checkbox"
+                                      checked={exp.included && !isTransferOrBill}
+                                      disabled={isTransferOrBill}
+                                      onChange={(e) => {
+                                        const checked = e.target.checked;
+                                        setExpensesState((prev) =>
+                                          prev.map((item) =>
+                                            item.id === exp.id ? { ...item, included: checked } : item
+                                          )
+                                        );
+                                      }}
+                                      className="w-4 h-4 accent-[#006a61] cursor-pointer"
+                                    />
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                                    {isRowEditing ? (
+                                      <input
+                                        type="date"
+                                        value={exp.date || ''}
+                                        aria-label="Editar data da movimentação"
+                                        onChange={(e) => {
+                                          const nextDate = e.target.value;
+                                          setExpensesState((prev) =>
+                                            prev.map((item) =>
+                                              item.id === exp.id ? { ...item, date: nextDate } : item
+                                            )
+                                          );
+                                        }}
+                                        className="min-h-[32px] px-2 rounded-lg border border-[#006a61] bg-[#ffffff] text-xs font-mono text-[#0b1c30]"
+                                      />
+                                    ) : exp.date ? (
+                                      formatIsoDateBR(exp.date)
+                                    ) : (
+                                      '—'
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    {isRowEditing ? (
+                                      <input
+                                        type="text"
+                                        value={exp.description}
+                                        aria-label="Editar descrição da movimentação"
+                                        onChange={(e) => {
+                                          const nextDesc = e.target.value;
+                                          setExpensesState((prev) =>
+                                            prev.map((item) =>
+                                              item.id === exp.id ? { ...item, description: nextDesc } : item
+                                            )
+                                          );
+                                        }}
+                                        className="min-h-[32px] w-full min-w-[180px] px-2 rounded-lg border border-[#006a61] bg-[#ffffff] text-xs text-[#0b1c30]"
+                                      />
+                                    ) : (
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-medium text-[#0b1c30]">{exp.description}</span>
+                                        {exp.installmentCurrent && exp.installmentTotal ? (
+                                          <span className="px-1.5 py-0.5 rounded bg-[#eef2ff] text-[#3730a3] font-mono text-[10px] font-semibold">
+                                            Parcela {exp.installmentCurrent}/{exp.installmentTotal}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                    )}
+                                    {exp.establishmentDivision && !isTransferOrBill && (
+                                      <div className="text-[11px] text-[#5a5c64]">
+                                        Divisão: {getDivisionDefinition(exp.establishmentDivision).label}
+                                        {exp.classificationSource === 'user_learned'
+                                          ? ' · Preferência memorizada'
+                                          : exp.classificationSource === 'brasilapi_cnae'
+                                          ? ' · Identificado via CNPJ'
+                                          : exp.establishmentDivision === 'nao_identificado'
+                                          ? ' · Confirme acima ou na Cesta de Produtos'
+                                          : ''}
+                                      </div>
+                                    )}
+                                    {isTransferOrBill && (
+                                      <div className="text-[11px] text-[#92400e]">
+                                        {exp.isInternalTransfer
+                                          ? 'Transferência entre contas próprias — ignorada para evitar duplicidade'
+                                          : 'Pagamento de fatura de cartão — ignorado para evitar duplicidade'}
+                                      </div>
+                                    )}
+                                    {exp.isPossibleDuplicate && !isTransferOrBill && (
+                                      <div className="text-[11px] text-[#92400e]">
+                                        {exp.exclusionReason || 'Possível duplicidade com lançamento existente'}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3 whitespace-nowrap text-[#5a5c64]">
+                                    {exp.paymentChannel || 'Outro'}
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <select
+                                      value={exp.category}
+                                      disabled={isTransferOrBill}
+                                      onChange={(e) => {
+                                        const nextCat = e.target.value as ExpenseSmartCategory;
+                                        setExpensesState((prev) =>
+                                          prev.map((item) =>
+                                            item.id === exp.id
+                                              ? {
+                                                  ...item,
+                                                  category: nextCat,
+                                                  needsReview: false,
+                                                  categoryConfidence: 'alta',
+                                                }
+                                              : item
+                                          )
+                                        );
+                                      }}
+                                      className="min-h-[34px] px-2 rounded-lg border border-[#dce9ff] bg-[#ffffff] text-xs text-[#0b1c30]"
+                                    >
+                                      {SMART_IMPORT_PRIMARY_CATEGORIES.map((cat) => (
+                                        <option key={cat} value={cat}>
+                                          {cat}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-[#0b1c30]">
+                                    {isRowEditing ? (
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        value={exp.amount ?? ''}
+                                        aria-label="Editar valor da movimentação"
+                                        onChange={(e) => {
+                                          const parsed = Number(e.target.value);
+                                          if (!Number.isFinite(parsed) || parsed < 0) return;
+                                          setExpensesState((prev) =>
+                                            prev.map((item) =>
+                                              item.id === exp.id ? { ...item, amount: parsed } : item
+                                            )
+                                          );
+                                        }}
+                                        className="min-h-[32px] w-24 px-2 rounded-lg border border-[#006a61] bg-[#ffffff] text-right text-xs font-mono text-[#0b1c30]"
+                                      />
+                                    ) : (
+                                      formatBRL(exp.amount)
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingExpenseRowId(isRowEditing ? null : exp.id)
+                                        }
+                                        title={isRowEditing ? 'Concluir edição' : 'Editar data, descrição ou valor'}
+                                        className="min-h-[30px] px-2 rounded-md border border-[#dce9ff] hover:border-[#0b1c30] text-[11px] font-semibold text-[#0b1c30] cursor-pointer"
+                                      >
+                                        {isRowEditing ? 'OK' : 'Editar'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setExpensesState((prev) =>
+                                            prev.map((item) =>
+                                              item.id === exp.id
+                                                ? {
+                                                    ...item,
+                                                    isInternalTransfer: !item.isInternalTransfer,
+                                                    included: item.isInternalTransfer ? true : false,
+                                                    exclusionReason: item.isInternalTransfer
+                                                      ? undefined
+                                                      : 'Marcada manualmente como transferência interna',
+                                                  }
+                                                : item
+                                            )
+                                          );
+                                        }}
+                                        title={
+                                          exp.isInternalTransfer
+                                            ? 'Desmarcar transferência interna'
+                                            : 'Marcar como transferência interna (não soma nos gastos)'
+                                        }
+                                        className={`min-h-[30px] px-2 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                                          exp.isInternalTransfer
+                                            ? 'border-[#f5d08a] bg-[#fffdf5] text-[#92400e]'
+                                            : 'border-[#dce9ff] text-[#5a5c64] hover:border-[#0b1c30]'
+                                        }`}
+                                      >
+                                        {exp.isInternalTransfer ? 'Reativar' : 'Transf.'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setExpensesState((prev) =>
+                                            prev.filter((item) => item.id !== exp.id)
+                                          );
+                                          if (editingExpenseRowId === exp.id) {
+                                            setEditingExpenseRowId(null);
+                                          }
+                                        }}
+                                        title="Excluir esta linha do lote"
+                                        className="min-h-[30px] px-2 rounded-md border border-[#ffdad6] text-[#ba1a1a] hover:bg-[#fff5f5] text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        Excluir
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 )}
               </div>

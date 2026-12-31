@@ -27,6 +27,10 @@ export interface ConventionalOcrResult {
   processingMethod: 'ocr_local' | 'ocr_vision';
   estimatedCostBrl: number;
   warnings: string[];
+  pagesTotal?: number;
+  pagesProcessed?: number;
+  failedPages?: number[];
+  truncated?: boolean;
 }
 
 export interface ConventionalOcrProvider {
@@ -34,13 +38,17 @@ export interface ConventionalOcrProvider {
     bytes: Buffer;
     mimeType: string;
     fileName: string;
+    knownPageCount?: number;
   }): Promise<ConventionalOcrResult>;
 }
 
 const GOOGLE_VISION_IMAGES_ENDPOINT = 'https://vision.googleapis.com/v1/images:annotate';
 const GOOGLE_VISION_FILES_ENDPOINT = 'https://vision.googleapis.com/v1/files:annotate';
 const OCR_TIMEOUT_MS = 25_000;
-const VISION_TIMEOUT_MS = 15_000;
+const VISION_TIMEOUT_MS = 18_000;
+const MAX_VISION_PDF_PAGES = 25;
+const MAX_LOCAL_PDF_OCR_PAGES = 30;
+const MAX_LOCAL_PDF_OCR_IMAGES = 40;
 
 // Custo estimado após cota gratuita de 1.000 páginas/mês (US$ 1.50 / 1.000 páginas ≈ R$ 0,0087/pág)
 const VISION_ESTIMATED_COST_OVER_FREE_TIER_BRL = 0.0087;
@@ -75,14 +83,22 @@ function consumeVisionQuota(maxFreeMonthlyPages: number): { allowed: boolean; wi
 /**
  * Executa OCR óptico convencional via Google Cloud Vision API (`DOCUMENT_TEXT_DETECTION`).
  * Endpoint HTTPS fixo oficial (proteção contra SSRF) e chave restrita ao backend.
+ * Para PDFs multipáginas, lê blocos sequenciais de 5 páginas até cobrir todo o documento (limite 25 págs).
  */
 export async function extractTextWithGoogleCloudVision(params: {
   bytes: Buffer;
   mimeType: string;
   apiKey: string;
+  knownPageCount?: number;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
-}): Promise<{ text: string; confidence: number | null; pagesProcessed: number }> {
+}): Promise<{
+  text: string;
+  confidence: number | null;
+  pagesProcessed: number;
+  pagesTotal: number;
+  truncated: boolean;
+}> {
   const apiKey = String(params.apiKey || '').trim();
   if (!apiKey) {
     throw new Error('GOOGLE_CLOUD_VISION_API_KEY não configurada.');
@@ -93,64 +109,112 @@ export async function extractTextWithGoogleCloudVision(params: {
   const base64Content = params.bytes.toString('base64');
   const isPdf = params.mimeType === 'application/pdf';
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (isPdf) {
+    const targetTotal =
+      typeof params.knownPageCount === 'number' && params.knownPageCount > 0
+        ? params.knownPageCount
+        : MAX_VISION_PDF_PAGES;
+    const pagesToRequest = Math.min(targetTotal, MAX_VISION_PDF_PAGES);
+    const pageTexts: Array<{ page: number; text: string }> = [];
+    let reportedTotalPages =
+      typeof params.knownPageCount === 'number' && params.knownPageCount > 0
+        ? params.knownPageCount
+        : 0;
 
-  try {
-    if (isPdf) {
-      const response = await fetchImpl(
-        `${GOOGLE_VISION_FILES_ENDPOINT}?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            requests: [
-              {
-                inputConfig: {
-                  content: base64Content,
-                  mimeType: 'application/pdf',
+    for (let start = 1; start <= pagesToRequest; start += 5) {
+      const end = Math.min(start + 4, pagesToRequest);
+      const batchPages: number[] = [];
+      for (let p = start; p <= end; p++) batchPages.push(p);
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetchImpl(
+          `${GOOGLE_VISION_FILES_ENDPOINT}?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              requests: [
+                {
+                  inputConfig: {
+                    content: base64Content,
+                    mimeType: 'application/pdf',
+                  },
+                  features: [{ type: 'DOCUMENT_TEXT_DETECTION' }],
+                  imageContext: { languageHints: ['pt'] },
+                  pages: batchPages,
                 },
-                features: [{ type: 'DOCUMENT_TEXT_DETECTION' }],
-                imageContext: { languageHints: ['pt'] },
-                pages: [1, 2, 3, 4, 5],
-              },
-            ],
-          }),
-          signal: controller.signal,
+              ],
+            }),
+            signal: controller.signal,
+          }
+        );
+
+        if (!response.ok) {
+          throw new Error(`Google Cloud Vision retornou status HTTP ${response.status}.`);
         }
-      );
 
-      if (!response.ok) {
-        throw new Error(`Google Cloud Vision retornou status HTTP ${response.status}.`);
-      }
-
-      const payload = (await response.json()) as {
-        responses?: Array<{
+        const payload = (await response.json()) as {
           responses?: Array<{
-            fullTextAnnotation?: { text?: string };
+            totalPages?: number;
+            responses?: Array<{
+              fullTextAnnotation?: { text?: string };
+              error?: { message?: string };
+            }>;
             error?: { message?: string };
           }>;
-          error?: { message?: string };
-        }>;
-      };
+        };
 
-      const fileResp = payload.responses?.[0];
-      if (fileResp?.error?.message) {
-        throw new Error(fileResp.error.message);
+        const fileResp = payload.responses?.[0];
+        if (fileResp?.error?.message) {
+          throw new Error(fileResp.error.message);
+        }
+        if (typeof fileResp?.totalPages === 'number' && fileResp.totalPages > 0) {
+          reportedTotalPages = fileResp.totalPages;
+        }
+
+        const pageResponses = Array.isArray(fileResp?.responses) ? fileResp!.responses : [];
+        for (let idx = 0; idx < pageResponses.length; idx++) {
+          const text = String(pageResponses[idx]?.fullTextAnnotation?.text || '').trim();
+          if (text) {
+            pageTexts.push({ page: batchPages[idx] ?? start + idx, text });
+          }
+        }
+
+        // Encerra a paginação se a resposta indicar que chegamos ao final do PDF
+        if (
+          (reportedTotalPages > 0 && end >= reportedTotalPages) ||
+          pageResponses.length < batchPages.length ||
+          (typeof params.knownPageCount !== 'number' && reportedTotalPages === 0)
+        ) {
+          break;
+        }
+      } finally {
+        clearTimeout(timer);
       }
-
-      const pageResponses = Array.isArray(fileResp?.responses) ? fileResp!.responses : [];
-      const texts = pageResponses
-        .map((p) => String(p.fullTextAnnotation?.text || '').trim())
-        .filter(Boolean);
-
-      return {
-        text: texts.join('\n').trim(),
-        confidence: texts.length > 0 ? 90 : null,
-        pagesProcessed: Math.max(1, pageResponses.length),
-      };
     }
 
+    const totalPages = Math.max(reportedTotalPages, pageTexts.length, 1);
+    const formatted = pageTexts
+      .map((entry) =>
+        totalPages > 1 ? `[[PAGE:${entry.page}/${totalPages}]]\n${entry.text}` : entry.text
+      )
+      .join('\n')
+      .trim();
+
+    return {
+      text: formatted,
+      confidence: pageTexts.length > 0 ? 90 : null,
+      pagesProcessed: Math.max(1, pageTexts.length),
+      pagesTotal: totalPages,
+      truncated: totalPages > MAX_VISION_PDF_PAGES,
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
     const response = await fetchImpl(
       `${GOOGLE_VISION_IMAGES_ENDPOINT}?key=${encodeURIComponent(apiKey)}`,
       {
@@ -194,6 +258,8 @@ export async function extractTextWithGoogleCloudVision(params: {
       text: fullText,
       confidence: fullText.length > 0 ? 92 : null,
       pagesProcessed: 1,
+      pagesTotal: 1,
+      truncated: false,
     };
   } finally {
     clearTimeout(timer);
@@ -273,7 +339,7 @@ async function recognizeImageBufferWithTesseract(
 
 /**
  * Executa OCR local gratuito via Tesseract.js (idioma português 'por') sobre buffers de imagem
- * e também sobre PDFs escaneados (extraindo automaticamente as páginas em imagem via `unpdf`).
+ * e também sobre PDFs escaneados multipáginas (extraindo automaticamente as páginas em imagem via `unpdf`).
  * Custo operacional marginal: R$ 0,00 por documento (sem chamadas a APIs externas ou LLMs).
  */
 export async function extractTextWithTesseractLocal(params: {
@@ -288,13 +354,23 @@ export async function extractTextWithTesseractLocal(params: {
     imageBytes: Buffer,
     timeoutMs: number
   ) => Promise<{ text: string; confidence: number | null }>;
-}): Promise<{ text: string; confidence: number | null }> {
+}): Promise<{
+  text: string;
+  confidence: number | null;
+  pagesTotal?: number;
+  pagesProcessed?: number;
+  failedPages?: number[];
+  truncated?: boolean;
+}> {
   const timeoutMs = params.timeoutMs ?? OCR_TIMEOUT_MS;
   const recognizeImage = params.imageRecognizer ?? recognizeImageBufferWithTesseract;
 
   if (params.mimeType === 'application/pdf') {
     const imageExtractor = params.pdfImageExtractor ?? extractEmbeddedImagesFromPdf;
-    const extracted = await imageExtractor(params.bytes, { maxPages: 5, maxImages: 6 });
+    const extracted = await imageExtractor(params.bytes, {
+      maxPages: MAX_LOCAL_PDF_OCR_PAGES,
+      maxImages: MAX_LOCAL_PDF_OCR_IMAGES,
+    });
 
     if (extracted.images.length === 0) {
       throw new Error(
@@ -302,28 +378,53 @@ export async function extractTextWithTesseractLocal(params: {
       );
     }
 
-    const pageTexts: string[] = [];
+    const totalPages = Math.max(
+      extracted.pageCount || 0,
+      ...extracted.images.map((i) => i.pageNumber),
+      1
+    );
+    const pageTextMap = new Map<number, string[]>();
     const confidences: number[] = [];
+    const failedPagesSet = new Set<number>();
 
     for (const img of extracted.images) {
       try {
         const res = await recognizeImage(img.pngBuffer, timeoutMs);
         if (res.text.trim()) {
-          pageTexts.push(res.text.trim());
+          const list = pageTextMap.get(img.pageNumber) || [];
+          list.push(res.text.trim());
+          pageTextMap.set(img.pageNumber, list);
+        } else {
+          failedPagesSet.add(img.pageNumber);
         }
         if (res.confidence !== null) {
           confidences.push(res.confidence);
         }
       } catch {
-        // Continua nas demais páginas caso uma imagem específica falhe no OCR
+        failedPagesSet.add(img.pageNumber);
       }
     }
 
-    const mergedText = pageTexts.join('\n').trim();
+    const orderedPages = Array.from(pageTextMap.keys()).sort((a, b) => a - b);
+    const mergedText = orderedPages
+      .map((pageNum) => {
+        const body = (pageTextMap.get(pageNum) || []).join('\n').trim();
+        if (!body) return '';
+        return totalPages > 1 ? `[[PAGE:${pageNum}/${totalPages}]]\n${body}` : body;
+      })
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+
     if (!mergedText) {
       throw new Error(
         'O PDF escaneado não apresentou texto legível após o OCR local. Tente enviar uma foto mais nítida (JPG/PNG), o PDF digital original ou o arquivo XML NF-e.'
       );
+    }
+
+    // Se uma página teve pelo menos uma imagem legível, remove de failedPagesSet
+    for (const okPage of orderedPages) {
+      failedPagesSet.delete(okPage);
     }
 
     const avgConfidence =
@@ -334,10 +435,21 @@ export async function extractTextWithTesseractLocal(params: {
     return {
       text: mergedText,
       confidence: avgConfidence,
+      pagesTotal: totalPages,
+      pagesProcessed: orderedPages.length,
+      failedPages: Array.from(failedPagesSet).sort((a, b) => a - b),
+      truncated: Boolean(extracted.truncated),
     };
   }
 
-  return recognizeImage(params.bytes, timeoutMs);
+  const single = await recognizeImage(params.bytes, timeoutMs);
+  return {
+    ...single,
+    pagesTotal: 1,
+    pagesProcessed: single.text.trim() ? 1 : 0,
+    failedPages: single.text.trim() ? [] : [1],
+    truncated: false,
+  };
 }
 
 /**
@@ -374,7 +486,7 @@ export function createConventionalOcrProvider(options?: {
   const pdfImageExtractor = options?.pdfImageExtractor;
 
   return {
-    async extractText({ bytes, mimeType }) {
+    async extractText({ bytes, mimeType, knownPageCount }) {
       const warnings: string[] = [];
       const shouldTryVision =
         Boolean(visionApiKey) &&
@@ -389,8 +501,14 @@ export function createConventionalOcrProvider(options?: {
               bytes,
               mimeType,
               apiKey: visionApiKey,
+              knownPageCount,
               fetchImpl,
             });
+            if (visionRes.truncated) {
+              warnings.push(
+                `O PDF possui ${visionRes.pagesTotal} páginas e o OCR em nuvem leu até ${visionRes.pagesProcessed} páginas. Revise se faltam lançamentos.`
+              );
+            }
             return {
               text: visionRes.text,
               confidence: visionRes.confidence,
@@ -402,6 +520,10 @@ export function createConventionalOcrProvider(options?: {
                     visionRes.pagesProcessed * VISION_ESTIMATED_COST_OVER_FREE_TIER_BRL * 10000
                   ) / 10000,
               warnings,
+              pagesTotal: visionRes.pagesTotal,
+              pagesProcessed: visionRes.pagesProcessed,
+              failedPages: [],
+              truncated: visionRes.truncated,
             };
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Falha temporária no Cloud Vision OCR.';
@@ -426,6 +548,16 @@ export function createConventionalOcrProvider(options?: {
           `Qualidade óptica baixa (${localRes.confidence}% de confiança no OCR local). Revise atentamente os campos extraídos antes de confirmar.`
         );
       }
+      if (localRes.failedPages && localRes.failedPages.length > 0) {
+        warnings.push(
+          `Não foi possível ler com clareza a(s) página(s) ${localRes.failedPages.join(', ')} no OCR local. Confira se faltam lançamentos.`
+        );
+      }
+      if (localRes.truncated && localRes.pagesTotal) {
+        warnings.push(
+          `O PDF escaneado tem ${localRes.pagesTotal} páginas; foram processadas ${localRes.pagesProcessed ?? 0}. Envie o PDF digital original ou divida o arquivo para leitura completa.`
+        );
+      }
 
       return {
         text: localRes.text,
@@ -434,6 +566,10 @@ export function createConventionalOcrProvider(options?: {
         processingMethod: 'ocr_local',
         estimatedCostBrl: 0,
         warnings,
+        pagesTotal: localRes.pagesTotal,
+        pagesProcessed: localRes.pagesProcessed,
+        failedPages: localRes.failedPages,
+        truncated: localRes.truncated,
       };
     },
   };

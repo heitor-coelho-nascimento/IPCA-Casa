@@ -1734,9 +1734,28 @@ export interface ExtractedExpenseItem {
   sourceDocId: string;
   sourceFileName: string;
   description: string;
+  originalDescription?: string;
+  merchantName?: string;
   amount: number | null;
   date: string; // YYYY-MM-DD ou ''
   movementType: 'debito' | 'credito' | 'transferencia' | 'pagamento_cartao';
+  cashflowDirection?: 'entrada' | 'saida';
+  movementSubtype?:
+    | 'compra_debito'
+    | 'compra_credito'
+    | 'fatura_cartao'
+    | 'parcelamento'
+    | 'estorno'
+    | 'transferencia_interna'
+    | 'pix_enviado'
+    | 'pix_recebido'
+    | 'salario'
+    | 'boleto'
+    | 'tarifa'
+    | 'rendimento'
+    | 'saque'
+    | 'deposito'
+    | 'outro';
   paymentChannel?: 'PIX' | 'Boleto' | 'Cartão' | 'Transferência' | 'Débito' | 'Outro';
   institution: string;
   externalTransactionId?: string;
@@ -1762,6 +1781,36 @@ export interface ExtractedExpenseItem {
   missingFields: string[];
   recurrenceGroupKey?: string;
   included: boolean;
+}
+
+export interface StatementIgnoredReasonSummary {
+  reason: string;
+  count: number;
+}
+
+export interface StatementValidationSummary {
+  pagesTotal: number;
+  pagesProcessed: number;
+  totalTransactionsIdentified: number;
+  inflowsCount: number;
+  outflowsCount: number;
+  internalTransfersCount: number;
+  cardBillPaymentsCount: number;
+  totalInflows: number;
+  totalOutflows: number;
+  categorizedCount: number;
+  needsReviewCount: number;
+  ignoredLinesCount: number;
+  ignoredReasons: StatementIgnoredReasonSummary[];
+  openingBalance: number | null;
+  closingBalance: number | null;
+  expectedClosingBalance: number | null;
+  balanceDelta: number | null;
+  balanceCheckStatus: 'matched' | 'divergent' | 'not_applicable';
+  runningBalanceMismatches: number;
+  invalidRowsCount: number;
+  issues: string[];
+  needsReview: boolean;
 }
 
 export interface DetectedRecurrenceCandidate {
@@ -1832,7 +1881,11 @@ export interface ProcessedImportDocumentSummary {
   documentDate?: string;
   periodStart?: string;
   periodEnd?: string;
+  openingBalance?: number | null;
   statementBalance?: number | null;
+  pagesTotal?: number;
+  pagesProcessed?: number;
+  statementValidation?: StatementValidationSummary;
   documentTotal?: number | null;
   cnpj?: string;
   accessKey?: string;
@@ -1893,6 +1946,7 @@ export interface ImportedDocumentRecord {
   documentDate?: string;
   periodStart?: string;
   periodEnd?: string;
+  openingBalance?: number;
   statementBalance?: number;
   totalAmount?: number;
   movementsCount?: number;

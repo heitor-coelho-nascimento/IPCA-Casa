@@ -16,6 +16,8 @@ import type {
   SalaryValueKind,
   SmartImportConfidence,
   SmartImportDocumentType,
+  StatementIgnoredReasonSummary,
+  StatementValidationSummary,
 } from '../../types/index.js';
 import { parseCsvLine, parseLocalizedNumber } from '../../utils/csvImport.js';
 import {
@@ -29,6 +31,7 @@ import {
   resolveBasketItemDetailLevel,
   resolveBasketItemDivision,
 } from '../basketCatalog.js';
+import { validateBankStatementIntegrity } from './statementValidation.js';
 
 export const SMART_EXPENSE_CATEGORIES: readonly ExpenseSmartCategory[] = [
   'Alimentação',
@@ -271,7 +274,9 @@ export function parseSignedLocalizedAmount(raw: unknown): number | null {
   if (typeof raw === 'number') {
     return Number.isFinite(raw) ? round2(raw) : null;
   }
-  const text = String(raw ?? '').trim();
+  const text = String(raw ?? '')
+    .replace(/[\u2212\u2013\u2014]/g, '-')
+    .trim();
   if (!text) return null;
 
   let negative = false;
@@ -280,10 +285,16 @@ export function parseSignedLocalizedAmount(raw: unknown): number | null {
     negative = true;
     cleaned = cleaned.slice(1, -1).trim();
   }
-  if (cleaned.endsWith('D') || cleaned.endsWith('-')) {
+  if (/[Dd]$/.test(cleaned) && /\d/.test(cleaned)) {
     negative = true;
     cleaned = cleaned.slice(0, -1).trim();
-  } else if (cleaned.endsWith('C') || cleaned.endsWith('+')) {
+  } else if (/[Cc]$/.test(cleaned) && /\d/.test(cleaned)) {
+    cleaned = cleaned.slice(0, -1).trim();
+  }
+  if (cleaned.endsWith('-')) {
+    negative = true;
+    cleaned = cleaned.slice(0, -1).trim();
+  } else if (cleaned.endsWith('+')) {
     cleaned = cleaned.slice(0, -1).trim();
   }
   if (cleaned.startsWith('-')) {
@@ -866,8 +877,10 @@ export function parseOfxStatement(params: {
   institution: string;
   periodStart: string;
   periodEnd: string;
+  openingBalance: number | null;
   statementBalance: number | null;
   expenses: ExtractedExpenseItem[];
+  validation: StatementValidationSummary;
   warnings: string[];
 } {
   const warnings: string[] = [];
@@ -903,7 +916,9 @@ export function parseOfxStatement(params: {
     if (!description && trnAmt === null) continue;
     idx += 1;
 
-    const isCredit = (trnAmt !== null && trnAmt > 0) || trnType === 'CREDIT' || trnType === 'DEP';
+    const isCredit =
+      (trnAmt !== null && trnAmt > 0) ||
+      (trnAmt === null && (trnType === 'CREDIT' || trnType === 'DEP' || trnType === 'INT'));
     const absAmount = trnAmt !== null ? round2(Math.abs(trnAmt)) : null;
     const missingFields: string[] = [];
     if (!description) missingFields.push('Descrição');
@@ -937,7 +952,24 @@ export function parseOfxStatement(params: {
     warnings.push('Nenhuma transação (<STMTTRN>) encontrada no arquivo OFX.');
   }
 
-  return { institution, periodStart, periodEnd, statementBalance, expenses, warnings };
+  const validation = validateBankStatementIntegrity({
+    expenses,
+    openingBalance: null,
+    closingBalance: statementBalance,
+    pagesTotal: 1,
+    pagesProcessed: 1,
+  });
+
+  return {
+    institution,
+    periodStart,
+    periodEnd,
+    openingBalance: null,
+    statementBalance,
+    expenses,
+    validation,
+    warnings,
+  };
 }
 
 // ============================================================================
@@ -1276,6 +1308,71 @@ export function extractInstallmentInfo(
   return { current, total };
 }
 
+export function extractMerchantNameFromDescription(description: string): string {
+  let clean = String(description || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+
+  // Remove prefixos operacionais bancários comuns preservando o nome real do estabelecimento/beneficiário
+  clean = clean
+    .replace(
+      /^(?:transfer[eê]ncia\s+(?:enviada|recebida)\s+(?:pelo\s+)?pix|pix\s+(?:enviado|recebido|qr\s*code|pagamento|transf(?:er[eê]ncia)?|debito|credito)|compra\s+(?:no\s+)?(?:d[eé]bito|cr[eé]dito|cart[aã]o|elo|visa|master(?:card)?)|pag(?:amento|to)?\s+(?:de\s+)?(?:boleto|conta|t[ií]tulo|fatura|pix|qr\s*code)|d[eé]b(?:ito)?\s+aut(?:om[aá]tico)?|ted\s+(?:enviada|recebida)|doc\s+(?:enviado|recebido)|saque\s+(?:24h|banco24horas|eletr[oô]nico)?|dep[oó]sito\s+(?:em\s+conta|identificado|pix)?|estorno\s+(?:de\s+compra|pix)?|reembolso)\b\s*[-–—:/|•]*\s*/i,
+      ''
+    )
+    .replace(/\b(?:cnpj|cpf)\s*[:.]?\s*[\d./*-]+/gi, '')
+    .replace(/\b\d{2}\/\d{2}(?:\/\d{2,4})?\s*(?:\d{2}:\d{2}(?::\d{2})?)?\b/g, '')
+    .replace(/\s*[-–—|•]+\s*$/, '')
+    .replace(/^[-–—|•\s]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (clean.length < 2) {
+    return String(description || '').trim().slice(0, 120);
+  }
+  return clean.slice(0, 120);
+}
+
+export function detectMovementSubtype(params: {
+  description: string;
+  rawMovementType: 'debito' | 'credito';
+  isInternalTransfer: boolean;
+  isCardBillPayment: boolean;
+  hasInstallment: boolean;
+}): NonNullable<ExtractedExpenseItem['movementSubtype']> {
+  if (params.isInternalTransfer) return 'transferencia_interna';
+  if (params.isCardBillPayment) return 'fatura_cartao';
+
+  const norm = normalizeTextKey(params.description);
+  if (/\bestorno\b|\breembolso\b|\bdevolucao\b|\bcashback\b/.test(norm)) return 'estorno';
+  if (params.rawMovementType === 'credito') {
+    if (/\bsalario\b|\bproventos\b|\bfolha\b|\bpagamento salarial\b|\bremuneracao\b|\b13o\b|\bferias\b/.test(norm)) {
+      return 'salario';
+    }
+    if (/\brendimento\b|\bjuros\b|\bdividendo\b|\bremuneracao cdi\b|\brentabilidade\b/.test(norm)) {
+      return 'rendimento';
+    }
+    if (/\bpix\b/.test(norm)) return 'pix_recebido';
+    if (/\bdeposito\b|\bdep dinheiro\b|\bdep cheque\b/.test(norm)) return 'deposito';
+    return 'outro';
+  }
+
+  if (params.hasInstallment) return 'parcelamento';
+  if (/\bsaque\b|\bbanco24horas\b|\bcaixa eletronico\b/.test(norm)) return 'saque';
+  if (/\btarifa\b|\banuidade\b|\biof\b|\bencargo\b|\bjuros rotativo\b|\bmanutencao de conta\b|\bpacote de servicos\b/.test(norm)) {
+    return 'tarifa';
+  }
+  if (/\bpix\b/.test(norm)) return 'pix_enviado';
+  if (/\bboleto\b|\btitulo\b|\bconvenio\b|\bdarf\b|\bgru\b|\btributo\b|\bconta de\b/.test(norm)) {
+    return 'boleto';
+  }
+  if (/\bcompra no credito\b|\bcartao credito\b|\bmastercard\b|\bvisa\b|\belo\b/.test(norm)) {
+    return 'compra_credito';
+  }
+  if (/\bcompra no debito\b|\bcompra deb\b|\bdebito\b|\bdeb aut\b/.test(norm)) {
+    return 'compra_debito';
+  }
+  return 'outro';
+}
+
 export function buildClassifiedExpenseItem(params: {
   id: string;
   sourceDocId: string;
@@ -1295,6 +1392,16 @@ export function buildClassifiedExpenseItem(params: {
   const isCardBillPayment = CARD_BILL_PAYMENT_PATTERNS.some((re) => re.test(norm));
   const paymentChannel = detectPaymentChannel(params.description);
   const installment = extractInstallmentInfo(params.description);
+  const merchantName = extractMerchantNameFromDescription(params.description);
+  const cashflowDirection: 'entrada' | 'saida' =
+    params.rawMovementType === 'credito' ? 'entrada' : 'saida';
+  const movementSubtype = detectMovementSubtype({
+    description: params.description,
+    rawMovementType: params.rawMovementType,
+    isInternalTransfer,
+    isCardBillPayment,
+    hasInstallment: Boolean(installment),
+  });
 
   const movementType: ExtractedExpenseItem['movementType'] = isInternalTransfer
     ? 'transferencia'
@@ -1317,10 +1424,20 @@ export function buildClassifiedExpenseItem(params: {
   }
 
   if (categoryConfidence === 'baixa' && !isInternalTransfer && !isCardBillPayment) {
-    const det = classifyDescriptionDeterministic(params.description, 'Outros gastos');
-    category = det.category;
-    categoryConfidence = det.confidence;
-    categoryReason = det.reason;
+    if (movementSubtype === 'tarifa') {
+      category = 'Serviços';
+      categoryConfidence = 'alta';
+      categoryReason = 'Tarifa ou encargo bancário identificado pela descrição.';
+    } else if (movementSubtype === 'saque') {
+      category = 'Outros gastos';
+      categoryConfidence = 'media';
+      categoryReason = 'Saque em dinheiro — confirme a destinação do gasto se desejar categorizar.';
+    } else {
+      const det = classifyDescriptionDeterministic(params.description, 'Outros gastos');
+      category = det.category;
+      categoryConfidence = det.confidence;
+      categoryReason = det.reason;
+    }
   }
 
   let included = true;
@@ -1328,7 +1445,10 @@ export function buildClassifiedExpenseItem(params: {
 
   if (params.rawMovementType === 'credito' && !isInternalTransfer && !isCardBillPayment) {
     included = false;
-    exclusionReason = 'Entrada/crédito no extrato (listada para confirmação rápida de renda).';
+    exclusionReason =
+      movementSubtype === 'estorno'
+        ? 'Estorno/reembolso identificado no extrato (não contabilizado como nova despesa).'
+        : 'Entrada/crédito no extrato (listada para confirmação rápida de renda).';
   } else if (isInternalTransfer) {
     included = false;
     exclusionReason = 'Transferência entre contas próprias ou aplicação (não é despesa).';
@@ -1348,7 +1468,7 @@ export function buildClassifiedExpenseItem(params: {
     !isInternalTransfer && !isCardBillPayment && params.rawMovementType !== 'credito'
       ? classifyEstablishmentLocally({
           text: params.description,
-          establishment: params.institution,
+          establishment: merchantName || params.institution,
           cnpj: extractedCnpj,
         })
       : {
@@ -1363,9 +1483,13 @@ export function buildClassifiedExpenseItem(params: {
     sourceDocId: params.sourceDocId,
     sourceFileName: params.sourceFileName,
     description: params.description.slice(0, 200),
+    originalDescription: params.description.slice(0, 240),
+    ...(merchantName ? { merchantName } : {}),
     amount: params.amount,
     date: params.date,
     movementType,
+    cashflowDirection,
+    movementSubtype,
     paymentChannel,
     institution: params.institution.slice(0, 120),
     ...(params.externalTransactionId
@@ -1523,22 +1647,73 @@ export function deduplicateExpenses(
   existingItems: BasketItem[] = []
 ): ExtractedExpenseItem[] {
   const seenExternalIds = new Map<string, string>();
-  const seenContextualSigs = new Map<string, { docId: string; fileName: string; countInSameDoc: number }>();
+  // Contagem por assinatura contextual separada por documento:
+  // Preserva 2 compras legítimas idênticas no mesmo dia dentro do MESMO extrato (ex.: 2 corridas Uber de R$ 18,90),
+  // enquanto remove duplicidades quando dois extratos com período sobreposto são enviados juntos!
+  const priorDocsCountBySig = new Map<string, { maxCount: number; fileName: string }>();
+  const currentDocCountByKey = new Map<string, number>();
+  const seenDocIdsOrder = new Map<string, number>();
+  let docOrderSeq = 0;
+
+  for (const exp of expenses) {
+    if (!seenDocIdsOrder.has(exp.sourceDocId)) {
+      docOrderSeq += 1;
+      seenDocIdsOrder.set(exp.sourceDocId, docOrderSeq);
+    }
+  }
+
+  // Pré-calcula a contagem de cada assinatura por documento na ordem de aparição
+  const perDocSigCounts = new Map<string, Map<string, number>>();
+  const buildContextualSig = (exp: ExtractedExpenseItem): string => {
+    const instPart = exp.installmentTotal
+      ? `${exp.installmentCurrent || 0}/${exp.installmentTotal}`
+      : 'avista';
+    return `${normalizeTextKey(exp.description)}||${exp.date || 'nodate'}||${exp.amount ?? 'noamt'}||${exp.movementType}||${exp.paymentChannel || 'Outro'}||${instPart}`;
+  };
+
   const existingByExternalId = new Map<string, BasketItem>();
-  const existingByContext = new Map<string, BasketItem>();
+  const existingByContext = new Map<string, BasketItem[]>();
 
   for (const item of existingItems) {
     if (item.isArchived) continue;
     if (item.externalTransactionId) {
       existingByExternalId.set(item.externalTransactionId.trim(), item);
     }
+    const keys = new Set<string>();
     const ctxKey = normalizeRecurrenceKey(item.supplierName || item.name);
-    if (ctxKey) existingByContext.set(ctxKey, item);
+    if (ctxKey) keys.add(ctxKey);
     const nameKey = normalizeRecurrenceKey(item.name);
-    if (nameKey) existingByContext.set(nameKey, item);
+    if (nameKey) keys.add(nameKey);
+    for (const k of keys) {
+      const arr = existingByContext.get(k) || [];
+      arr.push(item);
+      existingByContext.set(k, arr);
+    }
   }
 
+  const matchedExistingIdsUsed = new Set<string>();
+  let activeDocId: string | null = null;
+  const finalizeDocCountsIntoPrior = (finishedDocId: string) => {
+    const docMap = perDocSigCounts.get(finishedDocId);
+    if (!docMap) return;
+    for (const [sig, count] of docMap.entries()) {
+      const existing = priorDocsCountBySig.get(sig);
+      if (!existing || count > existing.maxCount) {
+        const sample = expenses.find((e) => e.sourceDocId === finishedDocId);
+        priorDocsCountBySig.set(sig, {
+          maxCount: count,
+          fileName: sample?.sourceFileName || 'extrato anterior',
+        });
+      }
+    }
+  };
+
   return expenses.map((exp) => {
+    if (activeDocId !== null && activeDocId !== exp.sourceDocId) {
+      finalizeDocCountsIntoPrior(activeDocId);
+    }
+    activeDocId = exp.sourceDocId;
+
     const extId = exp.externalTransactionId?.trim();
     if (extId) {
       // 1a. FITID / ID bancário já registrado no banco de dados
@@ -1567,22 +1742,23 @@ export function deduplicateExpenses(
       seenExternalIds.set(extId, exp.sourceFileName);
     }
 
-    // 2. Comparação contextual (descrição + data + valor + tipo + canal + parcela)
-    const instPart = exp.installmentTotal
-      ? `${exp.installmentCurrent || 0}/${exp.installmentTotal}`
-      : 'avista';
-    const sig = `${normalizeTextKey(exp.description)}||${exp.date || 'nodate'}||${exp.amount ?? 'noamt'}||${exp.movementType}||${exp.paymentChannel || 'Outro'}||${instPart}`;
+    // 2. Comparação contextual consciente de contagem entre documentos sobrepostos
+    const sig = buildContextualSig(exp);
+    const docSigKey = `${exp.sourceDocId}::${sig}`;
+    const occurrenceInThisDoc = (currentDocCountByKey.get(docSigKey) || 0) + 1;
+    currentDocCountByKey.set(docSigKey, occurrenceInThisDoc);
 
-    const seenCtx = seenContextualSigs.get(sig);
-    if (seenCtx) {
-      // Se tiver FITIDs diferentes explícitos, respeita os IDs bancários (duas compras distintas legítimas no mesmo dia!)
-      if (extId) {
-        // Já validado acima que extId é único -> NÃO marcar como duplicado!
-      } else {
-        const acrossDifferentDocs = seenCtx.docId !== exp.sourceDocId;
-        const reason = acrossDifferentDocs
-          ? `Movimentação já presente em outro extrato enviado ("${seenCtx.fileName}").`
-          : 'Lançamento repetido com mesma descrição, canal, data e valor no documento.';
+    let docMap = perDocSigCounts.get(exp.sourceDocId);
+    if (!docMap) {
+      docMap = new Map<string, number>();
+      perDocSigCounts.set(exp.sourceDocId, docMap);
+    }
+    docMap.set(sig, occurrenceInThisDoc);
+
+    const priorOverlap = priorDocsCountBySig.get(sig);
+    if (priorOverlap && occurrenceInThisDoc <= priorOverlap.maxCount) {
+      if (!extId) {
+        const reason = `Movimentação já presente em outro extrato enviado ("${priorOverlap.fileName}").`;
         return {
           ...exp,
           isPossibleDuplicate: true,
@@ -1591,31 +1767,21 @@ export function deduplicateExpenses(
           exclusionReason: reason,
         };
       }
-    } else {
-      seenContextualSigs.set(sig, {
-        docId: exp.sourceDocId,
-        fileName: exp.sourceFileName,
-        countInSameDoc: 1,
-      });
     }
 
-    // 3. Comparação contextual contra lançamentos já cadastrados no perfil
-    const existingMatch = existingByContext.get(normalizeRecurrenceKey(exp.description));
-    if (
-      existingMatch &&
-      exp.amount !== null &&
-      Math.abs(existingMatch.monthlySpend - exp.amount) <= 0.05 &&
-      exp.date &&
-      existingMatch.currentPriceDate === exp.date
-    ) {
-      // Se ambos possuem IDs bancários distintos, são compras diferentes mesmo com mesmo valor/data
-      if (
-        extId &&
-        existingMatch.externalTransactionId &&
-        existingMatch.externalTransactionId !== extId
-      ) {
-        return exp;
-      }
+    // 3. Comparação contextual contra lançamentos já cadastrados no perfil (1-para-1 para não bloquear compras repetidas no mesmo dia)
+    const candidates = existingByContext.get(normalizeRecurrenceKey(exp.description)) || [];
+    const existingMatch = candidates.find(
+      (cand) =>
+        !matchedExistingIdsUsed.has(cand.id) &&
+        exp.amount !== null &&
+        Math.abs(cand.monthlySpend - exp.amount) <= 0.05 &&
+        Boolean(exp.date) &&
+        cand.currentPriceDate === exp.date &&
+        !(extId && cand.externalTransactionId && cand.externalTransactionId !== extId)
+    );
+    if (existingMatch) {
+      matchedExistingIdsUsed.add(existingMatch.id);
       const reason = `Já registrado anteriormente como "${existingMatch.name}" na mesma data e valor.`;
       return {
         ...exp,
@@ -1778,11 +1944,30 @@ export function parseCsvToMatrix(text: string): string[][] {
   const clean = String(text || '').replace(/^\uFEFF/, '');
   const lines = clean.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length === 0) return [];
-  const header = lines[0];
-  const semiCount = (header.match(/;/g) || []).length;
-  const commaCount = (header.match(/,/g) || []).length;
-  const tabCount = (header.match(/\t/g) || []).length;
-  const delimiter = tabCount > semiCount && tabCount > commaCount ? '\t' : semiCount >= commaCount ? ';' : ',';
+
+  // Analisa até 25 linhas iniciais para detectar o delimitador real da tabela
+  // (bancos brasileiros frequentemente colocam 3 a 10 linhas de metadados antes do cabeçalho real)
+  const sample = lines.slice(0, 25);
+  let semiScore = 0;
+  let commaScore = 0;
+  let tabScore = 0;
+  for (const line of sample) {
+    const sc = (line.match(/;/g) || []).length;
+    const cc = (line.match(/,/g) || []).length;
+    const tc = (line.match(/\t/g) || []).length;
+    if (sc >= 2) semiScore += sc + 2;
+    if (cc >= 2) commaScore += cc + 1;
+    if (tc >= 2) tabScore += tc + 2;
+  }
+  const delimiter =
+    tabScore > semiScore && tabScore > commaScore
+      ? '\t'
+      : semiScore >= commaScore && semiScore > 0
+        ? ';'
+        : commaScore > 0
+          ? ','
+          : ';';
+
   return lines.map((line) => parseCsvLine(line, delimiter));
 }
 
@@ -1794,6 +1979,61 @@ function findHeaderIndex(headersNorm: string[], candidates: string[]): number {
   return -1;
 }
 
+function locateSpreadsheetHeaderRow(rows: string[][]): number {
+  const limit = Math.min(rows.length - 1, 25);
+  let bestIdx = 0;
+  let bestScore = -1;
+
+  const headerTokens = [
+    'data',
+    'dt',
+    'descricao',
+    'historico',
+    'lancamento',
+    'transacao',
+    'valor',
+    'debito',
+    'credito',
+    'saldo',
+    'tipo',
+    'categoria',
+    'produto',
+    'item',
+    'preco',
+    'quantidade',
+    'salario',
+    'bruto',
+    'liquido',
+    'estabelecimento',
+    'documento',
+  ];
+
+  for (let i = 0; i <= limit; i++) {
+    const row = rows[i];
+    if (!row || row.length < 2) continue;
+    const normCells = row.map((c) => normalizeTextKey(c)).filter(Boolean);
+    if (normCells.length < 2) continue;
+
+    let score = 0;
+    for (const cell of normCells) {
+      if (headerTokens.some((tok) => cell === tok || cell.includes(tok))) {
+        score += cell.length <= 24 ? 3 : 1;
+      }
+      // Penaliza linhas que já parecem dados (datas ou números formatados)
+      if (/^\d{2}\/\d{2}\/\d{2,4}$/.test(cell) || /^\d+[.,]\d{2}$/.test(cell)) {
+        score -= 4;
+      }
+    }
+
+    if (score > bestScore && score >= 4) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+
+  return bestIdx;
+}
+
 export function parseSpreadsheetMatrix(params: {
   rows: string[][];
   sourceDocId: string;
@@ -1802,12 +2042,15 @@ export function parseSpreadsheetMatrix(params: {
   hint?: 'auto' | 'produtos' | 'despesas' | 'salarios';
 }): {
   documentType: SmartImportDocumentType;
+  institution?: string;
   products: ExtractedProductItem[];
   expenses: ExtractedExpenseItem[];
   salaries: ExtractedSalaryEntry[];
   periodStart?: string;
   periodEnd?: string;
+  openingBalance?: number | null;
   statementBalance?: number | null;
+  validation?: StatementValidationSummary;
   warnings: string[];
 } {
   const warnings: string[] = [];
@@ -1821,15 +2064,22 @@ export function parseSpreadsheetMatrix(params: {
     };
   }
 
-  const headersNorm = params.rows[0].map((h) => normalizeTextKey(h));
-  const dataRows = params.rows.slice(1);
+  const headerRowIdx = locateSpreadsheetHeaderRow(params.rows);
+  const metadataRows = params.rows.slice(0, headerRowIdx);
+  const headersNorm = params.rows[headerRowIdx].map((h) => normalizeTextKey(h));
+  const dataRows = params.rows.slice(headerRowIdx + 1);
+
+  const metadataText = metadataRows.map((r) => r.join(' ')).join('\n');
+  const detectedMetaInstitution = detectBrazilianInstitution(metadataText);
+  let metaOpeningBalance = extractOpeningBalanceFromText(metadataText);
+  let metaClosingBalance = extractClosingBalanceFromText(metadataText);
 
   const hasSalaryCols =
     findHeaderIndex(headersNorm, ['salario', 'remuneracao', 'holerite', 'contracheque', 'rendimento', 'bruto', 'liquido']) >= 0;
   const hasProductCols =
     findHeaderIndex(headersNorm, ['produto', 'item', 'mercadoria', 'preco unitario', 'preco pago', 'estabelecimento', 'supermercado', 'marca', 'quantidade', 'unidade']) >= 0;
   const hasStatementCols =
-    findHeaderIndex(headersNorm, ['historico', 'transacao', 'lancamento', 'descricao', 'extrato', 'debito', 'credito', 'movimentacao']) >= 0;
+    findHeaderIndex(headersNorm, ['historico', 'transacao', 'lancamento', 'descricao', 'extrato', 'debito', 'credito', 'movimentacao', 'saldo']) >= 0;
 
   let detectedKind: 'produtos' | 'despesas' | 'salarios';
   if (params.hint && params.hint !== 'auto') {
@@ -2009,16 +2259,72 @@ export function parseSpreadsheetMatrix(params: {
   const colBalance = findHeaderIndex(headersNorm, ['saldo', 'saldo final', 'saldo apos', 'balance']);
   const colTxId = findHeaderIndex(headersNorm, ['identificador', 'fitid', 'codigo transacao', 'id transacao', 'autenticacao', 'nsu', 'documento']);
 
+  const ignoredMap = new Map<string, number>();
+  const bumpIgnored = (reason: string) => {
+    ignoredMap.set(reason, (ignoredMap.get(reason) || 0) + 1);
+  };
+  if (metadataRows.length > 0) {
+    ignoredMap.set('Cabeçalho / metadados da conta', metadataRows.length);
+  }
+
+  const hasNegativeInSheet =
+    colAmount >= 0 &&
+    dataRows.some((r) => {
+      const v = parseSignedLocalizedAmount(r[colAmount]);
+      return v !== null && v < 0;
+    });
+
   const expenses: ExtractedExpenseItem[] = [];
   let lastBalance: number | null = null;
   dataRows.forEach((row, idx) => {
     if (row.every((c) => !c.trim())) return;
     const desc = (colDesc >= 0 ? row[colDesc] : row[1] || row[0] || '').trim();
+    const rowJoined = row.join(' ').trim();
+    const normDesc = normalizeTextKey(desc || rowJoined);
+
+    const rowBalance = colBalance >= 0 ? parseSignedLocalizedAmount(row[colBalance]) : null;
+    const genericVal = colAmount >= 0 ? parseSignedLocalizedAmount(row[colAmount]) : null;
+
+    // Ignora linhas de saldo anterior/do dia/final ou totais dentro da tabela, aproveitando o valor para validação matemática
+    const rowTextForBalanceCheck = normalizeTextKey(
+      row
+        .filter((_, colIdx) => colIdx !== colDate && colIdx !== colBalance && colIdx !== colAmount)
+        .join(' ')
+    );
+    const isOpeningBalanceRow =
+      /^saldo\s+(anterior|inicial|transportado)\b/.test(normDesc) ||
+      (/\bsaldo\s+(anterior|inicial|transportado)\b/.test(rowTextForBalanceCheck) &&
+        genericVal === null);
+    if (isOpeningBalanceRow) {
+      const bal = rowBalance ?? genericVal;
+      if (bal !== null && metaOpeningBalance === null) metaOpeningBalance = round2(bal);
+      bumpIgnored('Saldo anterior / inicial');
+      return;
+    }
+    const isClosingOrDailyBalanceRow =
+      /^saldo\s+(final|atual|disponivel|do dia|do periodo|em conta|total)\b/.test(normDesc) ||
+      (/\bsaldo\s+(final|atual|disponivel|do dia|do periodo|em conta|total)\b/.test(
+        rowTextForBalanceCheck
+      ) &&
+        genericVal === null);
+    if (isClosingOrDailyBalanceRow) {
+      const bal = rowBalance ?? genericVal;
+      if (bal !== null) {
+        metaClosingBalance = round2(bal);
+        lastBalance = round2(bal);
+      }
+      bumpIgnored('Saldo do dia / final');
+      return;
+    }
+    if (/^(total|subtotal|resumo)\b/.test(normDesc) && !/\bposto\b|\bsupermercado\b|\bloja\b/.test(normDesc)) {
+      bumpIgnored('Linha de total / resumo');
+      return;
+    }
+
     const date = colDate >= 0 ? parseFlexibleDate(row[colDate]) : parseFlexibleDate(row[0]);
-    const inst = (colInst >= 0 ? row[colInst] : '').trim();
+    const inst = (colInst >= 0 ? row[colInst] : '').trim() || detectedMetaInstitution;
     const explicitCat = colCat >= 0 ? row[colCat] : '';
     const txId = colTxId >= 0 ? String(row[colTxId] || '').trim() : '';
-    const rowBalance = colBalance >= 0 ? parseSignedLocalizedAmount(row[colBalance]) : null;
     if (rowBalance !== null) lastBalance = round2(rowBalance);
 
     let amount: number | null = null;
@@ -2026,7 +2332,6 @@ export function parseSpreadsheetMatrix(params: {
 
     const debitVal = colDebit >= 0 ? parseSignedLocalizedAmount(row[colDebit]) : null;
     const creditVal = colCredit >= 0 ? parseSignedLocalizedAmount(row[colCredit]) : null;
-    const genericVal = colAmount >= 0 ? parseSignedLocalizedAmount(row[colAmount]) : null;
 
     if (debitVal !== null && debitVal !== 0) {
       amount = round2(Math.abs(debitVal));
@@ -2041,17 +2346,23 @@ export function parseSpreadsheetMatrix(params: {
         rawMovementType = 'credito';
       } else if (rawTypeText.includes('deb') || rawTypeText.includes('said') || rawTypeText.includes('desp')) {
         rawMovementType = 'debito';
+      } else if (genericVal < 0) {
+        rawMovementType = 'debito';
+      } else if (hasNegativeInSheet && genericVal > 0) {
+        rawMovementType = 'credito';
       } else {
-        // Convenção bancária: valores negativos em extrato misto são débitos; se toda a planilha tem valores positivos sem sinal, assume débito
-        const hasNegativeInSheet = dataRows.some((r) => {
-          const v = colAmount >= 0 ? parseSignedLocalizedAmount(r[colAmount]) : null;
-          return v !== null && v < 0;
-        });
-        rawMovementType = hasNegativeInSheet && genericVal > 0 ? 'credito' : 'debito';
+        const clearlyCredit = /\b(salario|pix recebido|deposito|estorno|rendimento|reembolso|ted recebida|credito)\b/.test(
+          normDesc
+        );
+        rawMovementType = clearlyCredit ? 'credito' : 'debito';
       }
     }
 
     if (!desc && amount === null) return;
+    if (amount === null && !date) {
+      bumpIgnored('Linha informativa sem data e valor');
+      return;
+    }
 
     const missingFields: string[] = [];
     if (!desc) missingFields.push('Descrição');
@@ -2080,16 +2391,31 @@ export function parseSpreadsheetMatrix(params: {
     .map((e) => e.date)
     .filter(Boolean)
     .sort();
+  const closingBalance = metaClosingBalance ?? lastBalance;
+  const ignoredReasons: StatementIgnoredReasonSummary[] = Array.from(ignoredMap.entries()).map(
+    ([reason, count]) => ({ reason, count })
+  );
+  const validation = validateBankStatementIntegrity({
+    expenses,
+    openingBalance: metaOpeningBalance,
+    closingBalance,
+    pagesTotal: 1,
+    pagesProcessed: 1,
+    ignoredReasons,
+  });
 
   return {
     documentType: params.fileFormat === 'excel' ? 'extrato_excel' : 'extrato_csv',
+    institution: detectedMetaInstitution || undefined,
     products: [],
     expenses,
     salaries: [],
     periodStart: sortedDates[0] || '',
     periodEnd: sortedDates[sortedDates.length - 1] || '',
-    statementBalance: lastBalance,
-    warnings,
+    openingBalance: metaOpeningBalance,
+    statementBalance: closingBalance,
+    validation,
+    warnings: [...warnings, ...validation.issues],
   };
 }
 
@@ -3004,7 +3330,7 @@ export function parseLegacyXlsBuffer(bytes: Uint8Array): {
   if (!isLegacyXlsOle2Header(bytes)) {
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     const matrix = parseCsvToMatrix(text);
-    if (matrix.length >= 2 && matrix[0].length >= 2) {
+    if (matrix.length >= 2 && matrix.some((row) => row.length >= 2)) {
       return { rows: matrix, warnings };
     }
     throw new Error(
@@ -3082,18 +3408,63 @@ const KNOWN_BR_BANKS: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /\bxp\s+investimentos\b|\bbanco\s+xp\b/i, label: 'XP' },
 ];
 
-const STATEMENT_NOISE_LINE_PATTERNS = [
-  /^saldo\s+(anterior|inicial|final|atual|dispon[ií]vel|do\s+dia|em\s+conta|bloqueado)/i,
-  /^total\s+(de\s+)?(entradas|sa[ií]das|d[eé]bitos|cr[eé]ditos|geral|da\s+fatura)/i,
-  /^resumo\s+(do\s+m[eê]s|financeiro|da\s+conta|da\s+fatura)/i,
-  /^extrato\s+(banc[aá]rio|de\s+conta|mensal|simplificado)/i,
-  /^data\s+(descri[cç][aã]o|hist[oó]rico|lan[cç]amento)/i,
-  /^p[aá]gina\s+\d+/i,
-  /^ag[eê]ncia\b.*\bconta\b/i,
+const STATEMENT_NOISE_CATEGORY_RULES: Array<{ pattern: RegExp; reason: string }> = [
+  {
+    pattern: /^saldo\s+(anterior|inicial|transportado|em\s+\d{2}\/\d{2})/i,
+    reason: 'Saldo anterior / inicial',
+  },
+  {
+    pattern: /^saldo\s+(final|atual|dispon[ií]vel|do\s+dia|do\s+per[ií]odo|em\s+conta|bloqueado|total|provis[oó]rio|conta\s+corrente|l[ií]quido)/i,
+    reason: 'Saldo do dia / final',
+  },
+  {
+    pattern: /^(?:total|subtotal)\s+(?:de\s+|das?\s+|dos?\s+)?(?:entradas|sa[ií]das|d[eé]bitos|cr[eé]ditos|geral|da\s+fatura|movimenta[çc][oõ]es|lan[çc]amentos|do\s+dia|no\s+per[ií]odo|despesas)/i,
+    reason: 'Linha de total / resumo',
+  },
+  {
+    pattern: /^(?:resumo|demonstrativo)\s+(?:do\s+m[eê]s|financeiro|da\s+conta|da\s+fatura|de\s+movimenta)/i,
+    reason: 'Linha de total / resumo',
+  },
+  {
+    pattern: /^(?:extrato\s+(?:banc[aá]rio|de\s+conta|conta\s+corrente|mensal|simplificado|consolidado|do\s+per[ií]odo)|movimenta[çc][oõ]es\s+da\s+conta|lan[çc]amentos\s+(?:da\s+conta|do\s+per[ií]odo|futuros))/i,
+    reason: 'Cabeçalho do documento',
+  },
+  {
+    pattern: /^data\s+(?:descri[cç][aã]o|hist[oó]rico|lan[cç]amento|movimenta[cç][aã]o|valor|tipo|documento)/i,
+    reason: 'Cabeçalho de coluna',
+  },
+  {
+    pattern: /^(?:p[aá]gina|pag\.?|fl\.?)\s*\d+(?:\s*(?:de|\/)\s*\d+)?$/i,
+    reason: 'Paginação / rodapé',
+  },
+  {
+    pattern: /^(?:ag[eê]ncia|ag\.?)\b.*\b(?:conta|cc|c\/c)\b/i,
+    reason: 'Dados da conta / cabeçalho',
+  },
+  {
+    pattern: /^(?:cliente|titular|correntista|conta\s+corrente|per[ií]odo|emitido\s+em|emiss[aã]o|sac|ouvidoria|central\s+de\s+atendimento|limite\s+(?:cheque|especial|total|dispon[ií]vel)|cheque\s+especial|rende\s+mais|este\s+documento\s+n[aã]o\s+vale|valores\s+em\s+reais|moeda\s*:?\s*brl)\b/i,
+    reason: 'Cabeçalho / rodapé informativo',
+  },
+  {
+    pattern: /^(?:nu\s+pagamentos|banco\s+inter|ita[uú]\s+unibanco|banco\s+bradesco|banco\s+santander|banco\s+do\s+brasil|caixa\s+econ[oô]mica|banco\s+c6|mercado\s+pago\s+institui|picpay\s+bank)\b/i,
+    reason: 'Cabeçalho / rodapé institucional',
+  },
 ];
 
+function classifyStatementNoiseLine(line: string): string | null {
+  const trimmed = line.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return 'Linha vazia';
+  if (/^[-_=*•.·—–\s|]+$/.test(trimmed)) return 'Separador visual';
+  for (const rule of STATEMENT_NOISE_CATEGORY_RULES) {
+    if (rule.pattern.test(trimmed)) {
+      return rule.reason;
+    }
+  }
+  return null;
+}
+
 function detectBrazilianInstitution(text: string): string {
-  const sample = text.slice(0, 2500);
+  const sample = text.slice(0, 3500);
   for (const bank of KNOWN_BR_BANKS) {
     if (bank.pattern.test(sample)) {
       return bank.label;
@@ -3104,66 +3475,274 @@ function detectBrazilianInstitution(text: string): string {
 
 function detectStatementReferenceYear(text: string): number {
   const periodYearMatch = text.match(
-    /(?:per[ií]odo|compet[eê]ncia|emiss[aã]o|refer[eê]ncia|extrato)[^\n]{0,60}\b(20\d{2})\b/i
+    /(?:per[ií]odo|compet[eê]ncia|emiss[aã]o|refer[eê]ncia|extrato)[^\n]{0,80}\b(20\d{2})\b/i
   );
   if (periodYearMatch) {
     const yr = Number(periodYearMatch[1]);
     if (yr >= 2015 && yr <= 2035) return yr;
   }
-  const fullDateMatch = text.match(/\b\d{2}\/\d{2}\/(20\d{2})\b/);
+  const fullDateMatch = text.match(/\b\d{2}[/.-]\d{2}[/.-](20\d{2})\b/);
   if (fullDateMatch) {
     const yr = Number(fullDateMatch[1]);
+    if (yr >= 2015 && yr <= 2035) return yr;
+  }
+  const isoMatch = text.match(/\b(20\d{2})-\d{2}-\d{2}\b/);
+  if (isoMatch) {
+    const yr = Number(isoMatch[1]);
     if (yr >= 2015 && yr <= 2035) return yr;
   }
   return new Date().getFullYear();
 }
 
-function extractClosingBalanceFromText(text: string): number | null {
-  const balanceRegex =
-    /(?:saldo\s+(?:final|atual|dispon[ií]vel|em\s+conta|total)(?:[^\n\d-]{0,24}(?:\d{2}\/\d{2}(?:\/\d{2,4})?)?[^\n\d-]{0,24}))([+-]?\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}\s*[CD]?)/gi;
-  let lastFound: number | null = null;
+function extractLabeledAmountFromText(text: string, regex: RegExp, takeLast: boolean): number | null {
+  let found: number | null = null;
   let m: RegExpExecArray | null;
-  while ((m = balanceRegex.exec(text)) !== null) {
-    const raw = m[1].trim();
-    const isDebitSuffix = /\bD$/i.test(raw);
-    const cleaned = raw.replace(/\s*[CD]$/i, '');
-    const parsed = parseSignedLocalizedAmount(cleaned);
+  const normalizedText = text.replace(/[\u2212\u2013\u2014]/g, '-');
+  while ((m = regex.exec(normalizedText)) !== null) {
+    const raw = (m[1] || '').trim();
+    const parsed = parseSignedLocalizedAmount(raw);
     if (parsed !== null) {
-      lastFound = round2(isDebitSuffix && parsed > 0 ? -parsed : parsed);
+      found = round2(parsed);
+      if (!takeLast) return found;
     }
   }
-  return lastFound;
+  return found;
+}
+
+function extractOpeningBalanceFromText(text: string): number | null {
+  return extractLabeledAmountFromText(
+    text,
+    /(?:saldo\s+(?:anterior|inicial|transportado)\b)(?:[ \t]+(?:em|de)?[ \t]*\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?)?[^\n\d(-]{0,24}([+-]?[ \t]*(?:R\$[ \t]*)?(?:\([ \t]*)?[+-]?[ \t]*(?:\d{1,3}(?:\.\d{3})*|\d+),\d{2}[ \t]*\)?[ \t]*[+-]?(?:[ \t]*[CD](?!\w))?)/gi,
+    false
+  );
+}
+
+function extractClosingBalanceFromText(text: string): number | null {
+  return extractLabeledAmountFromText(
+    text,
+    /(?:saldo\s+(?:final|atual|dispon[ií]vel|em\s+conta|total|l[ií]quido)\b)(?:[ \t]+(?:em|de)?[ \t]*\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?)?[^\n\d(-]{0,24}([+-]?[ \t]*(?:R\$[ \t]*)?(?:\([ \t]*)?[+-]?[ \t]*(?:\d{1,3}(?:\.\d{3})*|\d+),\d{2}[ \t]*\)?[ \t]*[+-]?(?:[ \t]*[CD](?!\w))?)/gi,
+    true
+  );
+}
+
+function extractDeclaredTotalsFromText(text: string): {
+  declaredTotalCredits: number | null;
+  declaredTotalDebits: number | null;
+} {
+  const credits = extractLabeledAmountFromText(
+    text,
+    /(?:total\s+(?:de\s+|das?\s+)?(?:entradas|cr[eé]ditos))[^\n\d-]{0,24}([+-]?\s*(?:R\$\s*)?(?:\d{1,3}(?:\.\d{3})*|\d+),\d{2})/gi,
+    true
+  );
+  const debits = extractLabeledAmountFromText(
+    text,
+    /(?:total\s+(?:de\s+|das?\s+)?(?:sa[ií]das|d[eé]bitos))[^\n\d-]{0,24}([+-]?\s*(?:R\$\s*)?(?:\(\s*)?[+-]?\s*(?:\d{1,3}(?:\.\d{3})*|\d+),\d{2}\s*\)?[+-]?)/gi,
+    true
+  );
+  return {
+    declaredTotalCredits: credits !== null ? round2(Math.abs(credits)) : null,
+    declaredTotalDebits: debits !== null ? round2(Math.abs(debits)) : null,
+  };
+}
+
+const PT_MONTH_FULL_AND_ABBR_MAP: Record<string, string> = {
+  jan: '01',
+  janeiro: '01',
+  fev: '02',
+  fevereiro: '02',
+  mar: '03',
+  marco: '03',
+  abril: '04',
+  abr: '04',
+  mai: '05',
+  maio: '05',
+  jun: '06',
+  junho: '06',
+  jul: '07',
+  julho: '07',
+  ago: '08',
+  agosto: '08',
+  set: '09',
+  setembro: '09',
+  out: '10',
+  outubro: '10',
+  nov: '11',
+  novembro: '11',
+  dez: '12',
+  dezembro: '12',
+};
+
+const PT_MONTH_REGEX_PART =
+  '(?:janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)';
+
+const STATEMENT_DATE_TOKEN_PATTERN = `(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/.-]\\d{1,2}(?:[/.-]\\d{2,4})?(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?|\\d{1,2}\\s+(?:de\\s+)?${PT_MONTH_REGEX_PART}\\.?(?:\\s+(?:de\\s+)?\\d{2,4})?)`;
+
+// Reconhece valores monetários brasileiros: R$ -189,90 | -R$ 189,90 | (250,00) | 1.500,00- | 1500,00 | 189,90 D | +4.500,00 C
+const STATEMENT_AMOUNT_TOKEN_PATTERN =
+  '(?:\\(\\s*(?:R\\$\\s*)?(?:\\d{1,3}(?:\\.\\d{3})*|\\d+),\\d{2}\\s*\\)|(?:[+-]\\s*)?(?:R\\$\\s*)?(?:[+-]\\s*)?(?:\\d{1,3}(?:\\.\\d{3})*|\\d+),\\d{2}[+-]?(?:\\s*[CD](?!\\w))?)';
+
+interface ParsedAmountToken {
+  raw: string;
+  absAmount: number;
+  signedAmount: number;
+  explicitSign: 'debito' | 'credito' | null;
+  index: number;
+  endIndex: number;
+}
+
+function parseAmountTokenDetails(rawToken: string): {
+  absAmount: number;
+  signedAmount: number;
+  explicitSign: 'debito' | 'credito' | null;
+} | null {
+  const normalized = rawToken.replace(/[\u2212\u2013\u2014]/g, '-').trim();
+  const isParenNeg = /^\(.*\)$/.test(normalized);
+  const hasDebitSuffix = /\s*D$/i.test(normalized);
+  const hasCreditSuffix = /\s*C$/i.test(normalized);
+  const withoutCD = normalized.replace(/\s*[CD]$/i, '').trim();
+  const hasTrailingMinus = withoutCD.endsWith('-');
+  const hasTrailingPlus = withoutCD.endsWith('+');
+  const hasLeadingMinus = /^[-]|^R\$\s*-/i.test(withoutCD);
+  const hasLeadingPlus = /^[+]|^R\$\s*\+/i.test(withoutCD);
+
+  const parsedVal = parseSignedLocalizedAmount(normalized);
+  if (parsedVal === null || !Number.isFinite(parsedVal)) return null;
+
+  let explicitSign: 'debito' | 'credito' | null = null;
+  if (isParenNeg || hasDebitSuffix || hasTrailingMinus || hasLeadingMinus || parsedVal < 0) {
+    explicitSign = 'debito';
+  } else if (hasCreditSuffix || hasTrailingPlus || hasLeadingPlus) {
+    explicitSign = 'credito';
+  }
+
+  const absAmount = round2(Math.abs(parsedVal));
+  const signedAmount = explicitSign === 'debito' ? -absAmount : absAmount;
+  return { absAmount, signedAmount, explicitSign };
+}
+
+function extractTrailingAmountTokens(line: string): {
+  prefixText: string;
+  tokens: ParsedAmountToken[];
+} {
+  const normalized = line.replace(/[\u2212\u2013\u2014]/g, '-');
+  const regex = new RegExp(STATEMENT_AMOUNT_TOKEN_PATTERN, 'gi');
+  const allMatches: ParsedAmountToken[] = [];
+  let m: RegExpExecArray | null;
+
+  while ((m = regex.exec(normalized)) !== null) {
+    const raw = m[0];
+    const start = m.index;
+    const end = start + raw.length;
+    // Evita capturar números colados em palavras/códigos (ex.: "123456,78" dentro de código, mas aceita espaço/início/pontuação)
+    const prevChar = start > 0 ? normalized[start - 1] : ' ';
+    const nextChar = end < normalized.length ? normalized[end] : ' ';
+    if (/[A-Za-z0-9]/.test(prevChar) && prevChar !== '$') continue;
+    if (/[A-Za-z0-9]/.test(nextChar)) continue;
+
+    const details = parseAmountTokenDetails(raw);
+    if (!details) continue;
+    allMatches.push({
+      raw,
+      ...details,
+      index: start,
+      endIndex: end,
+    });
+  }
+
+  if (allMatches.length === 0) {
+    return { prefixText: normalized.trim(), tokens: [] };
+  }
+
+  // Verifica se o último token realmente encerra a linha (permitindo espaços ou "-" de coluna vazia após ele)
+  const last = allMatches[allMatches.length - 1];
+  const trailingJunk = normalized.slice(last.endIndex).trim();
+  if (trailingJunk && !/^[-–—/|\s]+$/.test(trailingJunk)) {
+    return { prefixText: normalized.trim(), tokens: [] };
+  }
+
+  // Coleta até 3 tokens monetários consecutivos no final da linha (ex.: Valor + Saldo, ou Débito + Crédito + Saldo)
+  const trailingTokens: ParsedAmountToken[] = [last];
+  for (let i = allMatches.length - 2; i >= 0 && trailingTokens.length < 3; i--) {
+    const prev = allMatches[i];
+    const next = trailingTokens[0];
+    const between = normalized.slice(prev.endIndex, next.index).trim();
+    // Entre colunas monetárias normalmente só há espaços ou traço placeholder "-"
+    if (!between || /^[-–—|]+$/.test(between)) {
+      trailingTokens.unshift(prev);
+    } else {
+      break;
+    }
+  }
+
+  const firstTrailing = trailingTokens[0];
+  let prefixText = normalized.slice(0, firstTrailing.index).trim();
+  // Remove traço placeholder de coluna vazia imediatamente antes do valor (ex.: "COMPRA  -  250,00")
+  prefixText = prefixText.replace(/\s+[-–—]\s*$/, '').trim();
+
+  return { prefixText, tokens: trailingTokens };
+}
+
+function stripTrailingDocCodeFromDescription(desc: string): {
+  description: string;
+  docCode?: string;
+} {
+  // Remove número de documento/NSU/autenticação isolado no fim da descrição (ex.: "COMPRA MERCADO  0048219")
+  const m = desc.match(/^(.{3,}?)\s{2,}(\d{4,14})$/);
+  if (m) {
+    return { description: m[1].trim(), docCode: m[2] };
+  }
+  return { description: desc };
 }
 
 /**
- * Parser determinístico (R$ 0 de IA) para extratos bancários em PDF com texto nativo selecionável.
- * Só retorna `matched: true` se extrair lançamentos reais de extrato bancário (com data + descrição + valor)
- * e o documento não tiver características de nota/cupom fiscal (DANFE/NFC-e).
+ * Parser determinístico (R$ 0 de IA) multipágina e multilinhas para extratos bancários brasileiros
+ * em PDF (texto nativo) ou saída de OCR convencional.
+ *
+ * Lê TODAS as páginas e TODAS as linhas do documento sem truncar na primeira página ou primeira transação,
+ * suporta descrições quebradas em 2–4 linhas, continuação de tabelas entre páginas, múltiplos formatos de
+ * data e moeda, extração de saldos (inicial, corrente, final) e validação matemática completa.
  */
 export function parseBrazilianBankStatementText(params: {
   text: string;
   sourceDocId: string;
   sourceFileName: string;
+  knownPagesTotal?: number;
+  knownPagesProcessed?: number;
+  failedPages?: number[];
+  truncated?: boolean;
 }): {
   matched: boolean;
   institution: string;
   periodStart: string;
   periodEnd: string;
+  openingBalance: number | null;
   statementBalance: number | null;
   expenses: ExtractedExpenseItem[];
+  validation: StatementValidationSummary;
   warnings: string[];
 } {
   const rawText = String(params.text || '').trim();
   const warnings: string[] = [];
 
-  if (rawText.length < 40) {
+  const emptyValidation = (pagesTotal = 1, pagesProcessed = 1): StatementValidationSummary =>
+    validateBankStatementIntegrity({
+      expenses: [],
+      pagesTotal,
+      pagesProcessed,
+      failedPages: params.failedPages,
+      truncated: params.truncated,
+    });
+
+  if (rawText.length < 30) {
     return {
       matched: false,
       institution: '',
       periodStart: '',
       periodEnd: '',
+      openingBalance: null,
       statementBalance: null,
       expenses: [],
+      validation: emptyValidation(),
       warnings,
     };
   }
@@ -3172,7 +3751,10 @@ export function parseBrazilianBankStatementText(params: {
   const looksLikeFiscalReceipt =
     /\b(danfe|nfc-?e|cupom\s+fiscal|chave\s+de\s+acesso|sat\s+cf-?e|consumidor\s+eletr[oô]nica|valor\s+aproximado\s+dos\s+tributos)\b/i.test(
       rawText
-    ) && !/\b(extrato\s+banc[aá]rio|extrato\s+de\s+conta|saldo\s+anterior|fatura\s+do\s+cart[aã]o)\b/i.test(rawText);
+    ) &&
+    !/\b(extrato\s+banc[aá]rio|extrato\s+de\s+conta|extrato\s+conta\s+corrente|saldo\s+anterior|fatura\s+do\s+cart[aã]o)\b/i.test(
+      rawText
+    );
 
   if (looksLikeFiscalReceipt) {
     return {
@@ -3180,185 +3762,351 @@ export function parseBrazilianBankStatementText(params: {
       institution: '',
       periodStart: '',
       periodEnd: '',
+      openingBalance: null,
       statementBalance: null,
       expenses: [],
+      validation: emptyValidation(),
       warnings,
     };
   }
 
   const institution = detectBrazilianInstitution(rawText);
   const referenceYear = detectStatementReferenceYear(rawText);
-  const statementBalance = extractClosingBalanceFromText(rawText);
+  let openingBalance = extractOpeningBalanceFromText(rawText);
+  let statementBalance = extractClosingBalanceFromText(rawText);
+  const { declaredTotalCredits, declaredTotalDebits } = extractDeclaredTotalsFromText(rawText);
 
-  const lines = rawText
-    .split(/\r?\n/)
-    .map((line) => line.replace(/\s+/g, ' ').trim())
-    .filter((line) => line.length >= 5);
+  // Detecta se o cabeçalho do extrato declara explicitamente colunas separadas de Débito e Crédito
+  const hasSeparateDebitCreditHeader =
+    /\b(?:d[eé]bito|sa[ií]da)s?\b[^\n]{0,30}\b(?:cr[eé]dito|entrada)s?\b/i.test(rawText);
+  const hasRunningBalanceHeader =
+    /\b(?:valor|d[eé]bito|cr[eé]dito)\b[^\n]{0,40}\bsaldo\b/i.test(rawText);
 
-  const expenses: ExtractedExpenseItem[] = [];
-  let hasExplicitSignedValues = false;
-  const rawMatches: Array<{
-    date: string;
-    description: string;
-    amount: number;
-    explicitSign: 'debito' | 'credito' | null;
-  }> = [];
+  const pageMarkersSeen = new Set<number>();
+  let markerTotalPages = 0;
 
-  const PT_MONTH_MAP: Record<string, string> = {
-    jan: '01',
-    fev: '02',
-    mar: '03',
-    abr: '04',
-    mai: '05',
-    jun: '06',
-    jul: '07',
-    ago: '08',
-    set: '09',
-    out: '10',
-    nov: '11',
-    dez: '12',
+  const rawLines = rawText.split(/\r?\n/);
+  const ignoredMap = new Map<string, number>();
+  const bumpIgnored = (reason: string) => {
+    ignoredMap.set(reason, (ignoredMap.get(reason) || 0) + 1);
   };
 
   const parseStatementDateToken = (rawToken: string): string => {
-    const clean = rawToken.trim();
-    if (/^\d{2}\/\d{2}(?:\/\d{2,4})?$/.test(clean)) {
-      const normalized = clean.length === 5 ? `${clean}/${referenceYear}` : clean;
-      return parseFlexibleDate(normalized);
+    const clean = rawToken
+      .replace(
+        /^(?:segunda|ter[çc]a|quarta|quinta|sexta|s[aá]bado|domingo)(?:-feira)?\s*,?\s*/i,
+        ''
+      )
+      .replace(/\s+\d{2}:\d{2}(?::\d{2})?$/, '')
+      .trim();
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+      return parseFlexibleDate(clean);
     }
-    const abbrMatch = clean.match(
-      /^(\d{1,2})\s*(?:de\s+)?(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)(?:\.?)(?:\s*(?:de\s+)?(\d{2,4}))?$/i
+    if (/^\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?$/.test(clean)) {
+      const parts = clean.split(/[/.-]/);
+      const dd = parts[0].padStart(2, '0');
+      const mm = parts[1].padStart(2, '0');
+      let yyyy = parts[2] || String(referenceYear);
+      if (yyyy.length === 2) yyyy = `20${yyyy}`;
+      return parseFlexibleDate(`${dd}/${mm}/${yyyy}`);
+    }
+    const wordMatch = clean.match(
+      new RegExp(`^(\\d{1,2})\\s*(?:de\\s+)?(${PT_MONTH_REGEX_PART})\\.?(?:\\s*(?:de\\s+)?(\\d{2,4}))?$`, 'i')
     );
-    if (abbrMatch) {
-      const dd = abbrMatch[1].padStart(2, '0');
-      const mm = PT_MONTH_MAP[abbrMatch[2].toLowerCase()];
-      let yyyy = abbrMatch[3] || String(referenceYear);
+    if (wordMatch) {
+      const dd = wordMatch[1].padStart(2, '0');
+      const monthKey = wordMatch[2]
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      const mm = PT_MONTH_FULL_AND_ABBR_MAP[monthKey];
+      let yyyy = wordMatch[3] || String(referenceYear);
       if (yyyy.length === 2) yyyy = `20${yyyy}`;
       if (mm) return parseFlexibleDate(`${dd}/${mm}/${yyyy}`);
     }
     return '';
   };
 
-  // Padrões típicos de extratos brasileiros em PDF:
-  // "10/03/2026 PIX ENVIADO SUPERMERCADO EXTRA -189,90"
-  // "12/03 COMPRA CARTAO DROGARIA SAO PAULO R$ -84,50 D"
-  // "02 ABR 2026 Compra no débito SUPERMERCADO XYZ 142,50-"
-  // "02 ABR 2026" (linha de cabeçalho de data seguida por lançamentos sem data repetida)
-  const dateTokenPattern =
-    '(?:\\d{2}\\/\\d{2}(?:\\/\\d{2,4})?|\\d{1,2}\\s+(?:de\\s+)?(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)\\.?(?:\\s+(?:de\\s+)?\\d{2,4})?)';
-  const amountTokenPattern =
-    '(?:[+-]?\\s*(?:R\\$\\s*)?[+-]?\\s*\\d{1,3}(?:\\.\\d{3})*,\\d{2}[+-]?)';
-  const txLineRegex = new RegExp(
-    `^(${dateTokenPattern})\\s+(.+?)\\s+(${amountTokenPattern})\\s*([CD])?(?:\\s+${amountTokenPattern}\\s*[CD]?)?$`,
-    'i'
-  );
-  const dateHeaderRegex = new RegExp(`^(${dateTokenPattern})$`, 'i');
-  const continuationTxRegex = new RegExp(
-    `^(.{3,}?)\\s+(${amountTokenPattern})\\s*([CD])?(?:\\s+${amountTokenPattern}\\s*[CD]?)?$`,
+  const leadingDateRegex = new RegExp(
+    `^(?:(?:segunda|ter[çc]a|quarta|quinta|sexta|s[aá]bado|domingo)(?:-feira)?\\s*,?\\s*)?(${STATEMENT_DATE_TOKEN_PATTERN})(?:\\s*[-–—|]\\s*|\\s+|$)(.*)$`,
     'i'
   );
 
+  interface RawStatementTx {
+    date: string;
+    description: string;
+    amount: number;
+    explicitSign: 'debito' | 'credito' | null;
+    balanceAfter: number | null;
+    docCode?: string;
+    hasAmount: boolean;
+  }
+
+  const rawMatches: RawStatementTx[] = [];
+  let hasExplicitSignedValues = false;
   let activeHeaderDate = '';
+  let pending: { date: string; lines: string[] } | null = null;
+  let lastRecordedIdx = -1;
+
+  const flushPendingAsNoiseIfOrphan = () => {
+    if (pending) {
+      bumpIgnored('Linha textual sem valor monetário');
+      pending = null;
+    }
+  };
+
+  const chooseAmountAndBalance = (
+    tokens: ParsedAmountToken[],
+    rawLine: string
+  ): {
+    txToken: ParsedAmountToken;
+    balanceAfter: number | null;
+    inferredColSign: 'debito' | 'credito' | null;
+  } | null => {
+    if (tokens.length === 0) return null;
+
+    if (tokens.length === 1) {
+      const tok = tokens[0];
+      if (tok.absAmount === 0) return null;
+      // Em tabelas de 2 colunas Débito / Crédito onde uma coluna está preenchida com "-" ou espaço:
+      // ex.: "COMPRA  250,00  -" (débito) vs "SALARIO  -  4.500,00" (crédito)
+      let inferredColSign: 'debito' | 'credito' | null = null;
+      if (hasSeparateDebitCreditHeader && !tok.explicitSign) {
+        const afterTok = rawLine.slice(tok.endIndex).trim();
+        const beforeTok = rawLine.slice(0, tok.index).trim();
+        if (/^[-–—]$/.test(afterTok)) inferredColSign = 'debito';
+        else if (/\s[-–—]$/.test(beforeTok)) inferredColSign = 'credito';
+      }
+      return { txToken: tok, balanceAfter: null, inferredColSign };
+    }
+
+    if (tokens.length === 2) {
+      const [first, second] = tokens;
+      // Caso 2a: Tabela com Débito + Crédito (um deles é 0,00 e o outro > 0)
+      if (hasSeparateDebitCreditHeader && !hasRunningBalanceHeader) {
+        if (first.absAmount > 0 && second.absAmount === 0) {
+          return { txToken: first, balanceAfter: null, inferredColSign: 'debito' };
+        }
+        if (first.absAmount === 0 && second.absAmount > 0) {
+          return { txToken: second, balanceAfter: null, inferredColSign: 'credito' };
+        }
+      }
+      // Caso 2b (mais comum no BR): [Valor da transação] [Saldo corrente após lançamento]
+      if (first.absAmount === 0) return null;
+      return {
+        txToken: first,
+        balanceAfter: second.signedAmount,
+        inferredColSign: null,
+      };
+    }
+
+    // 3 tokens: [Débito] [Crédito] [Saldo corrente]
+    const [col1, col2, col3] = tokens;
+    if (col1.absAmount > 0 && col2.absAmount === 0) {
+      return { txToken: col1, balanceAfter: col3.signedAmount, inferredColSign: 'debito' };
+    }
+    if (col1.absAmount === 0 && col2.absAmount > 0) {
+      return { txToken: col2, balanceAfter: col3.signedAmount, inferredColSign: 'credito' };
+    }
+    // Se ambos forem não-zero (raro), assume penúltimo valor + último saldo
+    return {
+      txToken: col2.absAmount > 0 ? col2 : col1,
+      balanceAfter: col3.signedAmount,
+      inferredColSign: null,
+    };
+  };
 
   const recordStatementMatch = (
     parsedDate: string,
-    description: string,
-    rawAmountStr: string,
-    cdSuffix: string
-  ) => {
-    const cleanDesc = description.replace(/\s+/g, ' ').trim();
-    if (!cleanDesc || cleanDesc.length < 2) return;
-    if (STATEMENT_NOISE_LINE_PATTERNS.some((p) => p.test(cleanDesc))) return;
+    rawDescription: string,
+    tokens: ParsedAmountToken[],
+    rawLine: string
+  ): boolean => {
+    const cleanDescBase = rawDescription.replace(/\s+/g, ' ').trim();
+    if (!cleanDescBase || cleanDescBase.length < 2) return false;
 
-    const trimmedAmt = rawAmountStr.trim();
-    const hasTrailingMinus = trimmedAmt.endsWith('-');
-    const hasTrailingPlus = trimmedAmt.endsWith('+');
-    const normalizedAmtForParse = trimmedAmt
-      .replace(/^R\$\s*([+-])/i, '$1R$ ')
-      .replace(/[+-]$/, '');
-    const parsedVal = parseSignedLocalizedAmount(
-      hasTrailingMinus ? `-${normalizedAmtForParse}` : normalizedAmtForParse
-    );
-    if (parsedVal === null || parsedVal === 0) return;
+    const noiseReason = classifyStatementNoiseLine(cleanDescBase);
+    if (noiseReason) {
+      // Aproveita saldo anterior/final caso venha com data na mesma linha (ex.: "01/12/2026 SALDO ANTERIOR 1.500,00")
+      if (noiseReason === 'Saldo anterior / inicial' && tokens.length > 0 && openingBalance === null) {
+        openingBalance = tokens[tokens.length - 1].signedAmount;
+      } else if (noiseReason === 'Saldo do dia / final' && tokens.length > 0) {
+        statementBalance = tokens[tokens.length - 1].signedAmount;
+      }
+      bumpIgnored(noiseReason);
+      return false;
+    }
 
-    let explicitSign: 'debito' | 'credito' | null = null;
-    if (
-      cdSuffix === 'D' ||
-      parsedVal < 0 ||
-      hasTrailingMinus ||
-      /^[-]|^R\$\s*-/i.test(trimmedAmt)
-    ) {
-      explicitSign = 'debito';
-      hasExplicitSignedValues = true;
-    } else if (
-      cdSuffix === 'C' ||
-      hasTrailingPlus ||
-      /^[+]|^R\$\s*\+/i.test(trimmedAmt)
-    ) {
-      explicitSign = 'credito';
+    const picked = chooseAmountAndBalance(tokens, rawLine);
+    if (!picked || picked.txToken.absAmount <= 0) return false;
+
+    const { description: cleanDesc, docCode } = stripTrailingDocCodeFromDescription(cleanDescBase);
+    const explicitSign = picked.txToken.explicitSign ?? picked.inferredColSign;
+    if (explicitSign) {
       hasExplicitSignedValues = true;
     }
 
     rawMatches.push({
       date: parsedDate,
       description: cleanDesc,
-      amount: round2(Math.abs(parsedVal)),
+      amount: picked.txToken.absAmount,
       explicitSign,
+      balanceAfter: picked.balanceAfter,
+      docCode,
+      hasAmount: true,
     });
+    lastRecordedIdx = rawMatches.length - 1;
+    return true;
   };
 
-  for (const line of lines) {
-    const headerMatch = line.match(dateHeaderRegex);
-    if (headerMatch) {
-      const parsedHeader = parseStatementDateToken(headerMatch[1]);
-      if (parsedHeader) {
-        activeHeaderDate = parsedHeader;
+  for (const originalLine of rawLines) {
+    const trimmed = originalLine.replace(/[ \t]+/g, (m) => (m.length >= 2 ? '  ' : ' ')).trim();
+    if (!trimmed) continue;
+
+    // 1. Marcador de página emitido pelo extrator de PDF / OCR multipágina (preserva activeHeaderDate e pending!)
+    const pageMarkerMatch = trimmed.match(/^\[\[PAGE:(\d+)\/(\d+)\]\]$/);
+    if (pageMarkerMatch) {
+      pageMarkersSeen.add(Number(pageMarkerMatch[1]));
+      markerTotalPages = Math.max(markerTotalPages, Number(pageMarkerMatch[2]));
+      continue;
+    }
+
+    const singleSpaced = trimmed.replace(/\s+/g, ' ').trim();
+
+    // 2. Linhas explícitas de cabeçalho, rodapé, saldo ou resumo
+    const noiseReason = classifyStatementNoiseLine(singleSpaced);
+    if (noiseReason) {
+      flushPendingAsNoiseIfOrphan();
+      lastRecordedIdx = -1;
+      bumpIgnored(noiseReason);
+      continue;
+    }
+
+    // 3. Verifica se a linha começa com uma DATA
+    const dateLead = singleSpaced.match(leadingDateRegex);
+    if (dateLead) {
+      const parsedDate = parseStatementDateToken(dateLead[1]);
+      if (parsedDate) {
+        flushPendingAsNoiseIfOrphan();
+        lastRecordedIdx = -1;
+        activeHeaderDate = parsedDate;
+        const remainderRaw = (dateLead[2] || '').trim();
+
+        // Caso 3a: Linha só com data (cabeçalho de dia: "02 DEZ 2026" ou "05/12/2026")
+        if (!remainderRaw) {
+          continue;
+        }
+
+        // Caso 3b: Cabeçalho de dia seguido de resumo diário (ex.: "02 DEZ 2026 Total de saídas -542,30")
+        const remainderNoise = classifyStatementNoiseLine(remainderRaw);
+        if (remainderNoise) {
+          const { tokens } = extractTrailingAmountTokens(remainderRaw);
+          if (remainderNoise === 'Saldo anterior / inicial' && tokens.length > 0 && openingBalance === null) {
+            openingBalance = tokens[tokens.length - 1].signedAmount;
+          } else if (remainderNoise === 'Saldo do dia / final' && tokens.length > 0) {
+            statementBalance = tokens[tokens.length - 1].signedAmount;
+          }
+          bumpIgnored(remainderNoise);
+          continue;
+        }
+
+        // Caso 3c: Linha completa na mesma linha (DATA + DESCRIÇÃO + VALOR(ES))
+        // Usa a versão `trimmed` (que preserva espaços duplos de colunas) recortada após a data
+        const trimmedAfterDate = trimmed.replace(leadingDateRegex, '$2').trim();
+        const { prefixText, tokens } = extractTrailingAmountTokens(trimmedAfterDate);
+        if (tokens.length > 0 && prefixText.length >= 2) {
+          recordStatementMatch(parsedDate, prefixText, tokens, trimmedAfterDate);
+          continue;
+        }
+
+        // Caso 3d: Transação quebrada em múltiplas linhas — linha 1 tem DATA + início da descrição (sem valor ainda)
+        pending = { date: parsedDate, lines: [remainderRaw] };
+        continue;
       }
+    }
+
+    // 4. Linha SEM data no início: analisa se contém valores monetários no fim
+    const { prefixText, tokens } = extractTrailingAmountTokens(trimmed);
+
+    // Caso 4a: Há uma transação pendente (iniciada em linha anterior) e esta linha traz o valor (com ou sem continuação de descrição)
+    if (pending) {
+      if (tokens.length > 0) {
+        const mergedDesc = [...pending.lines, prefixText].filter(Boolean).join(' — ');
+        recordStatementMatch(pending.date, mergedDesc, tokens, trimmed);
+        pending = null;
+        continue;
+      }
+      // Continua acumulando linhas de descrição da transação pendente (limite 3 linhas para evitar engolir texto inteiro)
+      if (pending.lines.length < 3 && singleSpaced.length >= 2 && singleSpaced.length <= 140) {
+        pending.lines.push(singleSpaced);
+        continue;
+      }
+      flushPendingAsNoiseIfOrphan();
+    }
+
+    // Caso 4b: Sob um cabeçalho de data ativo (Nubank / Inter / C6 / Mercado Pago), linha com descrição + valor
+    if (activeHeaderDate && tokens.length > 0 && prefixText.length >= 2) {
+      recordStatementMatch(activeHeaderDate, prefixText, tokens, trimmed);
       continue;
     }
 
-    if (STATEMENT_NOISE_LINE_PATTERNS.some((p) => p.test(line))) {
-      continue;
-    }
-
-    const match = line.match(txLineRegex);
-    if (match) {
-      const parsedDate = parseStatementDateToken(match[1]);
-      if (!parsedDate) continue;
-      activeHeaderDate = parsedDate;
-      recordStatementMatch(parsedDate, match[2], match[3], (match[4] || '').toUpperCase());
-      continue;
-    }
-
-    if (activeHeaderDate) {
-      const contMatch = line.match(continuationTxRegex);
-      if (contMatch) {
-        recordStatementMatch(
-          activeHeaderDate,
-          contMatch[1],
-          contMatch[2],
-          (contMatch[3] || '').toUpperCase()
+    // Caso 4c: Sob um cabeçalho de data ativo, linha de descrição pura (sem valor) pode ser:
+    //  (i) detalhe complementar (estabelecimento/beneficiário/CNPJ) da transação que acabou de ser lida
+    //      (ex.: "PIX ENVIADO  -287,50" seguida de "SUPERMERCADO ASSAI LTDA"), OU
+    //  (ii) início de uma nova transação multilinhas cujo valor virá na próxima linha!
+    if (activeHeaderDate && tokens.length === 0 && singleSpaced.length >= 2 && singleSpaced.length <= 120) {
+      const prevTx = lastRecordedIdx >= 0 ? rawMatches[lastRecordedIdx] : null;
+      const looksLikeNewTxHeader =
+        /^(?:transfer[eê]ncia|pix|compra|pag(?:amento|to)|d[eé]bito|ted|doc|boleto|saque|dep[oó]sito|tarifa|sal[aá]rio|estorno|reembolso|rendimento|fatura|recarga)\b/i.test(
+          singleSpaced
         );
+      const prevLooksGenericWithoutMerchant =
+        prevTx !== null &&
+        prevTx.description.length < 65 &&
+        /^(?:transfer[eê]ncia(?:\s+(?:enviada|recebida))?(?:\s+pelo\s+pix)?|pix\s+(?:enviado|recebido)|compra\s+(?:no\s+)?(?:d[eé]bito|cr[eé]dito|cart[aã]o)|pag(?:amento|to)\s+(?:de\s+)?(?:boleto|fatura|pix)?|ted\s+(?:enviada|recebida)|doc\s+(?:enviado|recebido))$/i.test(
+          prevTx.description
+        );
+      const looksLikeMerchantOrCnpjDetail =
+        prevTx !== null &&
+        !looksLikeNewTxHeader &&
+        (prevLooksGenericWithoutMerchant ||
+          /\b(?:ltda|s\.?a\.?|eireli|me|epp|cnpj|cpf|\*{2,3}\.\d{3}\.\d{3})\b/i.test(singleSpaced));
+
+      if (looksLikeMerchantOrCnpjDetail && prevTx) {
+        prevTx.description = `${prevTx.description} — ${singleSpaced}`.slice(0, 200);
+        continue;
       }
+
+      pending = { date: activeHeaderDate, lines: [singleSpaced] };
+      continue;
     }
+
+    bumpIgnored('Linha informativa / não transacional');
   }
 
+  flushPendingAsNoiseIfOrphan();
+
+  // Converte as transações capturadas para ExtractedExpenseItem com classificação determinística
+  const expenses: ExtractedExpenseItem[] = [];
   rawMatches.forEach((m, idx) => {
     let rawMovementType: 'debito' | 'credito' = 'debito';
+    const normDesc = normalizeTextKey(m.description);
+    const clearlyCredit =
+      /\b(salario|pix recebido|transferencia recebida|deposito|estorno|rendimento|reembolso|ted recebida|doc recebido|cashback|credito salarial|resgate)\b/.test(
+        normDesc
+      );
+    const clearlyDebit =
+      /\b(compra|pagto|pagamento|debito|saque|tarifa|boleto|fatura|pix enviado|transferencia enviada|ted enviada|doc enviado|anuidade|iof|aplicacao)\b/.test(
+        normDesc
+      );
+
     if (m.explicitSign) {
       rawMovementType = m.explicitSign;
     } else if (hasExplicitSignedValues) {
-      // Em extrato que usa "-" para saídas, valores sem sinal são créditos/entradas — salvo palavras óbvias de compra/pagamento
-      const normDesc = normalizeTextKey(m.description);
-      const clearlyDebit = /\b(compra|pagto|pagamento|debito|saque|tarifa|boleto|fatura|pix enviado)\b/.test(
-        normDesc
-      );
-      rawMovementType = clearlyDebit ? 'debito' : 'credito';
+      rawMovementType = clearlyDebit && !clearlyCredit ? 'debito' : 'credito';
     } else {
-      const normDesc = normalizeTextKey(m.description);
-      const clearlyCredit = /\b(salario|recebido|pix recebido|deposito|credito|estorno|rendimento|reembolso|ted recebida)\b/.test(
-        normDesc
-      );
-      rawMovementType = clearlyCredit ? 'credito' : 'debito';
+      rawMovementType = clearlyCredit && !clearlyDebit ? 'credito' : 'debito';
     }
 
     expenses.push(
@@ -3371,9 +4119,49 @@ export function parseBrazilianBankStatementText(params: {
         date: m.date,
         rawMovementType,
         institution,
+        externalTransactionId: m.docCode,
+        balanceAfter: m.balanceAfter,
         missingFields: [],
       })
     );
+  });
+
+  const pagesTotal = Math.max(
+    params.knownPagesTotal ?? 0,
+    markerTotalPages,
+    pageMarkersSeen.size,
+    1
+  );
+  const pagesProcessed =
+    params.knownPagesProcessed !== undefined
+      ? params.knownPagesProcessed
+      : pageMarkersSeen.size > 0
+        ? pageMarkersSeen.size
+        : pagesTotal;
+
+  // Se o extrato não trouxe linha explícita "Saldo final", mas todas/últimas transações trouxeram saldo corrente, usa o último saldo corrente
+  if (statementBalance === null && expenses.length > 0) {
+    const withBal = expenses.filter((e) => typeof e.balanceAfter === 'number');
+    if (withBal.length > 0) {
+      statementBalance = withBal[withBal.length - 1].balanceAfter ?? null;
+    }
+  }
+
+  const ignoredReasons: StatementIgnoredReasonSummary[] = Array.from(ignoredMap.entries())
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count);
+
+  const validation = validateBankStatementIntegrity({
+    expenses,
+    openingBalance,
+    closingBalance: statementBalance,
+    declaredTotalCredits,
+    declaredTotalDebits,
+    pagesTotal,
+    pagesProcessed,
+    failedPages: params.failedPages,
+    truncated: params.truncated,
+    ignoredReasons,
   });
 
   if (expenses.length === 0) {
@@ -3382,8 +4170,10 @@ export function parseBrazilianBankStatementText(params: {
       institution,
       periodStart: '',
       periodEnd: '',
+      openingBalance,
       statementBalance,
       expenses: [],
+      validation,
       warnings,
     };
   }
@@ -3398,9 +4188,11 @@ export function parseBrazilianBankStatementText(params: {
     institution,
     periodStart: sortedDates[0] || '',
     periodEnd: sortedDates[sortedDates.length - 1] || '',
+    openingBalance,
     statementBalance,
     expenses,
-    warnings,
+    validation,
+    warnings: [...warnings, ...validation.issues],
   };
 }
 

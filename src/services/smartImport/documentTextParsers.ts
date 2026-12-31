@@ -13,6 +13,7 @@ import type {
   ExtractedProductItem,
   ExtractedSalaryEntry,
   SmartImportConfidence,
+  StatementValidationSummary,
 } from '../../types/index.js';
 import {
   buildProductMissingFields,
@@ -23,6 +24,7 @@ import {
   reconcileUnitPriceAndTotal,
   round2,
 } from './parsers.js';
+import { validateBankStatementIntegrity } from './statementValidation.js';
 import { parseLocalizedNumber } from '../../utils/csvImport.js';
 import { matchBrandInProductText } from '../rulesCatalog.js';
 import { extractCnpjFromText, normalizeCnpjDigits } from '../basketCatalog.js';
@@ -71,7 +73,9 @@ export interface StructuredDocumentTextResult {
   paymentMethod: string;
   periodStart: string;
   periodEnd: string;
+  openingBalance?: number | null;
   statementBalance: number | null;
+  statementValidation?: StatementValidationSummary;
   products: ExtractedProductItem[];
   expenses: ExtractedExpenseItem[];
   salaries: ExtractedSalaryEntry[];
@@ -228,25 +232,38 @@ export function detectDocumentTextKind(
     /\b(inss|irrf|fgts|base\s+c[aá]lc\.?\s*inss)\b/i,
   ].filter((re) => re.test(raw)).length;
 
+  const hasExplicitFiscalHeader =
+    /\b(danfe|nfc-?e|nf-?e|cupom\s+fiscal|sat\s+cf-?e|extrato\s+no\.?\s*\d+|documento\s+auxiliar|consumidor\s+eletr[oô]nica)\b/i.test(
+      raw
+    );
   const receiptHits = [
     /\b(danfe|nfc-?e|nf-?e|cupom\s+fiscal|sat\s+cf-?e|extrato\s+no\.?\s*\d+|documento\s+auxiliar|consumidor\s+eletr[oô]nica)\b/i,
     /\b(valor\s+a\s+pagar|qtd\.?\s*total\s+de\s+itens|valor\s+aproximado\s+dos\s+tributos|chave\s+de\s+acesso)\b/i,
-    /\bcnpj\b/i,
     /\b\d+(?:[.,]\d{1,3})?\s*(?:un|kg|g|l|ml|pct|cx|pc|lt)\s*[x×*]\s*(?:r\$\s*)?\d+[.,]\d{2}/i,
   ].filter((re) => re.test(raw)).length;
 
+  const dateLeadLines = raw
+    .split(/\r?\n/)
+    .filter((l) =>
+      /^\s*(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?|\d{1,2}\s+(?:de\s+)?(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez))/i.test(
+        l
+      )
+    ).length;
+
   const statementHits = [
-    /\b(extrato\s+banc[aá]rio|extrato\s+de\s+conta|extrato\s+conta\s+corrente|fatura\s+do\s+cart[aã]o|lan[çc]amentos\s+da\s+fatura)\b/i,
-    /\b(saldo\s+anterior|saldo\s+final|saldo\s+atual|saldo\s+dispon[ií]vel)\b/i,
-    /\b(pix\s+enviado|pix\s+recebido|compra\s+no\s+d[eé]bito|compra\s+cart[aã]o|pagamento\s+de\s+fatura|ted\s+enviada)\b/i,
-  ].filter((re) => re.test(raw)).length;
+    /\b(extrato\s+banc[aá]rio|extrato\s+de\s+conta|extrato\s+conta\s+corrente|extrato\s+mensal|fatura\s+do\s+cart[aã]o|lan[çc]amentos\s+(?:da\s+fatura|da\s+conta|do\s+per[ií]odo)|movimenta[çc][oõ]es\s+da\s+conta)\b/i,
+    /\b(saldo\s+anterior|saldo\s+inicial|saldo\s+final|saldo\s+atual|saldo\s+dispon[ií]vel|saldo\s+do\s+dia|total\s+de\s+entradas|total\s+de\s+sa[ií]das)\b/i,
+    /\b(pix\s+enviado|pix\s+recebido|transfer[eê]ncia\s+(?:enviada|recebida)|compra\s+no\s+d[eé]bito|compra\s+no\s+cr[eé]dito|compra\s+cart[aã]o|pagamento\s+de\s+fatura|ted\s+enviada|d[eé]bito\s+autom[aá]tico)\b/i,
+  ].filter((re) => re.test(raw)).length + (dateLeadLines >= 3 && !hasExplicitFiscalHeader ? 1 : 0);
 
   if (hint === 'salarios' && payslipHits >= 1) return 'contracheque';
-  if (hint === 'produtos' && receiptHits >= 1) return 'nota_fiscal';
-  if (hint === 'despesas' && statementHits >= 1 && receiptHits < 2) return 'extrato';
+  if (hint === 'produtos' && (receiptHits >= 1 || hasExplicitFiscalHeader)) return 'nota_fiscal';
+  if (hint === 'despesas' && statementHits >= 1 && !hasExplicitFiscalHeader) return 'extrato';
 
   if (payslipHits >= 2 && payslipHits >= receiptHits) return 'contracheque';
-  if (receiptHits >= 2 && receiptHits >= statementHits) return 'nota_fiscal';
+  if (hasExplicitFiscalHeader && statementHits < 2) return 'nota_fiscal';
+  if (statementHits >= 2 && !hasExplicitFiscalHeader) return 'extrato';
+  if (receiptHits >= 2 && receiptHits > statementHits) return 'nota_fiscal';
   if (statementHits >= 1 && receiptHits < 2) return 'extrato';
   if (receiptHits >= 1) return 'nota_fiscal';
   if (payslipHits >= 1) return 'contracheque';
@@ -585,6 +602,10 @@ export function parseExtractedDocumentText(params: {
   sourceDocId: string;
   sourceFileName: string;
   hint?: 'auto' | 'produtos' | 'despesas' | 'salarios';
+  knownPagesTotal?: number;
+  knownPagesProcessed?: number;
+  failedPages?: number[];
+  truncated?: boolean;
 }): StructuredDocumentTextResult {
   const kind = detectDocumentTextKind(params.text, params.hint);
 
@@ -639,7 +660,15 @@ export function parseExtractedDocumentText(params: {
   }
 
   if (kind === 'extrato' || kind === 'desconhecido') {
-    const stmt = parseBrazilianBankStatementText(params);
+    const stmt = parseBrazilianBankStatementText({
+      text: params.text,
+      sourceDocId: params.sourceDocId,
+      sourceFileName: params.sourceFileName,
+      knownPagesTotal: params.knownPagesTotal,
+      knownPagesProcessed: params.knownPagesProcessed,
+      failedPages: params.failedPages,
+      truncated: params.truncated,
+    });
     if (stmt.matched) {
       const docTotal = round2(
         stmt.expenses
@@ -659,7 +688,9 @@ export function parseExtractedDocumentText(params: {
         paymentMethod: '',
         periodStart: stmt.periodStart,
         periodEnd: stmt.periodEnd,
+        openingBalance: stmt.openingBalance,
         statementBalance: stmt.statementBalance,
+        statementValidation: stmt.validation,
         products: [],
         expenses: stmt.expenses,
         salaries: [],
@@ -694,14 +725,15 @@ export function parseExtractedDocumentText(params: {
     }
   }
 
-  // Tentativa determinística de comprovante único (PIX, TED, pagamento de boleto ou recibo bancário)
+  // Tentativa determinística de comprovante único (PIX, TED, pagamento de boleto ou recibo bancário).
+  // NUNCA dispara para extratos bancários com múltiplas movimentações!
   const voucher = parseBrazilianPaymentVoucherText(params);
   if (voucher) {
     return voucher;
   }
 
   return {
-    detectedCategory: 'desconhecido',
+    detectedCategory: kind === 'extrato' ? 'extrato' : 'desconhecido',
     establishmentOrInstitution: '',
     cnpj: extractCnpjFromText(params.text),
     accessKey: extractAccessKey44(params.text),
@@ -713,12 +745,26 @@ export function parseExtractedDocumentText(params: {
     paymentMethod: '',
     periodStart: '',
     periodEnd: '',
+    openingBalance: null,
     statementBalance: null,
+    ...(kind === 'extrato'
+      ? {
+          statementValidation: validateBankStatementIntegrity({
+            expenses: [],
+            pagesTotal: params.knownPagesTotal ?? 1,
+            pagesProcessed: params.knownPagesProcessed ?? 1,
+            failedPages: params.failedPages,
+            truncated: params.truncated,
+          }),
+        }
+      : {}),
     products: [],
     expenses: [],
     salaries: [],
     warnings: [
-      'Não foi possível estruturar automaticamente os campos deste documento com segurança. Nenhum valor foi inventado — revise os dados ou envie o arquivo estruturado (XML NF-e, OFX, CSV, XLSX ou PDF com texto).',
+      kind === 'extrato'
+        ? 'O documento foi reconhecido como extrato bancário, mas não foi possível extrair transações legíveis com segurança. Nenhuma movimentação foi inventada — tente enviar o PDF digital original, OFX, CSV ou XLSX do banco.'
+        : 'Não foi possível estruturar automaticamente os campos deste documento com segurança. Nenhum valor foi inventado — revise os dados ou envie o arquivo estruturado (XML NF-e, OFX, CSV, XLSX ou PDF com texto).',
     ],
   };
 }
@@ -726,6 +772,7 @@ export function parseExtractedDocumentText(params: {
 /**
  * Parser determinístico para comprovantes individuais brasileiros (PIX, TED, boleto, pagamento de conta).
  * Extrai exatamente o valor, data e recebedor presentes no texto — nunca inventa produtos ou valores ausentes.
+ * Trava estrita: jamais reduz um extrato bancário completo (com múltiplas datas/valores ou saldos) a 1 lançamento.
  */
 function parseBrazilianPaymentVoucherText(params: {
   text: string;
@@ -735,8 +782,28 @@ function parseBrazilianPaymentVoucherText(params: {
   const raw = String(params.text || '').trim();
   if (raw.length < 30) return null;
 
+  // Trava anti-falso-positivo: se houver indícios de extrato multipágina, saldo ou múltiplas movimentações, NÃO tratar como comprovante único!
+  if (
+    /\[\[PAGE:\d+\/\d+\]\]/.test(raw) ||
+    /\b(extrato\s+(?:banc[aá]rio|de\s+conta|conta\s+corrente|mensal)|saldo\s+(?:anterior|inicial|final|atual|dispon[ií]vel|do\s+dia)|movimenta[çc][oõ]es\s+da\s+conta|lan[çc]amentos\s+do\s+per[ií]odo|total\s+de\s+(?:entradas|sa[ií]das|d[eé]bitos|cr[eé]ditos))\b/i.test(
+      raw
+    )
+  ) {
+    return null;
+  }
+
+  const distinctDates = new Set(
+    (raw.match(/\b\d{2}[/.-]\d{2}(?:[/.-]\d{2,4})?\b/g) || []).map((d) => d.slice(0, 5))
+  );
+  const moneyLinesCount = raw
+    .split(/\r?\n/)
+    .filter((l) => /\d{1,3}(?:\.\d{3})*,\d{2}/.test(l)).length;
+  if (distinctDates.size >= 3 || moneyLinesCount >= 4) {
+    return null;
+  }
+
   const isVoucher =
-    /\b(comprovante\s+de\s+(?:transfer[eê]ncia|pagamento|pix|opera[çc][aã]o|transa[çc][aã]o)|comprovante\s+pix|pagamento\s+(?:efetuado|realizado|de\s+boleto)|transfer[eê]ncia\s+realizada|pix\s+enviado)\b/i.test(
+    /\b(comprovante\s+de\s+(?:transfer[eê]ncia|pagamento|pix|opera[çc][aã]o|transa[çc][aã]o)|comprovante\s+pix|pagamento\s+(?:efetuado|realizado|de\s+boleto)|transfer[eê]ncia\s+realizada)\b/i.test(
       raw
     );
   if (!isVoucher) return null;
@@ -836,7 +903,14 @@ function parseBrazilianPaymentVoucherText(params: {
     paymentMethod,
     periodStart: date,
     periodEnd: date,
+    openingBalance: null,
     statementBalance: null,
+    statementValidation: validateBankStatementIntegrity({
+      expenses: [expense],
+      pagesTotal: 1,
+      pagesProcessed: 1,
+      isSingleVoucher: true,
+    }),
     products: [],
     expenses: [expense],
     salaries: [],

@@ -3587,17 +3587,27 @@ export class FirestoreService {
       });
     }
 
+    const runInChunks = async <T,>(
+      entries: T[],
+      chunkSize: number,
+      worker: (entry: T) => Promise<void>
+    ): Promise<void> => {
+      for (let i = 0; i < entries.length; i += chunkSize) {
+        const chunk = entries.slice(i, i + chunkSize);
+        await Promise.all(chunk.map((entry) => worker(entry)));
+      }
+    };
+
     if (params.items.length > 0) {
-      await Promise.all(
-        params.items.map((item) =>
-          this.saveBasketItem(userId, { ...item, profileId: profile.id }, !params.priceRecords?.length)
-        )
+      await runInChunks(params.items, 20, (item) =>
+        this.saveBasketItem(userId, { ...item, profileId: profile.id }, !params.priceRecords?.length)
       );
     }
 
     if (params.priceRecords && params.priceRecords.length > 0 && db) {
       const uid = sanitizeFirestoreId(userId, 'usr');
-      for (const pr of params.priceRecords) {
+      await runInChunks(params.priceRecords, 15, async (pr) => {
+        if (!db) return;
         const priceId = sanitizeFirestoreId(pr.id, 'price');
         const path = `users/${uid}/priceHistory/${priceId}`;
         const ref = doc(db, path);
@@ -3612,14 +3622,12 @@ export class FirestoreService {
         } else {
           await setDoc(ref, payload);
         }
-      }
+      });
     }
 
     if (params.importedDocuments && params.importedDocuments.length > 0) {
-      await Promise.all(
-        params.importedDocuments.map((docRec) =>
-          this.saveImportedDocument(userId, { ...docRec, profileId: profile.id })
-        )
+      await runInChunks(params.importedDocuments, 10, (docRec) =>
+        this.saveImportedDocument(userId, { ...docRec, profileId: profile.id })
       );
     }
   }
@@ -3627,6 +3635,7 @@ export class FirestoreService {
   /**
    * Persiste lote confirmado da área IMPORTAÇÃO INTELIGENTE sem sobrescrever flags de onboarding do perfil.
    * Ordem estrita: consumptionGroups -> items -> priceRecords (requer itemExists) -> incomeRecords -> importedDocuments.
+   * Usa gravação em lotes controlados (chunks) para suportar extratos extensos com centenas de movimentações sem throttling.
    */
   static async saveSmartImportBundle(params: {
     userId: string;
@@ -3642,24 +3651,34 @@ export class FirestoreService {
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanProfileId = sanitizeFirestoreId(profileId, 'prof');
 
+    const runInChunks = async <T,>(
+      entries: T[],
+      chunkSize: number,
+      worker: (entry: T) => Promise<void>
+    ): Promise<void> => {
+      for (let i = 0; i < entries.length; i += chunkSize) {
+        const chunk = entries.slice(i, i + chunkSize);
+        await Promise.all(chunk.map((entry) => worker(entry)));
+      }
+    };
+
     if (params.consumptionGroups && params.consumptionGroups.length > 0) {
-      await Promise.all(
-        params.consumptionGroups
-          .filter((g) => g.isCustom)
-          .map((g) => this.saveConsumptionGroup(userId, g))
+      await runInChunks(
+        params.consumptionGroups.filter((g) => g.isCustom),
+        10,
+        (g) => this.saveConsumptionGroup(userId, g)
       );
     }
 
     if (params.items.length > 0) {
-      await Promise.all(
-        params.items.map((item) =>
-          this.saveBasketItem(userId, { ...item, profileId: cleanProfileId }, false)
-        )
+      await runInChunks(params.items, 20, (item) =>
+        this.saveBasketItem(userId, { ...item, profileId: cleanProfileId }, false)
       );
     }
 
     if (params.priceRecords && params.priceRecords.length > 0 && db) {
-      for (const pr of params.priceRecords) {
+      await runInChunks(params.priceRecords, 15, async (pr) => {
+        if (!db) return;
         const priceId = sanitizeFirestoreId(pr.id, 'price');
         const path = `users/${uid}/priceHistory/${priceId}`;
         const ref = doc(db, path);
@@ -3674,11 +3693,12 @@ export class FirestoreService {
         } else {
           await setDoc(ref, payload);
         }
-      }
+      });
     }
 
     if (params.incomeRecords && params.incomeRecords.length > 0 && db) {
-      for (const rec of params.incomeRecords) {
+      await runInChunks(params.incomeRecords, 15, async (rec) => {
+        if (!db) return;
         const incId = sanitizeFirestoreId(rec.id, 'inc');
         const path = `users/${uid}/incomeHistory/${incId}`;
         const ref = doc(db, path);
@@ -3693,14 +3713,12 @@ export class FirestoreService {
         } else {
           await setDoc(ref, payload);
         }
-      }
+      });
     }
 
     if (params.importedDocuments && params.importedDocuments.length > 0) {
-      await Promise.all(
-        params.importedDocuments.map((docRec) =>
-          this.saveImportedDocument(userId, { ...docRec, profileId: cleanProfileId })
-        )
+      await runInChunks(params.importedDocuments, 10, (docRec) =>
+        this.saveImportedDocument(userId, { ...docRec, profileId: cleanProfileId })
       );
     }
   }

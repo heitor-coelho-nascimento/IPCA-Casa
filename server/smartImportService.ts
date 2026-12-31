@@ -287,10 +287,15 @@ function buildDocumentArtifactsFromStructuredText(params: {
   const hasAnyExtracted =
     docProducts.length + docExpenses.length + docSalaries.length > 0 || Boolean(builtReceipt);
   const status: 'processado' | 'parcial' = hasAnyExtracted ? 'processado' : 'parcial';
+  const stmtValidation = structured.statementValidation;
+  const hasStatementDivergence =
+    Boolean(stmtValidation && stmtValidation.balanceCheckStatus === 'divergent') ||
+    Boolean(stmtValidation && stmtValidation.runningBalanceMismatches > 0);
   const hasReviewSignals =
     docWarnings.length > 0 ||
     Boolean(builtReceipt && builtReceipt.missingFields.length > 0) ||
     Boolean(builtReceipt && builtReceipt.hasTotalDivergence) ||
+    Boolean(stmtValidation && stmtValidation.needsReview) ||
     docExpenses.some((e) => e.needsReview) ||
     docSalaries.some((s) => s.missingFields.length > 0);
   const procStatus = params.toProcessingStatus(status, hasReviewSignals);
@@ -322,11 +327,17 @@ function buildDocumentArtifactsFromStructuredText(params: {
     processingMethod,
     aiCallsUsed: 0,
     estimatedCostBrl: Number(estimatedCostBrl.toFixed(4)),
-    hasTotalDivergence: builtReceipt?.hasTotalDivergence,
-    divergenceAmount: builtReceipt?.divergenceAmount ?? null,
+    hasTotalDivergence: builtReceipt?.hasTotalDivergence ?? hasStatementDivergence,
+    divergenceAmount:
+      builtReceipt?.divergenceAmount ??
+      (stmtValidation?.balanceCheckStatus === 'divergent' ? stmtValidation.balanceDelta : null),
     periodStart,
     periodEnd,
-    statementBalance: structured.statementBalance ?? null,
+    openingBalance: structured.openingBalance ?? stmtValidation?.openingBalance ?? null,
+    statementBalance: structured.statementBalance ?? stmtValidation?.closingBalance ?? null,
+    pagesTotal: stmtValidation?.pagesTotal,
+    pagesProcessed: stmtValidation?.pagesProcessed,
+    statementValidation: stmtValidation,
     extractedProductsCount: docProducts.length,
     extractedExpensesCount: docExpenses.length,
     extractedSalariesCount: docSalaries.length,
@@ -592,7 +603,10 @@ export async function processSmartImportBatch(params: {
         allSalaries.push(...res.salaries);
         const totalItems = res.products.length + res.expenses.length + res.salaries.length;
         const status = totalItems > 0 ? 'processado' : 'parcial';
-        const needsReview = res.expenses.some((e) => e.needsReview) || res.warnings.length > 0;
+        const needsReview =
+          res.expenses.some((e) => e.needsReview) ||
+          Boolean(res.validation?.needsReview) ||
+          res.warnings.length > 0;
         const procStatus = toProcessingStatus(status, needsReview);
         const docTotal = round2(
           res.expenses
@@ -611,9 +625,17 @@ export async function processSmartImportBatch(params: {
           processingMethod: 'estruturado',
           aiCallsUsed: 0,
           estimatedCostBrl: 0,
+          establishmentOrInstitution: res.institution || undefined,
           periodStart: res.periodStart || undefined,
           periodEnd: res.periodEnd || undefined,
+          openingBalance: res.openingBalance ?? null,
           statementBalance: res.statementBalance ?? null,
+          pagesTotal: res.validation?.pagesTotal ?? 1,
+          pagesProcessed: res.validation?.pagesProcessed ?? 1,
+          statementValidation: res.validation,
+          hasTotalDivergence: res.validation?.balanceCheckStatus === 'divergent',
+          divergenceAmount:
+            res.validation?.balanceCheckStatus === 'divergent' ? res.validation.balanceDelta : null,
           extractedProductsCount: res.products.length,
           extractedExpensesCount: res.expenses.length,
           extractedSalariesCount: res.salaries.length,
@@ -647,6 +669,12 @@ export async function processSmartImportBatch(params: {
           const totalItems = res.products.length + res.expenses.length + res.salaries.length;
           const combinedWarnings = [...legacy.warnings, ...res.warnings];
           const status = totalItems > 0 ? 'processado' : 'parcial';
+          const procStatus = toProcessingStatus(
+            status,
+            combinedWarnings.length > 0 ||
+              Boolean(res.validation?.needsReview) ||
+              res.expenses.some((e) => e.needsReview)
+          );
           const docTotal = round2(
             res.expenses
               .filter((e) => e.included && e.amount)
@@ -660,13 +688,21 @@ export async function processSmartImportBatch(params: {
             fileHash,
             documentType: res.documentType === 'extrato_excel' ? 'extrato_xls' : res.documentType,
             status,
-            processingStatus: toProcessingStatus(status, combinedWarnings.length > 0),
+            processingStatus: procStatus,
             processingMethod: 'estruturado',
             aiCallsUsed: 0,
             estimatedCostBrl: 0,
+            establishmentOrInstitution: res.institution || undefined,
             periodStart: res.periodStart || undefined,
             periodEnd: res.periodEnd || undefined,
+            openingBalance: res.openingBalance ?? null,
             statementBalance: res.statementBalance ?? null,
+            pagesTotal: res.validation?.pagesTotal ?? 1,
+            pagesProcessed: res.validation?.pagesProcessed ?? 1,
+            statementValidation: res.validation,
+            hasTotalDivergence: res.validation?.balanceCheckStatus === 'divergent',
+            divergenceAmount:
+              res.validation?.balanceCheckStatus === 'divergent' ? res.validation.balanceDelta : null,
             extractedProductsCount: res.products.length,
             extractedExpensesCount: res.expenses.length,
             extractedSalariesCount: res.salaries.length,
@@ -677,7 +713,7 @@ export async function processSmartImportBatch(params: {
           params.onFileProgress?.({
             index: i,
             fileName: safeName,
-            status: toProcessingStatus(status, combinedWarnings.length > 0),
+            status: procStatus,
             processingMethod: 'estruturado',
           });
         } else {
@@ -788,7 +824,9 @@ export async function processSmartImportBatch(params: {
           const status = parsed.expenses.length > 0 ? 'processado' : 'parcial';
           const procStatus = toProcessingStatus(
             status,
-            parsed.expenses.some((e) => e.needsReview) || parsed.warnings.length > 0
+            parsed.expenses.some((e) => e.needsReview) ||
+              parsed.validation.needsReview ||
+              parsed.warnings.length > 0
           );
           const docTotal = round2(
             parsed.expenses
@@ -809,7 +847,11 @@ export async function processSmartImportBatch(params: {
             estimatedCostBrl: 0,
             periodStart: parsed.periodStart || undefined,
             periodEnd: parsed.periodEnd || undefined,
+            openingBalance: parsed.openingBalance ?? null,
             statementBalance: parsed.statementBalance ?? null,
+            pagesTotal: 1,
+            pagesProcessed: 1,
+            statementValidation: parsed.validation,
             extractedProductsCount: 0,
             extractedExpensesCount: parsed.expenses.length,
             extractedSalariesCount: 0,
@@ -862,7 +904,7 @@ export async function processSmartImportBatch(params: {
         }
 
         const matrix = parseCsvToMatrix(text);
-        if (matrix.length >= 2 && matrix[0].length >= 2) {
+        if (matrix.length >= 2 && matrix.some((row) => row.length >= 2)) {
           const res = parseSpreadsheetMatrix({
             rows: matrix,
             sourceDocId: docId,
@@ -877,7 +919,9 @@ export async function processSmartImportBatch(params: {
           const status = totalItems > 0 ? 'processado' : 'parcial';
           const procStatus = toProcessingStatus(
             status,
-            res.expenses.some((e) => e.needsReview) || res.warnings.length > 0
+            res.expenses.some((e) => e.needsReview) ||
+              Boolean(res.validation?.needsReview) ||
+              res.warnings.length > 0
           );
           const docTotal = round2(
             res.expenses
@@ -896,9 +940,17 @@ export async function processSmartImportBatch(params: {
             processingMethod: 'estruturado',
             aiCallsUsed: 0,
             estimatedCostBrl: 0,
+            establishmentOrInstitution: res.institution || undefined,
             periodStart: res.periodStart || undefined,
             periodEnd: res.periodEnd || undefined,
+            openingBalance: res.openingBalance ?? null,
             statementBalance: res.statementBalance ?? null,
+            pagesTotal: res.validation?.pagesTotal ?? 1,
+            pagesProcessed: res.validation?.pagesProcessed ?? 1,
+            statementValidation: res.validation,
+            hasTotalDivergence: res.validation?.balanceCheckStatus === 'divergent',
+            divergenceAmount:
+              res.validation?.balanceCheckStatus === 'divergent' ? res.validation.balanceDelta : null,
             movementsCount: totalItems,
             documentTotal: docTotal > 0 ? docTotal : null,
             extractedProductsCount: res.products.length,
@@ -948,15 +1000,26 @@ export async function processSmartImportBatch(params: {
       }
 
       // 2c-pre. Nível 3: PDF com texto nativo selecionável -> Extração local gratuita via unpdf + parsers determinísticos (R$ 0)
-      // Atende extratos bancários, comprovantes PIX/pagamento, DANFE/NFC-e em PDF e contracheques sem acionar OCR óptico.
+      // Atende extratos bancários multipáginas, comprovantes PIX/pagamento, DANFE/NFC-e em PDF e contracheques sem acionar OCR óptico.
+      let knownPdfPageCount: number | undefined;
       if (mime === 'application/pdf') {
         const localPdf = await pdfTextExtractor(bytes);
+        if (localPdf.pageCount > 0) {
+          knownPdfPageCount = localPdf.pageCount;
+        }
         if (localPdf.hasSelectableText) {
           const structuredPdf = parseExtractedDocumentText({
             text: localPdf.text,
             sourceDocId: docId,
             sourceFileName: safeName,
             hint: file.hint,
+            knownPagesTotal: localPdf.pageCount > 0 ? localPdf.pageCount : undefined,
+            knownPagesProcessed:
+              typeof localPdf.pagesProcessed === 'number' && localPdf.pagesProcessed > 0
+                ? localPdf.pagesProcessed
+                : localPdf.pageCount > 0
+                  ? localPdf.pageCount
+                  : undefined,
           });
           const hasExtractedPdfData =
             structuredPdf.products.length > 0 ||
@@ -1003,6 +1066,7 @@ export async function processSmartImportBatch(params: {
         bytes,
         mimeType: mime,
         fileName: safeName,
+        knownPageCount: knownPdfPageCount,
       });
 
       const structuredOcr = parseExtractedDocumentText({
@@ -1010,6 +1074,10 @@ export async function processSmartImportBatch(params: {
         sourceDocId: docId,
         sourceFileName: safeName,
         hint: file.hint,
+        knownPagesTotal: ocrResult.pagesTotal ?? knownPdfPageCount,
+        knownPagesProcessed: ocrResult.pagesProcessed,
+        failedPages: ocrResult.failedPages,
+        truncated: ocrResult.truncated,
       });
 
       const builtOcr = buildDocumentArtifactsFromStructuredText({
