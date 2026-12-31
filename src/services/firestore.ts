@@ -87,6 +87,75 @@ const MAX_FIRESTORE_NUMBER = 10000000000;
 const MIN_FIRESTORE_SAVINGS = -1000000000;
 const MAX_BATCH_OPERATIONS = 400;
 
+export interface SmartImportPersistFailure {
+  collection:
+    | 'profile'
+    | 'consumptionGroups'
+    | 'basketItems'
+    | 'priceHistory'
+    | 'incomeHistory'
+    | 'importedDocuments';
+  id: string;
+  label?: string;
+  message: string;
+}
+
+export interface SmartImportPersistResult {
+  savedGroupIds: string[];
+  savedItemIds: string[];
+  savedPriceIds: string[];
+  savedIncomeIds: string[];
+  savedDocumentIds: string[];
+  savedItems: BasketItem[];
+  savedPriceRecords: PriceRecord[];
+  savedIncomeRecords: IncomeRecord[];
+  savedDocuments: ImportedDocumentRecord[];
+  failures: SmartImportPersistFailure[];
+  partialFailure: boolean;
+}
+
+export class SmartImportPersistError extends Error {
+  public readonly result: SmartImportPersistResult;
+
+  constructor(message: string, result: SmartImportPersistResult) {
+    super(message);
+    this.name = 'SmartImportPersistError';
+    this.result = result;
+  }
+}
+
+export function formatFirestoreWriteErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  let extracted = raw;
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        extracted = parsed.error.trim();
+      }
+    } catch {
+      // ignora JSON inválido
+    }
+  }
+  const lower = extracted.toLowerCase();
+  if (lower.includes('permission') || lower.includes('insufficient')) {
+    return 'Permissão negada ao gravar no banco de dados. Verifique se sua sessão está ativa e tente novamente.';
+  }
+  if (
+    lower.includes('unavailable') ||
+    lower.includes('network') ||
+    lower.includes('offline') ||
+    lower.includes('deadline') ||
+    lower.includes('failed to fetch')
+  ) {
+    return 'Falha de conexão com o banco de dados. Seus dados da revisão foram preservados — tente novamente em instantes.';
+  }
+  if (lower.includes('unauthenticated') || lower.includes('auth')) {
+    return 'Sua sessão expirou. Faça login novamente para concluir o salvamento.';
+  }
+  return extracted || 'Erro inesperado ao salvar os dados no banco.';
+}
+
 export function clampString(value: unknown, maxLen: number, fallback = ''): string {
   const str = typeof value === 'string' ? value.trim() : String(value ?? fallback).trim();
   const resolved = str || fallback;
@@ -181,6 +250,50 @@ function sanitizeDataOrigin(value: unknown): DataOrigin | undefined {
     return value;
   }
   return undefined;
+}
+
+function sanitizeCloudDataOrigin(value: unknown): Exclude<DataOrigin, 'demonstrativo'> | undefined {
+  const origin = sanitizeDataOrigin(value);
+  if (!origin) return undefined;
+  if (origin === 'demonstrativo') return 'usuario';
+  return origin;
+}
+
+function extractFirestoreErrorCode(error: unknown): string {
+  if (
+    error &&
+    typeof error === 'object' &&
+    'code' in error &&
+    typeof (error as { code?: unknown }).code === 'string'
+  ) {
+    return (error as { code: string }).code.toLowerCase();
+  }
+  const msg = error instanceof Error ? error.message : String(error || '');
+  const lower = msg.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    return 'permission-denied';
+  }
+  if (lower.includes('not-found') || lower.includes('no document to update')) {
+    return 'not-found';
+  }
+  return '';
+}
+
+export function resolveBasketItemCandidateDocIds(itemId: string): string[] {
+  const candidates: string[] = [];
+  const rawTrimmed = String(itemId || '').trim();
+  if (
+    rawTrimmed &&
+    rawTrimmed.length <= BLUEPRINT_LIMITS.ID_MAX &&
+    BLUEPRINT_LIMITS.ID_REGEX.test(rawTrimmed)
+  ) {
+    candidates.push(rawTrimmed);
+  }
+  const sanitized = sanitizeFirestoreId(itemId, 'item');
+  if (sanitized && !candidates.includes(sanitized)) {
+    candidates.push(sanitized);
+  }
+  return candidates;
 }
 
 function sanitizeStrategyStatus(value: unknown): StrategyStatus | undefined {
@@ -1026,7 +1139,7 @@ export function buildMonthlyClosureWritePayload(
   if (typeof closure.ibgeReferenceMonth === 'string') {
     mutable.ibgeReferenceMonth = clampString(closure.ibgeReferenceMonth, BLUEPRINT_LIMITS.DATE_MAX);
   }
-  const origin = sanitizeDataOrigin(closure.dataOrigin);
+  const origin = sanitizeCloudDataOrigin(closure.dataOrigin);
   if (origin) mutable.dataOrigin = origin;
   if (typeof closure.notes === 'string') {
     mutable.notes = clampString(closure.notes, BLUEPRINT_LIMITS.PRICE_NOTES_MAX);
@@ -1116,7 +1229,7 @@ export function buildBasketItemWritePayload(
       .trim()
       .slice(0, BLUEPRINT_LIMITS.REASON_MAX);
   }
-  const origin = sanitizeDataOrigin(item.dataOrigin);
+  const origin = sanitizeCloudDataOrigin(item.dataOrigin);
   if (origin) mutable.dataOrigin = origin;
   if (item.detailLevel === 'detailed_product' || item.detailLevel === 'general_purchase') {
     mutable.detailLevel = item.detailLevel;
@@ -1348,7 +1461,7 @@ export function buildPriceRecordWritePayload(
   ) {
     mutable.regularUnitPrice = nonNegativeNumber(record.regularUnitPrice, 0);
   }
-  const dataOrigin = sanitizeDataOrigin(record.dataOrigin);
+  const dataOrigin = sanitizeCloudDataOrigin(record.dataOrigin);
   if (dataOrigin) mutable.dataOrigin = dataOrigin;
   if (typeof record.comparabilityBroken === 'boolean') {
     mutable.comparabilityBroken = record.comparabilityBroken;
@@ -1418,7 +1531,7 @@ export function buildIncomeRecordWritePayload(
   if (role) mutable.incomeRole = role;
   const pred = sanitizeIncomePredictability(record.incomePredictability);
   if (pred) mutable.incomePredictability = pred;
-  const incOrigin = sanitizeDataOrigin(record.dataOrigin);
+  const incOrigin = sanitizeCloudDataOrigin(record.dataOrigin);
   if (incOrigin) mutable.dataOrigin = incOrigin;
   if (typeof record.notes === 'string') {
     mutable.notes = clampString(record.notes, BLUEPRINT_LIMITS.PRICE_NOTES_MAX);
@@ -2070,7 +2183,7 @@ export class FirestoreService {
           const items: BasketItem[] = snapshot.docs.map((d) => {
             const raw = d.data();
             return {
-              id: raw.id || d.id,
+              id: d.id || String(raw.id || ''),
               profileId: String(raw.profileId || ''),
               profileMode: sanitizeProfileMode(raw.profileMode),
               name: String(raw.name || ''),
@@ -2855,17 +2968,76 @@ export class FirestoreService {
   static async archiveBasketItem(userId: string, itemId: string): Promise<void> {
     assertCanWriteData('Arquivar/excluir item da cesta no Firestore');
     if (!db) return;
+    const firestore = db;
     const uid = sanitizeFirestoreId(userId, 'usr');
-    const cleanItemId = sanitizeFirestoreId(itemId, 'item');
-    const path = `users/${uid}/basketItems/${cleanItemId}`;
+    const candidates = resolveBasketItemCandidateDocIds(itemId);
+    const primaryDocId = candidates[0] || sanitizeFirestoreId(itemId, 'item');
+    const primaryPath = `users/${uid}/basketItems/${primaryDocId}`;
+
+    const tryArchiveOrRemoveDoc = async (docId: string): Promise<'archived' | 'deleted' | 'not-found'> => {
+      const targetPath = `users/${uid}/basketItems/${docId}`;
+      const targetRef = doc(firestore, targetPath);
+      try {
+        await updateDoc(targetRef, {
+          isArchived: true,
+          active: false,
+          updatedAt: serverTimestamp(),
+        });
+        return 'archived';
+      } catch (updateErr) {
+        const code = extractFirestoreErrorCode(updateErr);
+        if (code === 'not-found') {
+          return 'not-found';
+        }
+        if (code === 'permission-denied') {
+          // Verifica se o titular consegue ler o documento; se existir, trata-se de documento legado/fora do schema
+          // atual rejeitado por isValidBasketItem no update parcial — nesse caso, remove via deleteDoc permitido ao titular.
+          const snap = await getDoc(targetRef);
+          if (!snap.exists()) {
+            return 'not-found';
+          }
+          await deleteDoc(targetRef);
+          return 'deleted';
+        }
+        throw updateErr;
+      }
+    };
+
     try {
-      await updateDoc(doc(db, path), {
-        isArchived: true,
-        active: false,
-        updatedAt: serverTimestamp(),
+      for (const candidateId of candidates) {
+        const outcome = await tryArchiveOrRemoveDoc(candidateId);
+        if (outcome === 'archived' || outcome === 'deleted') {
+          return;
+        }
+      }
+
+      // Fallback para documentos cuja chave real no Firestore divirja do campo interno `id`
+      const cleanItemId = sanitizeFirestoreId(itemId, 'item');
+      const snap = await getDocs(
+        query(collection(firestore, `users/${uid}/basketItems`), where('userId', '==', uid), limit(500))
+      );
+      const matchedDoc = snap.docs.find((d) => {
+        const raw = d.data();
+        const rawId = typeof raw.id === 'string' ? raw.id : '';
+        return (
+          d.id === itemId ||
+          rawId === itemId ||
+          sanitizeFirestoreId(d.id, 'item') === cleanItemId ||
+          (rawId && sanitizeFirestoreId(rawId, 'item') === cleanItemId)
+        );
       });
+
+      if (!matchedDoc) {
+        // Item já não existe no Firestore — operação idempotente
+        return;
+      }
+
+      const outcome = await tryArchiveOrRemoveDoc(matchedDoc.id);
+      if (outcome === 'not-found') {
+        return;
+      }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
+      handleFirestoreError(error, OperationType.UPDATE, primaryPath);
     }
   }
 
@@ -2961,7 +3133,7 @@ export class FirestoreService {
       if (updated.packageUnit !== undefined) {
         payload.packageUnit = clampString(updated.packageUnit, BLUEPRINT_LIMITS.UNIT_MAX);
       }
-      const origin = sanitizeDataOrigin(updated.dataOrigin);
+      const origin = sanitizeCloudDataOrigin(updated.dataOrigin);
       if (origin) payload.dataOrigin = origin;
       if (updated.comparabilityBroken !== undefined) {
         payload.comparabilityBroken = Boolean(updated.comparabilityBroken);
@@ -3080,7 +3252,7 @@ export class FirestoreService {
       if (pred) payload.incomePredictability = pred;
     }
     if (updated.dataOrigin !== undefined) {
-      const origin = sanitizeDataOrigin(updated.dataOrigin);
+      const origin = sanitizeCloudDataOrigin(updated.dataOrigin);
       if (origin) payload.dataOrigin = origin;
     }
     if (updated.workingDaysPerMonth !== undefined) {
@@ -3626,113 +3798,401 @@ export class FirestoreService {
     }
 
     if (params.importedDocuments && params.importedDocuments.length > 0) {
-      await runInChunks(params.importedDocuments, 10, (docRec) =>
-        this.saveImportedDocument(userId, { ...docRec, profileId: profile.id })
-      );
+      await runInChunks(params.importedDocuments, 10, async (docRec) => {
+        await this.saveImportedDocument(userId, { ...docRec, profileId: profile.id });
+      });
     }
   }
 
   /**
    * Persiste lote confirmado da área IMPORTAÇÃO INTELIGENTE sem sobrescrever flags de onboarding do perfil.
-   * Ordem estrita: consumptionGroups -> items -> priceRecords (requer itemExists) -> incomeRecords -> importedDocuments.
-   * Usa gravação em lotes controlados (chunks) para suportar extratos extensos com centenas de movimentações sem throttling.
+   * Ordem estrita: profile (garantia de existência) -> consumptionGroups -> items -> priceRecords (requer itemExists) -> incomeRecords -> importedDocuments.
+   * Usa writeBatch em lotes controlados com fallback por registro para:
+   * - suportar extratos extensos com centenas de movimentações;
+   * - garantir persistência real e idempotente no Cloud Firestore;
+   * - isolar eventuais falhas parciais e permitir retentativa segura sem duplicar registros já salvos.
    */
   static async saveSmartImportBundle(params: {
     userId: string;
     profileId: string;
+    profile?: FamilyProfile;
     consumptionGroups?: ConsumptionGroup[];
     items: BasketItem[];
     priceRecords?: PriceRecord[];
     incomeRecords?: IncomeRecord[];
     importedDocuments?: ImportedDocumentRecord[];
-  }): Promise<void> {
+    alreadySavedIds?: {
+      groups?: string[];
+      items?: string[];
+      prices?: string[];
+      incomes?: string[];
+      documents?: string[];
+    };
+  }): Promise<SmartImportPersistResult> {
     assertCanWriteData('Salvar dados da Importação Inteligente no Firestore');
+    const result: SmartImportPersistResult = {
+      savedGroupIds: [],
+      savedItemIds: [],
+      savedPriceIds: [],
+      savedIncomeIds: [],
+      savedDocumentIds: [],
+      savedItems: [],
+      savedPriceRecords: [],
+      savedIncomeRecords: [],
+      savedDocuments: [],
+      failures: [],
+      partialFailure: false,
+    };
+
+    if (!db) {
+      throw new SmartImportPersistError(
+        'Conexão com o banco de dados indisponível no momento. Recarregue a página e tente novamente.',
+        result
+      );
+    }
+
+    const firestore = db;
     const { userId, profileId } = params;
     const uid = sanitizeFirestoreId(userId, 'usr');
     const cleanProfileId = sanitizeFirestoreId(profileId, 'prof');
 
-    const runInChunks = async <T,>(
-      entries: T[],
-      chunkSize: number,
-      worker: (entry: T) => Promise<void>
-    ): Promise<void> => {
-      for (let i = 0; i < entries.length; i += chunkSize) {
-        const chunk = entries.slice(i, i + chunkSize);
-        await Promise.all(chunk.map((entry) => worker(entry)));
+    const skipGroups = new Set(params.alreadySavedIds?.groups || []);
+    const skipItems = new Set(params.alreadySavedIds?.items || []);
+    const skipPrices = new Set(params.alreadySavedIds?.prices || []);
+    const skipIncomes = new Set(params.alreadySavedIds?.incomes || []);
+    const skipDocs = new Set(params.alreadySavedIds?.documents || []);
+
+    // 0. Garante que o documento do perfil exista antes de gravar filhos (profileExists em firestore.rules)
+    const profilePath = `users/${uid}/profiles/${cleanProfileId}`;
+    try {
+      const profileSnap = await getDoc(doc(firestore, profilePath));
+      if (!profileSnap.exists()) {
+        const profileToCreate: FamilyProfile = params.profile
+          ? { ...params.profile, id: cleanProfileId }
+          : {
+              id: cleanProfileId,
+              name: 'Meu Orçamento Familiar',
+              profileMode: 'pessoal',
+              membersCount: 1,
+              referenceRegion: 'Brasil',
+              currency: 'BRL',
+              isDemo: false,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            };
+        await this.saveProfile(userId, profileToCreate);
       }
-    };
-
-    if (params.consumptionGroups && params.consumptionGroups.length > 0) {
-      await runInChunks(
-        params.consumptionGroups.filter((g) => g.isCustom),
-        10,
-        (g) => this.saveConsumptionGroup(userId, g)
-      );
-    }
-
-    if (params.items.length > 0) {
-      await runInChunks(params.items, 20, (item) =>
-        this.saveBasketItem(userId, { ...item, profileId: cleanProfileId }, false)
-      );
-    }
-
-    if (params.priceRecords && params.priceRecords.length > 0 && db) {
-      await runInChunks(params.priceRecords, 15, async (pr) => {
-        if (!db) return;
-        const priceId = sanitizeFirestoreId(pr.id, 'price');
-        const path = `users/${uid}/priceHistory/${priceId}`;
-        const ref = doc(db, path);
-        const snap = await getDoc(ref);
-        const payload = buildPriceRecordWritePayload(
-          { ...pr, id: priceId, profileId: cleanProfileId },
-          uid,
-          !snap.exists()
-        );
-        if (snap.exists()) {
-          await updateDoc(ref, payload);
-        } else {
-          await setDoc(ref, payload);
-        }
+    } catch (error) {
+      result.failures.push({
+        collection: 'profile',
+        id: cleanProfileId,
+        label: params.profile?.name || cleanProfileId,
+        message: formatFirestoreWriteErrorMessage(error),
       });
-    }
-
-    if (params.incomeRecords && params.incomeRecords.length > 0 && db) {
-      await runInChunks(params.incomeRecords, 15, async (rec) => {
-        if (!db) return;
-        const incId = sanitizeFirestoreId(rec.id, 'inc');
-        const path = `users/${uid}/incomeHistory/${incId}`;
-        const ref = doc(db, path);
-        const snap = await getDoc(ref);
-        const payload = buildIncomeRecordWritePayload(
-          { ...rec, id: incId, profileId: cleanProfileId },
-          uid,
-          !snap.exists()
-        );
-        if (snap.exists()) {
-          await updateDoc(ref, payload);
-        } else {
-          await setDoc(ref, payload);
-        }
-      });
-    }
-
-    if (params.importedDocuments && params.importedDocuments.length > 0) {
-      await runInChunks(params.importedDocuments, 10, (docRec) =>
-        this.saveImportedDocument(userId, { ...docRec, profileId: cleanProfileId })
+      result.partialFailure = true;
+      throw new SmartImportPersistError(
+        `Não foi possível validar o perfil financeiro antes da gravação: ${formatFirestoreWriteErrorMessage(error)}`,
+        result
       );
     }
+
+    // 1. Categorias personalizadas (consumptionGroups)
+    const customGroups = (params.consumptionGroups || []).filter(
+      (g) => g.isCustom && !skipGroups.has(g.id)
+    );
+    for (let i = 0; i < customGroups.length; i += 10) {
+      const chunk = customGroups.slice(i, i + 10);
+      await Promise.all(
+        chunk.map(async (g) => {
+          try {
+            await this.saveConsumptionGroup(userId, g);
+            result.savedGroupIds.push(g.id);
+          } catch (error) {
+            result.failures.push({
+              collection: 'consumptionGroups',
+              id: g.id,
+              label: g.name,
+              message: formatFirestoreWriteErrorMessage(error),
+            });
+          }
+        })
+      );
+    }
+
+    // 2. Itens da cesta / despesas e compras (basketItems) em lotes writeBatch com fallback individual
+    const pendingItems = params.items.filter((item) => !skipItems.has(item.id));
+    const failedItemIds = new Set<string>();
+    const ITEM_CHUNK_SIZE = 25;
+
+    for (let i = 0; i < pendingItems.length; i += ITEM_CHUNK_SIZE) {
+      const chunk = pendingItems.slice(i, i + ITEM_CHUNK_SIZE);
+      const prepared = await Promise.all(
+        chunk.map(async (item) => {
+          const cleanItemId = sanitizeFirestoreId(item.id, 'item');
+          const normalizedItem: BasketItem = {
+            ...item,
+            id: cleanItemId,
+            profileId: cleanProfileId,
+          };
+          const path = `users/${uid}/basketItems/${cleanItemId}`;
+          const ref = doc(firestore, path);
+          let exists = false;
+          try {
+            const snap = await getDoc(ref);
+            exists = snap.exists();
+          } catch {
+            exists = false;
+          }
+          const payload = buildBasketItemWritePayload(normalizedItem, uid, !exists);
+          return { rawId: item.id, normalizedItem, ref, exists, payload };
+        })
+      );
+
+      try {
+        const batch = writeBatch(firestore);
+        for (const entry of prepared) {
+          if (entry.exists) {
+            batch.update(entry.ref, entry.payload);
+          } else {
+            batch.set(entry.ref, entry.payload);
+          }
+        }
+        await batch.commit();
+        for (const entry of prepared) {
+          result.savedItemIds.push(entry.rawId);
+          result.savedItems.push(entry.normalizedItem);
+        }
+      } catch {
+        // Fallback por registro para salvar todos os válidos e isolar apenas os que falharam
+        for (const entry of prepared) {
+          try {
+            if (entry.exists) {
+              await updateDoc(entry.ref, entry.payload);
+            } else {
+              await setDoc(entry.ref, entry.payload);
+            }
+            result.savedItemIds.push(entry.rawId);
+            result.savedItems.push(entry.normalizedItem);
+          } catch (itemError) {
+            failedItemIds.add(entry.rawId);
+            failedItemIds.add(entry.normalizedItem.id);
+            result.failures.push({
+              collection: 'basketItems',
+              id: entry.rawId,
+              label: entry.normalizedItem.name,
+              message: formatFirestoreWriteErrorMessage(itemError),
+            });
+          }
+        }
+      }
+    }
+
+    // 3. Histórico de preços (priceHistory) — exige itemExists(userId, itemId)
+    const pendingPrices = (params.priceRecords || []).filter(
+      (pr) => !skipPrices.has(pr.id) && !failedItemIds.has(pr.itemId)
+    );
+    const PRICE_CHUNK_SIZE = 25;
+
+    for (let i = 0; i < pendingPrices.length; i += PRICE_CHUNK_SIZE) {
+      const chunk = pendingPrices.slice(i, i + PRICE_CHUNK_SIZE);
+      const prepared = await Promise.all(
+        chunk.map(async (pr) => {
+          const priceId = sanitizeFirestoreId(pr.id, 'price');
+          const cleanItemId = sanitizeFirestoreId(pr.itemId, 'item');
+          const normalizedPrice: PriceRecord = {
+            ...pr,
+            id: priceId,
+            itemId: cleanItemId,
+            profileId: cleanProfileId,
+          };
+          const path = `users/${uid}/priceHistory/${priceId}`;
+          const ref = doc(firestore, path);
+          let exists = false;
+          try {
+            const snap = await getDoc(ref);
+            exists = snap.exists();
+          } catch {
+            exists = false;
+          }
+          const payload = buildPriceRecordWritePayload(normalizedPrice, uid, !exists);
+          return { rawId: pr.id, normalizedPrice, ref, exists, payload };
+        })
+      );
+
+      try {
+        const batch = writeBatch(firestore);
+        for (const entry of prepared) {
+          if (entry.exists) {
+            batch.update(entry.ref, entry.payload);
+          } else {
+            batch.set(entry.ref, entry.payload);
+          }
+        }
+        await batch.commit();
+        for (const entry of prepared) {
+          result.savedPriceIds.push(entry.rawId);
+          result.savedPriceRecords.push(entry.normalizedPrice);
+        }
+      } catch {
+        for (const entry of prepared) {
+          try {
+            if (entry.exists) {
+              await updateDoc(entry.ref, entry.payload);
+            } else {
+              await setDoc(entry.ref, entry.payload);
+            }
+            result.savedPriceIds.push(entry.rawId);
+            result.savedPriceRecords.push(entry.normalizedPrice);
+          } catch (priceError) {
+            result.failures.push({
+              collection: 'priceHistory',
+              id: entry.rawId,
+              label: entry.normalizedPrice.itemName || entry.rawId,
+              message: formatFirestoreWriteErrorMessage(priceError),
+            });
+          }
+        }
+      }
+    }
+
+    // 4. Entradas / receitas confirmadas (incomeHistory)
+    const pendingIncomes = (params.incomeRecords || []).filter((rec) => !skipIncomes.has(rec.id));
+    const INCOME_CHUNK_SIZE = 25;
+
+    for (let i = 0; i < pendingIncomes.length; i += INCOME_CHUNK_SIZE) {
+      const chunk = pendingIncomes.slice(i, i + INCOME_CHUNK_SIZE);
+      const prepared = await Promise.all(
+        chunk.map(async (rec) => {
+          const incId = sanitizeFirestoreId(rec.id, 'inc');
+          const normalizedInc: IncomeRecord = {
+            ...rec,
+            id: incId,
+            profileId: cleanProfileId,
+          };
+          const path = `users/${uid}/incomeHistory/${incId}`;
+          const ref = doc(firestore, path);
+          let exists = false;
+          try {
+            const snap = await getDoc(ref);
+            exists = snap.exists();
+          } catch {
+            exists = false;
+          }
+          const payload = buildIncomeRecordWritePayload(normalizedInc, uid, !exists);
+          return { rawId: rec.id, normalizedInc, ref, exists, payload };
+        })
+      );
+
+      try {
+        const batch = writeBatch(firestore);
+        for (const entry of prepared) {
+          if (entry.exists) {
+            batch.update(entry.ref, entry.payload);
+          } else {
+            batch.set(entry.ref, entry.payload);
+          }
+        }
+        await batch.commit();
+        for (const entry of prepared) {
+          result.savedIncomeIds.push(entry.rawId);
+          result.savedIncomeRecords.push(entry.normalizedInc);
+        }
+      } catch {
+        for (const entry of prepared) {
+          try {
+            if (entry.exists) {
+              await updateDoc(entry.ref, entry.payload);
+            } else {
+              await setDoc(entry.ref, entry.payload);
+            }
+            result.savedIncomeIds.push(entry.rawId);
+            result.savedIncomeRecords.push(entry.normalizedInc);
+          } catch (incError) {
+            result.failures.push({
+              collection: 'incomeHistory',
+              id: entry.rawId,
+              label: entry.normalizedInc.source || entry.rawId,
+              message: formatFirestoreWriteErrorMessage(incError),
+            });
+          }
+        }
+      }
+    }
+
+    // 5. Metadados dos documentos importados (importedDocuments — imutável, sem update)
+    const pendingDocs = (params.importedDocuments || []).filter((d) => !skipDocs.has(d.id));
+    for (let i = 0; i < pendingDocs.length; i += 10) {
+      const chunk = pendingDocs.slice(i, i + 10);
+      await Promise.all(
+        chunk.map(async (docRec) => {
+          try {
+            const persistedDocId = await this.saveImportedDocument(userId, {
+              ...docRec,
+              profileId: cleanProfileId,
+            });
+            result.savedDocumentIds.push(docRec.id);
+            result.savedDocuments.push({
+              ...docRec,
+              id: persistedDocId || docRec.id,
+              profileId: cleanProfileId,
+            });
+          } catch (docError) {
+            result.failures.push({
+              collection: 'importedDocuments',
+              id: docRec.id,
+              label: docRec.fileName,
+              message: formatFirestoreWriteErrorMessage(docError),
+            });
+          }
+        })
+      );
+    }
+
+    if (result.failures.length > 0) {
+      result.partialFailure = true;
+      const savedTotal =
+        result.savedItemIds.length + result.savedIncomeIds.length + result.savedPriceIds.length;
+      const firstError = result.failures[0]?.message || 'Falha ao gravar registros no Firestore.';
+      const summaryMessage =
+        savedTotal > 0
+          ? `Salvamento parcial: ${savedTotal} registro(s) já foram salvos com segurança, mas ${result.failures.length} registro(s) falharam (${firstError}). Clique em tentar novamente para concluir apenas os pendentes sem duplicar os já salvos.`
+          : `Não foi possível salvar a importação no banco de dados: ${firstError}`;
+      throw new SmartImportPersistError(summaryMessage, result);
+    }
+
+    return result;
   }
 
   static async saveImportedDocument(
     userId: string,
     record: ImportedDocumentRecord
-  ): Promise<void> {
+  ): Promise<string> {
     assertCanWriteData('Salvar metadados de documento importado no Firestore');
-    if (!db) return;
+    if (!db) return sanitizeFirestoreId(record.id, 'doc');
     const uid = sanitizeFirestoreId(userId, 'usr');
-    const docId = sanitizeFirestoreId(record.id, 'doc');
+    let docId = sanitizeFirestoreId(record.id, 'doc');
     const profileId = sanitizeFirestoreId(record.profileId, 'prof');
-    const path = `users/${uid}/importedDocuments/${docId}`;
+    let path = `users/${uid}/importedDocuments/${docId}`;
+
+    // importedDocuments tem `allow update: if false;` em firestore.rules.
+    // Verifica se o ID já existe para evitar PERMISSION_DENIED em retentativas/reprocessamentos.
+    try {
+      const existingSnap = await getDoc(doc(db, path));
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data();
+        const sameHash =
+          typeof existingData?.fileHash === 'string' &&
+          existingData.fileHash === clampString(record.fileHash, BLUEPRINT_LIMITS.DOC_HASH_MAX, 'hash');
+        if (sameHash && !(record.reprocessedCount && record.reprocessedCount > 0)) {
+          return docId;
+        }
+        const suffix = `_r${Date.now().toString(36).slice(-5)}`;
+        docId = sanitizeFirestoreId(`${docId.slice(0, 96)}${suffix}`, 'doc');
+        path = `users/${uid}/importedDocuments/${docId}`;
+      }
+    } catch {
+      // Se getDoc falhar por documento inexistente/regra de get, prossegue com create normalmente
+    }
 
     const allowedDocTypes = new Set<string>([
       'nota_fiscal_imagem',
@@ -3847,7 +4307,13 @@ export class FirestoreService {
       payload.movementsCount = Math.min(5000, Math.round(record.movementsCount));
     }
     if (typeof record.storagePath === 'string' && record.storagePath.trim()) {
-      payload.storagePath = clampString(record.storagePath, 400);
+      const candidatePath = clampString(record.storagePath, 400);
+      const expectedStoragePattern = new RegExp(
+        `^users/${uid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/importedDocuments/[a-zA-Z0-9_-]+/[^/]+$`
+      );
+      if (expectedStoragePattern.test(candidatePath)) {
+        payload.storagePath = candidatePath;
+      }
     }
     if (record.receiptMetadata) {
       const meta: Record<string, unknown> = {
@@ -3889,8 +4355,10 @@ export class FirestoreService {
 
     try {
       await setDoc(doc(db, path), payload);
+      return docId;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
+      return docId;
     }
   }
 

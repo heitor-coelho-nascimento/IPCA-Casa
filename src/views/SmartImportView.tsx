@@ -13,6 +13,7 @@ import type {
   ExtractedReceiptTransaction,
   FamilyProfile,
   ImportedDocumentRecord,
+  IncomeRecord,
   PriceRecord,
   ProductStandardizationRecord,
   ProfileMode,
@@ -48,6 +49,28 @@ import { getDefaultGroupsForMode } from '../services/storage';
 import { DEMO_LOCKED_TOOLTIP } from '../services/demoPermissions';
 import { formatIsoDateBR } from '../utils/dates';
 
+export interface SmartImportCommitRetryOptions {
+  alreadySavedIds?: {
+    groups?: string[];
+    items?: string[];
+    prices?: string[];
+    incomes?: string[];
+    documents?: string[];
+  };
+}
+
+interface CommitSummaryBannerState {
+  headline: string;
+  totalImportedTransactions: number;
+  expensesCount: number;
+  inflowsCount: number;
+  basketPurchasesCount: number;
+  priceQuotesCount: number;
+  skippedDuplicatesCount: number;
+  ignoredCount: number;
+  ignoredReasons: string[];
+}
+
 export interface SmartImportViewProps {
   activeProfile: FamilyProfile;
   profileMode: ProfileMode;
@@ -56,6 +79,7 @@ export interface SmartImportViewProps {
   existingItems: BasketItem[];
   allProfileItems?: BasketItem[];
   existingPrices: PriceRecord[];
+  existingIncomeRecords?: IncomeRecord[];
   existingGroups: ConsumptionGroup[];
   importedDocuments: ImportedDocumentRecord[];
   establishmentPreferences?: EstablishmentPreferenceRecord[];
@@ -76,7 +100,10 @@ export interface SmartImportViewProps {
     nextDivision: EstablishmentDivisionId;
   }) => Promise<void>;
   onUndoReconciliation?: (reconciledItemId: string) => Promise<void>;
-  onCommitSmartImportBundle: (bundle: ConfirmedSmartImportBundle) => Promise<void>;
+  onCommitSmartImportBundle: (
+    bundle: ConfirmedSmartImportBundle,
+    options?: SmartImportCommitRetryOptions
+  ) => Promise<void>;
   onDeleteImportedDocument: (docId: string, deleteLinkedRecords: boolean) => Promise<void>;
   onDemoWriteBlocked: (actionLabel: string) => void;
   onNavigateTab?: (tab: 'visao-geral' | 'minha-cesta-familiar' | 'precos-e-historico' | 'renda-e-poder-de-compra') => void;
@@ -294,6 +321,7 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
   existingItems,
   allProfileItems,
   existingPrices,
+  existingIncomeRecords = [],
   existingGroups,
   importedDocuments,
   establishmentPreferences = [],
@@ -315,11 +343,27 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
   const receiptInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const hydratedJobIdRef = useRef<string | null>(null);
+  const commitInFlightRef = useRef<boolean>(false);
+  const committedIdsRef = useRef<{
+    groups: Set<string>;
+    items: Set<string>;
+    prices: Set<string>;
+    incomes: Set<string>;
+    documents: Set<string>;
+  }>({
+    groups: new Set(),
+    items: new Set(),
+    prices: new Set(),
+    incomes: new Set(),
+    documents: new Set(),
+  });
 
   const [isDragging, setIsDragging] = useState(false);
   const [isLocalProcessing, setIsLocalProcessing] = useState(false);
   const [isSuggestingAi, setIsSuggestingAi] = useState(false);
   const [isSavingCommit, setIsSavingCommit] = useState(false);
+  const [hasPartialSavePending, setHasPartialSavePending] = useState(false);
+  const [commitInlineError, setCommitInlineError] = useState<string | null>(null);
   const [reprocessingDocId, setReprocessingDocId] = useState<string | null>(null);
   const [undoingItemId, setUndoingItemId] = useState<string | null>(null);
   const [queueItems, setQueueItems] = useState<UploadQueueItem[]>([]);
@@ -327,6 +371,30 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
     useState<PendingDuplicateGateState | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  const [commitSummaryBanner, setCommitSummaryBanner] = useState<CommitSummaryBannerState | null>(null);
+
+  // Evita fechamento acidental da aba enquanto a gravação no banco de dados está em andamento
+  useEffect(() => {
+    if (!isSavingCommit) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = 'Salvamento da importação em andamento. Deseja realmente sair?';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isSavingCommit]);
+
+  const resetCommitProgressRefs = () => {
+    committedIdsRef.current = {
+      groups: new Set(),
+      items: new Set(),
+      prices: new Set(),
+      incomes: new Set(),
+      documents: new Set(),
+    };
+    setHasPartialSavePending(false);
+    setCommitInlineError(null);
+  };
 
   // Estado da revisão do lote atual (SEMPRE exige confirmação explícita do usuário)
   const [batchResult, setBatchResult] = useState<SmartImportBatchResult | null>(null);
@@ -434,6 +502,8 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
     const nextInflows = result.inflows || [];
     const nextCrossMatches = result.crossMatches || [];
 
+    resetCommitProgressRefs();
+    setCommitSummaryBanner(null);
     setStoragePathsByDocId(nextStoragePaths);
     setBatchResult(result);
     setReceiptsState(nextReceipts);
@@ -857,9 +927,13 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
       return;
     }
     if (!batchResult) return;
+    // Bloqueio síncrono contra cliques duplos ou requisições concorrentes
+    if (commitInFlightRef.current) return;
+    commitInFlightRef.current = true;
 
     setIsSavingCommit(true);
     setErrorBanner(null);
+    setCommitInlineError(null);
     try {
       const bundle = buildSmartImportAreaCommitBundle({
         baseProfile: activeProfile,
@@ -872,19 +946,68 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
         documents: batchResult.documents,
         storagePathsByDocId,
         existingItems,
+        existingIncomeRecords,
         existingGroups,
         defaultGroupsForMode: getDefaultGroupsForMode(profileMode),
       });
 
-      await onCommitSmartImportBundle(bundle);
+      const hasAnythingToSave =
+        bundle.itemsToSave.length > 0 ||
+        bundle.priceRecordsToSave.length > 0 ||
+        bundle.incomeRecordsToSave.length > 0 ||
+        bundle.importedDocuments.length > 0;
 
-      const totalEntries =
+      if (!hasAnythingToSave) {
+        const dupCount = bundle.stats.skippedDuplicatesCount || 0;
+        const msg =
+          dupCount > 0
+            ? `Todas as ${dupCount} movimentação(ões) deste documento já estavam registradas no seu controle financeiro. Nenhum registro duplicado foi criado.`
+            : 'Nenhuma movimentação selecionada para integração. Marque ao menos uma despesa, nota fiscal ou entrada antes de confirmar.';
+        setCommitInlineError(msg);
+        setErrorBanner(msg);
+        return;
+      }
+
+      const alreadySavedIds = {
+        groups: Array.from(committedIdsRef.current.groups),
+        items: Array.from(committedIdsRef.current.items),
+        prices: Array.from(committedIdsRef.current.prices),
+        incomes: Array.from(committedIdsRef.current.incomes),
+        documents: Array.from(committedIdsRef.current.documents),
+      };
+
+      await onCommitSmartImportBundle(bundle, { alreadySavedIds });
+
+      const expensesRegistered =
         (bundle.stats.consolidatedReceiptsCount || 0) +
         bundle.stats.newExpensesCount +
         bundle.stats.confirmedRecurrencesCount;
-      setSuccessBanner(
-        `Integração concluída: ${totalEntries} despesa(s) registrada(s), ${bundle.stats.newPriceQuotesCount} cotação(ões) no histórico de preços (sem duplicar gastos) e ${bundle.stats.confirmedInflowsCount || 0} entrada(s) confirmada(s).`
-      );
+      const inflowsRegistered = bundle.stats.confirmedInflowsCount || 0;
+      const totalImportedTransactions =
+        bundle.stats.totalImportedTransactionsCount ?? expensesRegistered + inflowsRegistered;
+      const basketPurchasesCount = bundle.stats.basketPurchasesCount ?? expensesRegistered;
+      const skippedDuplicatesCount = bundle.stats.skippedDuplicatesCount || 0;
+      const ignoredCount =
+        (bundle.stats.ignoredTransfersCount || 0) +
+        (bundle.stats.ignoredCardBillsCount || 0) +
+        (bundle.stats.ignoredUncheckedCount || 0) +
+        skippedDuplicatesCount;
+
+      setCommitSummaryBanner({
+        headline:
+          'Importação concluída! Suas movimentações foram integradas ao controle financeiro.',
+        totalImportedTransactions,
+        expensesCount: expensesRegistered,
+        inflowsCount: inflowsRegistered,
+        basketPurchasesCount,
+        priceQuotesCount: bundle.stats.newPriceQuotesCount,
+        skippedDuplicatesCount,
+        ignoredCount,
+        ignoredReasons: bundle.stats.ignoredReasons || [],
+      });
+      setSuccessBanner(null);
+
+      resetCommitProgressRefs();
       setBatchResult(null);
       setReceiptsState([]);
       setExpensesState([]);
@@ -895,13 +1018,54 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
       setConfirmedQuickExpenseIds({});
       setEditingQuickExpenseId(null);
       onClearBackgroundImportJob?.();
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     } catch (err) {
-      setErrorBanner(
-        err instanceof Error
+      // Se houve salvamento parcial no Firestore, memoriza os IDs já gravados para que
+      // o retry salve apenas os pendentes sem duplicar nada.
+      const maybePersistErr = err as {
+        result?: {
+          savedGroupIds?: string[];
+          savedItemIds?: string[];
+          savedPriceIds?: string[];
+          savedIncomeIds?: string[];
+          savedDocumentIds?: string[];
+        };
+      };
+      if (maybePersistErr?.result) {
+        for (const id of maybePersistErr.result.savedGroupIds || []) {
+          committedIdsRef.current.groups.add(id);
+        }
+        for (const id of maybePersistErr.result.savedItemIds || []) {
+          committedIdsRef.current.items.add(id);
+        }
+        for (const id of maybePersistErr.result.savedPriceIds || []) {
+          committedIdsRef.current.prices.add(id);
+        }
+        for (const id of maybePersistErr.result.savedIncomeIds || []) {
+          committedIdsRef.current.incomes.add(id);
+        }
+        for (const id of maybePersistErr.result.savedDocumentIds || []) {
+          committedIdsRef.current.documents.add(id);
+        }
+        const totalAlreadySaved =
+          committedIdsRef.current.items.size +
+          committedIdsRef.current.incomes.size +
+          committedIdsRef.current.prices.size;
+        if (totalAlreadySaved > 0) {
+          setHasPartialSavePending(true);
+        }
+      }
+
+      const message =
+        err instanceof Error && err.message.trim()
           ? err.message
-          : 'Erro ao integrar os lançamentos confirmados.'
-      );
+          : 'Erro ao salvar e integrar os lançamentos confirmados. Seus dados da revisão foram preservados — tente novamente.';
+      setCommitInlineError(message);
+      setErrorBanner(message);
     } finally {
+      commitInFlightRef.current = false;
       setIsSavingCommit(false);
     }
   };
@@ -1247,6 +1411,93 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
           >
             Fechar
           </button>
+        </div>
+      )}
+
+      {commitSummaryBanner && (
+        <div
+          role="status"
+          className="rounded-2xl border border-[#8fd6cb] bg-[#eefaf8] p-4 sm:p-5 text-sm text-[#004640] space-y-3"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <span className="material-symbols-outlined text-[22px] text-[#006a61] shrink-0" aria-hidden="true">
+                check_circle
+              </span>
+              <div>
+                <p className="font-semibold text-[#0b1c30]">{commitSummaryBanner.headline}</p>
+                <p className="text-xs text-[#315853] mt-0.5">
+                  Os registros foram gravados no banco de dados e já estão disponíveis em Gastos e Minha Cesta.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCommitSummaryBanner(null)}
+              className="text-xs font-semibold underline cursor-pointer shrink-0"
+            >
+              Fechar
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className="rounded-xl bg-[#ffffff] border border-[#c7ebe5] px-3 py-2">
+              <div className="text-[11px] text-[#5a5c64]">Transações importadas</div>
+              <div className="text-base font-bold font-mono tabular-nums text-[#0b1c30]">
+                {commitSummaryBanner.totalImportedTransactions}
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#ffffff] border border-[#c7ebe5] px-3 py-2">
+              <div className="text-[11px] text-[#5a5c64]">Despesas (Gastos)</div>
+              <div className="text-base font-bold font-mono tabular-nums text-[#0b1c30]">
+                {commitSummaryBanner.expensesCount}
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#ffffff] border border-[#c7ebe5] px-3 py-2">
+              <div className="text-[11px] text-[#5a5c64]">Receitas / entradas</div>
+              <div className="text-base font-bold font-mono tabular-nums text-[#006a61]">
+                {commitSummaryBanner.inflowsCount}
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#ffffff] border border-[#c7ebe5] px-3 py-2">
+              <div className="text-[11px] text-[#5a5c64]">Compras em Minha Cesta</div>
+              <div className="text-base font-bold font-mono tabular-nums text-[#0b1c30]">
+                {commitSummaryBanner.basketPurchasesCount}
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#ffffff] border border-[#c7ebe5] px-3 py-2">
+              <div className="text-[11px] text-[#5a5c64]">Ignorados / duplicados</div>
+              <div className="text-base font-bold font-mono tabular-nums text-[#7c5800]">
+                {commitSummaryBanner.ignoredCount}
+              </div>
+            </div>
+          </div>
+
+          {commitSummaryBanner.ignoredReasons.length > 0 && (
+            <p className="text-xs text-[#3f5d59]">
+              <strong className="font-semibold">Motivos dos registros ignorados:</strong>{' '}
+              {commitSummaryBanner.ignoredReasons.join(' · ')}
+            </p>
+          )}
+
+          {onNavigateTab && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => onNavigateTab('visao-geral')}
+                className="min-h-[38px] px-3.5 rounded-lg bg-[#006a61] text-[#ffffff] text-xs font-semibold hover:bg-[#00554d] cursor-pointer"
+              >
+                Ver em Gastos (Visão Geral)
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('minha-cesta-familiar')}
+                className="min-h-[38px] px-3.5 rounded-lg border border-[#006a61] bg-[#ffffff] text-[#006a61] text-xs font-semibold hover:bg-[#f2fbf9] cursor-pointer"
+              >
+                Ver em Minha Cesta
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -2037,18 +2288,32 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
                             aria-label="Escolher categoria da despesa"
                             onChange={(e) => {
                               const nextCat = e.target.value as ExpenseSmartCategory;
+                              const nextDiv = mapSmartCategoryToEstablishmentDivision(
+                                nextCat,
+                                exp.description
+                              );
                               setExpensesState((prev) =>
                                 prev.map((item) =>
                                   item.id === exp.id
                                     ? {
                                         ...item,
                                         category: nextCat,
+                                        establishmentDivision: nextDiv,
+                                        classificationSource: 'user_learned',
+                                        classificationConfirmed: true,
                                         needsReview: false,
                                         categoryConfidence: 'alta',
                                       }
                                     : item
                                 )
                               );
+                              if (onLearnEstablishmentPreference && nextDiv !== 'nao_identificado') {
+                                void onLearnEstablishmentPreference({
+                                  displayName: exp.description,
+                                  cnpj: exp.establishmentCnpj,
+                                  nextDivision: nextDiv,
+                                });
+                              }
                             }}
                             className="min-h-[36px] px-2.5 rounded-lg border border-[#dce9ff] bg-[#f8f9ff] text-xs text-[#0b1c30]"
                           >
@@ -2648,18 +2913,35 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
                                       disabled={isTransferOrBill}
                                       onChange={(e) => {
                                         const nextCat = e.target.value as ExpenseSmartCategory;
+                                        const nextDiv = mapSmartCategoryToEstablishmentDivision(
+                                          nextCat,
+                                          exp.description
+                                        );
                                         setExpensesState((prev) =>
                                           prev.map((item) =>
                                             item.id === exp.id
                                               ? {
                                                   ...item,
                                                   category: nextCat,
+                                                  establishmentDivision: nextDiv,
+                                                  classificationSource: 'user_learned',
+                                                  classificationConfirmed: true,
                                                   needsReview: false,
                                                   categoryConfidence: 'alta',
                                                 }
                                               : item
                                           )
                                         );
+                                        if (
+                                          onLearnEstablishmentPreference &&
+                                          nextDiv !== 'nao_identificado'
+                                        ) {
+                                          void onLearnEstablishmentPreference({
+                                            displayName: exp.description,
+                                            cnpj: exp.establishmentCnpj,
+                                            nextDivision: nextDiv,
+                                          });
+                                        }
                                       }}
                                       className="min-h-[34px] px-2 rounded-lg border border-[#dce9ff] bg-[#ffffff] text-xs text-[#0b1c30]"
                                     >
@@ -3009,41 +3291,84 @@ export const SmartImportView: React.FC<SmartImportViewProps> = ({
             )}
           </div>
 
-          <div className="px-5 py-4 bg-[#f8f9ff] border-t border-[#dce9ff] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                setBatchResult(null);
-                setReceiptsState([]);
-                setExpensesState([]);
-                setInflowsState([]);
-                setRecurrencesState([]);
-                setCrossMatchesState([]);
-                setQueueItems([]);
-                setConfirmedQuickExpenseIds({});
-                setEditingQuickExpenseId(null);
-                onClearBackgroundImportJob?.();
-              }}
-              className="min-h-[44px] px-4 rounded-xl border border-[#dce9ff] bg-[#ffffff] text-xs font-semibold text-[#45464d] hover:text-[#0b1c30] cursor-pointer"
-            >
-              Descartar revisão
-            </button>
+          <div className="px-5 py-4 bg-[#f8f9ff] border-t border-[#dce9ff] space-y-3">
+            {commitInlineError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#f5c2c0] bg-[#fff5f5] px-4 py-3 text-xs sm:text-sm text-[#93000a] flex items-start justify-between gap-3"
+              >
+                <div className="flex items-start gap-2">
+                  <span className="material-symbols-outlined text-[18px] shrink-0 mt-0.5" aria-hidden="true">
+                    error
+                  </span>
+                  <span>{commitInlineError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCommitInlineError(null)}
+                  className="text-xs font-semibold underline cursor-pointer shrink-0"
+                >
+                  Fechar
+                </button>
+              </div>
+            )}
 
-            <button
-              type="button"
-              disabled={isSavingCommit}
-              onClick={() => void handleConfirmIntegration()}
-              className="min-h-[44px] px-5 rounded-xl bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
-            >
-              <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
-                check_circle
-              </span>
-              <span>
-                {isSavingCommit
-                  ? 'Integrando ao painel...'
-                  : 'Confirmar e Integrar ao Controle Financeiro'}
-              </span>
-            </button>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={isSavingCommit}
+                onClick={() => {
+                  if (isSavingCommit) return;
+                  resetCommitProgressRefs();
+                  setBatchResult(null);
+                  setReceiptsState([]);
+                  setExpensesState([]);
+                  setInflowsState([]);
+                  setRecurrencesState([]);
+                  setCrossMatchesState([]);
+                  setQueueItems([]);
+                  setConfirmedQuickExpenseIds({});
+                  setEditingQuickExpenseId(null);
+                  onClearBackgroundImportJob?.();
+                }}
+                className="min-h-[44px] px-4 rounded-xl border border-[#dce9ff] bg-[#ffffff] text-xs font-semibold text-[#45464d] hover:text-[#0b1c30] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Descartar revisão
+              </button>
+
+              <div className="flex flex-col items-stretch sm:items-end gap-1">
+                <button
+                  type="button"
+                  disabled={isSavingCommit}
+                  aria-busy={isSavingCommit}
+                  onClick={() => void handleConfirmIntegration()}
+                  className="min-h-[44px] px-5 rounded-xl bg-[#006a61] hover:bg-[#00554d] text-[#ffffff] text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+                >
+                  {isSavingCommit ? (
+                    <span
+                      className="w-4 h-4 rounded-full border-2 border-[#ffffff]/40 border-t-[#ffffff] animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                      check_circle
+                    </span>
+                  )}
+                  <span>
+                    {isSavingCommit
+                      ? 'Salvando e integrando suas movimentações...'
+                      : hasPartialSavePending
+                        ? 'Tentar salvar pendentes novamente'
+                        : 'Confirmar e Integrar ao Controle Financeiro'}
+                  </span>
+                </button>
+                {isSavingCommit && (
+                  <span className="text-[11px] text-[#5a5c64]">
+                    Aguarde a confirmação do banco de dados antes de sair desta tela.
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
         </section>
       )}

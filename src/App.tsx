@@ -2112,21 +2112,112 @@ export default function App() {
 
   // Integração confirmada da área IMPORTAÇÃO INTELIGENTE (extratos + notas fiscais + entradas)
   const handleCommitSmartImportArea = useCallback(
-    async (bundle: import('./services/smartImport/commitPipeline').ConfirmedSmartImportBundle) => {
+    async (
+      bundle: import('./services/smartImport/commitPipeline').ConfirmedSmartImportBundle,
+      options?: {
+        alreadySavedIds?: {
+          groups?: string[];
+          items?: string[];
+          prices?: string[];
+          incomes?: string[];
+          documents?: string[];
+        };
+      }
+    ) => {
       if (guardDemoReadOnly('Integrar documentos da Importação Inteligente')) return;
+
+      const mergeCommittedCloudRecords = (saved: {
+        savedItems: BasketItem[];
+        savedPriceRecords: PriceRecord[];
+        savedIncomeRecords: IncomeRecord[];
+        savedDocuments: ImportedDocumentRecord[];
+        savedGroupIds?: string[];
+      }) => {
+        if (saved.savedItems.length > 0) {
+          setCloudItems((prev) => {
+            const byId = new Map<string, BasketItem>(prev.map((it) => [it.id, it]));
+            for (const item of saved.savedItems) {
+              byId.set(item.id, { ...item, profileId: activeProfile.id });
+            }
+            return Array.from(byId.values());
+          });
+        }
+        if (saved.savedPriceRecords.length > 0) {
+          setCloudPriceHistory((prev) => {
+            const byId = new Map<string, PriceRecord>(prev.map((p) => [p.id, p]));
+            for (const pr of saved.savedPriceRecords) {
+              byId.set(pr.id, { ...pr, profileId: activeProfile.id });
+            }
+            return Array.from(byId.values());
+          });
+        }
+        if (saved.savedIncomeRecords.length > 0) {
+          setCloudIncomeHistory((prev) => {
+            const byId = new Map<string, IncomeRecord>(prev.map((inc) => [inc.id, inc]));
+            for (const inc of saved.savedIncomeRecords) {
+              byId.set(inc.id, { ...inc, profileId: activeProfile.id });
+            }
+            return Array.from(byId.values()).sort((a, b) =>
+              (a.referenceDate || '').localeCompare(b.referenceDate || '')
+            );
+          });
+        }
+        if (saved.savedDocuments.length > 0) {
+          setImportedDocuments((prev) => {
+            const byId = new Map<string, ImportedDocumentRecord>(prev.map((d) => [d.id, d]));
+            for (const docRec of saved.savedDocuments) {
+              byId.set(docRec.id, { ...docRec, profileId: activeProfile.id });
+            }
+            return Array.from(byId.values()).sort((a, b) =>
+              (b.importedAt || '').localeCompare(a.importedAt || '')
+            );
+          });
+        }
+        if (saved.savedGroupIds && saved.savedGroupIds.length > 0) {
+          const savedGroupIdSet = new Set(saved.savedGroupIds);
+          const customGroupsSaved = bundle.consumptionGroups.filter(
+            (g) => g.isCustom && savedGroupIdSet.has(g.id)
+          );
+          if (customGroupsSaved.length > 0) {
+            setCloudConsumptionGroups((prev) => {
+              const byId = new Map<string, ConsumptionGroup>(prev.map((g) => [g.id, g]));
+              for (const g of customGroupsSaved) {
+                byId.set(g.id, g);
+              }
+              return Array.from(byId.values());
+            });
+          }
+        }
+      };
+
       if (isFirebaseMode && firebaseUid) {
-        const { FirestoreService } = await import('./services/firestore');
-        await FirestoreService.saveSmartImportBundle({
-          userId: firebaseUid,
-          profileId: activeProfile.id,
-          consumptionGroups: bundle.consumptionGroups,
-          items: bundle.itemsToSave,
-          priceRecords: bundle.priceRecordsToSave,
-          incomeRecords: bundle.incomeRecordsToSave,
-          importedDocuments: bundle.importedDocuments,
-        });
-        if (bundle.importedDocuments.length > 0) {
-          setImportedDocuments((prev) => [...bundle.importedDocuments, ...prev]);
+        const {
+          FirestoreService,
+          SmartImportPersistError,
+          formatFirestoreWriteErrorMessage,
+        } = await import('./services/firestore');
+        try {
+          const persistResult = await FirestoreService.saveSmartImportBundle({
+            userId: firebaseUid,
+            profileId: activeProfile.id,
+            profile: activeProfile,
+            consumptionGroups: bundle.consumptionGroups,
+            items: bundle.itemsToSave,
+            priceRecords: bundle.priceRecordsToSave,
+            incomeRecords: bundle.incomeRecordsToSave,
+            importedDocuments: bundle.importedDocuments,
+            alreadySavedIds: options?.alreadySavedIds,
+          });
+          mergeCommittedCloudRecords(persistResult);
+        } catch (err) {
+          if (err instanceof SmartImportPersistError) {
+            mergeCommittedCloudRecords(err.result);
+            addToast('error', err.message);
+            throw err;
+          }
+          const friendly = formatFirestoreWriteErrorMessage(err);
+          addToast('error', friendly);
+          throw new Error(friendly);
         }
       } else {
         if (bundle.consumptionGroups.length > 0) {
@@ -2154,16 +2245,12 @@ export default function App() {
         setImportedDocuments(StorageService.getImportedDocuments(activeProfile.id));
       }
 
-      const totalEntries =
-        (bundle.stats.consolidatedReceiptsCount || 0) +
-        bundle.stats.newExpensesCount +
-        bundle.stats.confirmedRecurrencesCount;
       addToast(
         'success',
-        `Importação concluída: ${totalEntries} gasto(s), ${bundle.stats.newPriceQuotesCount} preço(s) no histórico e ${bundle.stats.confirmedInflowsCount || 0} entrada(s).`
+        'Importação concluída! Suas movimentações foram integradas ao controle financeiro.'
       );
     },
-    [guardDemoReadOnly, isFirebaseMode, firebaseUid, activeProfile.id, hydrateLocalState, addToast]
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, activeProfile, hydrateLocalState, addToast]
   );
 
   // Polling não-bloqueante da fila assíncrona da Importação Inteligente 2.0
@@ -2675,8 +2762,15 @@ export default function App() {
         }
         addToast('info', 'Item removido da cesta ativa.');
       } catch (err) {
-        addToast('error', 'Não foi possível excluir o item.');
-        throw err;
+        const rawMsg = err instanceof Error ? err.message : String(err || '');
+        const lower = rawMsg.toLowerCase();
+        const friendlyMsg =
+          lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')
+            ? 'Permissão recusada ao excluir o item. Verifique se sua sessão está ativa e tente novamente.'
+            : lower.includes('offline') || lower.includes('unavailable')
+              ? 'Sem conexão com o servidor no momento. Tente excluir o item novamente em instantes.'
+              : 'Não foi possível excluir o item.';
+        addToast('error', friendlyMsg);
       }
     },
     [guardDemoReadOnly, activeProfile.id, isFirebaseMode, firebaseUid, bumpLocalRevision, addToast]
@@ -4133,6 +4227,7 @@ export default function App() {
                     : items
                 }
                 existingPrices={activePriceHistory}
+                existingIncomeRecords={activeIncomeHistory}
                 existingGroups={effectiveGroups}
                 importedDocuments={importedDocuments}
                 establishmentPreferences={establishmentPreferences}

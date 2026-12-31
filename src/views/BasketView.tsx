@@ -532,7 +532,11 @@ export const BasketView: React.FC<BasketViewProps> = ({
     if (itemToDelete) {
       const targetId = itemToDelete.id;
       setItemToDelete(null);
-      await onDeleteItem(targetId);
+      try {
+        await onDeleteItem(targetId);
+      } catch {
+        // Feedback de erro já exibido pelo manipulador principal
+      }
     }
   };
 

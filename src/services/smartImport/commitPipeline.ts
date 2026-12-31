@@ -53,11 +53,52 @@ export interface ConfirmedSmartImportBundle {
     consolidatedReceiptsCount?: number;
     mergedDuplicatesCount?: number;
     confirmedInflowsCount?: number;
+    totalImportedTransactionsCount?: number;
+    basketPurchasesCount?: number;
+    skippedDuplicatesCount?: number;
+    ignoredTransfersCount?: number;
+    ignoredCardBillsCount?: number;
+    ignoredUncheckedCount?: number;
+    ignoredReasons?: string[];
   };
 }
 
 function sanitizeIdPart(raw: string): string {
-  return normalizeTextKey(raw).replace(/\s+/g, '_').slice(0, 36) || 'item';
+  return (
+    normalizeTextKey(raw)
+      .replace(/\s+/g, '_')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 36)
+      .replace(/^_+|_+$/g, '') || 'item'
+  );
+}
+
+/**
+ * Hash determinístico FNV-1a (32-bit em base36) para gerar IDs estáveis e idempotentes
+ * por perfil + transação, evitando duplicidade em cliques repetidos, retries ou reimportações.
+ */
+function stableShortHash(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36).padStart(7, '0');
+}
+
+function normalizeDuplicateDescriptionKey(raw: string | undefined): string {
+  return normalizeTextKey(raw || '')
+    .replace(/\b(compra\s+geral|compra\s+em|supermercado|farmacia|transporte|moradia|vestuario|educacao|lazer|outros)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 90);
+}
+
+function buildTransactionSignature(date: string, amount: number, label: string): string {
+  const cleanDate = (date || '').trim().slice(0, 10);
+  const cents = Math.round(round2(amount) * 100);
+  const key = normalizeDuplicateDescriptionKey(label) || normalizeTextKey(label).slice(0, 90);
+  return `${cleanDate}|${cents}|${key}`;
 }
 
 function getIncomeRoleForMode(mode: ProfileMode): IncomeRole {
@@ -522,7 +563,7 @@ export function buildConfirmedRealDataBundle(params: {
     const resolvedExpDivision =
       exp.establishmentDivision ||
       mapSmartCategoryToEstablishmentDivision(exp.category, exp.description);
-    const expId = `item_exp_${stamp}_${newExpensesCount}_${sanitizeIdPart(exp.description).slice(0, 18)}`;
+    const expId = `item_exp_${stamp}_${newExpensesCount}_${sanitizeIdPart(exp.description).slice(0, 18).replace(/_+$/g, '') || 'item'}`;
     const expItem: BasketItem = {
       id: expId,
       profileId,
@@ -722,18 +763,59 @@ export function buildSmartImportAreaCommitBundle(params: {
   documents: ProcessedImportDocumentSummary[];
   storagePathsByDocId?: Record<string, string>;
   existingItems: BasketItem[];
+  existingIncomeRecords?: IncomeRecord[];
   existingGroups: ConsumptionGroup[];
   defaultGroupsForMode: ConsumptionGroup[];
 }): ConfirmedSmartImportBundle {
   const nowIso = new Date().toISOString();
-  const stamp = Date.now();
   const profileId = params.baseProfile.id;
+  const profileHash = stableShortHash(profileId).slice(0, 5);
   const mode = params.mode;
 
   const existingItemsById = new Map<string, BasketItem>();
+  const existingExternalIds = new Set<string>();
+  const existingExpenseSigCounts = new Map<string, number>();
   for (const item of params.existingItems) {
     existingItemsById.set(item.id, item);
+    if (item.isArchived || item.active === false) continue;
+    if (item.externalTransactionId && item.externalTransactionId.trim()) {
+      existingExternalIds.add(item.externalTransactionId.trim().toLowerCase());
+    }
+    const itemDate = (item.currentPriceDate || item.oldPriceDate || '').slice(0, 10);
+    const itemAmount = item.monthlySpend > 0 ? item.monthlySpend : item.currentPrice;
+    if (itemDate && itemAmount > 0) {
+      const candidateLabels = new Set(
+        [item.supplierName, item.name]
+          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          .map((v) => buildTransactionSignature(itemDate, itemAmount, v))
+      );
+      for (const sig of candidateLabels) {
+        existingExpenseSigCounts.set(sig, (existingExpenseSigCounts.get(sig) || 0) + 1);
+      }
+    }
   }
+
+  const existingIncomeSigCounts = new Map<string, number>();
+  for (const inc of params.existingIncomeRecords || []) {
+    if (inc.profileId && inc.profileId !== profileId) continue;
+    const incDate = (inc.referenceDate || '').slice(0, 10);
+    if (incDate && inc.nominalIncome > 0) {
+      const sig = buildTransactionSignature(incDate, inc.nominalIncome, inc.source || '');
+      existingIncomeSigCounts.set(sig, (existingIncomeSigCounts.get(sig) || 0) + 1);
+    }
+  }
+
+  let skippedDuplicatesCount = 0;
+  let ignoredTransfersCount = 0;
+  let ignoredCardBillsCount = 0;
+  let ignoredUncheckedCount = 0;
+  const ignoredReasonsSet = new Set<string>();
+  const batchOccurrenceCounter = new Map<string, number>();
+  const nextOccurrenceIndex = (key: string): number => {
+    const next = (batchOccurrenceCounter.get(key) || 0) + 1;
+    batchOccurrenceCounter.set(key, next);
+    return next;
+  };
 
   const groupsMap = new Map<string, ConsumptionGroup>();
   for (const g of params.defaultGroupsForMode) {
@@ -904,7 +986,10 @@ export function buildSmartImportAreaCommitBundle(params: {
       );
       if (duplicateQuoteInBatch) continue;
 
-      const priceId = `pr_nf_${stamp}_${priceRecordsToSave.length + 1}`;
+      const priceHash = stableShortHash(
+        `${profileId}|${receipt.sourceDocId}|${targetItemId}|${quoteDate}|${unitPrice}|${prod.name}`
+      );
+      const priceId = `pr_nf_${profileHash}_${priceHash}_${nextOccurrenceIndex(`pr_nf:${priceHash}`)}`;
       priceRecordsToSave.push({
         id: priceId,
         profileId,
@@ -945,19 +1030,49 @@ export function buildSmartImportAreaCommitBundle(params: {
 
   for (const receipt of params.receipts) {
     receiptByDocId.set(receipt.sourceDocId, receipt);
-    if (!receipt.included || skippedReceiptIds.has(receipt.id)) continue;
+    if (!receipt.included) {
+      ignoredUncheckedCount += 1;
+      ignoredReasonsSet.add('Nota/documento desmarcado pelo usuário na revisão');
+      continue;
+    }
+    if (skippedReceiptIds.has(receipt.id)) continue;
     if (mergedReceiptIds.has(receipt.id)) {
       // Será vinculada e enriquecida na transação correspondente do extrato bancário (sem duplicar gasto!)
       continue;
     }
     if (receipt.totalAmount === null || receipt.totalAmount <= 0) continue;
 
+    const retroactiveGeneral = retroactiveGeneralByReceiptId.get(receipt.id);
+    const receiptDate = receipt.purchaseDate || nowIso.slice(0, 10);
+    const receiptTotal = round2(receipt.totalAmount);
+    const receiptAccessKey = receipt.accessKey?.trim().toLowerCase() || '';
+    const receiptSig = buildTransactionSignature(
+      receiptDate,
+      receiptTotal,
+      receipt.establishment || receipt.sourceFileName
+    );
+    if (!retroactiveGeneral) {
+      const alreadyExistsByKey = receiptAccessKey && existingExternalIds.has(receiptAccessKey);
+      const existingCount = existingExpenseSigCounts.get(receiptSig) || 0;
+      if (alreadyExistsByKey || existingCount > 0) {
+        if (existingCount > 0) {
+          existingExpenseSigCounts.set(receiptSig, existingCount - 1);
+        }
+        skippedDuplicatesCount += 1;
+        ignoredReasonsSet.add('Nota fiscal já registrada anteriormente (proteção contra duplicidade)');
+        continue;
+      }
+    }
+
     consolidatedReceiptsCount += 1;
     const groupName = mapSmartCategoryToPlatformGroup(receipt.dominantCategory, mode);
     ensureGroup(groupName);
 
-    const receiptTotal = round2(receipt.totalAmount);
-    const receiptItemId = `item_nf_${stamp}_${consolidatedReceiptsCount}_${sanitizeIdPart(receipt.establishment || receipt.sourceFileName).slice(0, 16)}`;
+    const receiptOcc = nextOccurrenceIndex(`nf:${receiptSig}`);
+    const receiptSeed = receiptAccessKey || `${receiptSig}|${receiptOcc}`;
+    const receiptItemId = `item_nf_${profileHash}_${stableShortHash(receiptSeed)}_${sanitizeIdPart(
+      receipt.establishment || receipt.sourceFileName
+    ).slice(0, 14)}`;
     const breakdownText = formatReceiptBreakdownSummary(receipt);
     const detailParts = [
       receipt.cnpj ? `CNPJ ${receipt.cnpj}` : '',
@@ -968,9 +1083,12 @@ export function buildSmartImportAreaCommitBundle(params: {
         : '',
     ].filter(Boolean);
 
-    const retroactiveGeneral = retroactiveGeneralByReceiptId.get(receipt.id);
+    const explicitReceiptDivision =
+      receipt.establishmentDivision && receipt.establishmentDivision !== 'nao_identificado'
+        ? receipt.establishmentDivision
+        : undefined;
     const resolvedReceiptDivision =
-      receipt.establishmentDivision ||
+      explicitReceiptDivision ||
       mapSmartCategoryToEstablishmentDivision(receipt.dominantCategory, receipt.establishment);
     const cleanReceiptCnpj = normalizeCnpjDigits(receipt.cnpj);
 
@@ -1105,7 +1223,12 @@ export function buildSmartImportAreaCommitBundle(params: {
     const latestDate = sortedDates[sortedDates.length - 1] || nowIso.slice(0, 10);
     const hasTwoRealPoints = rec.amounts.length >= 2 && earliestDate !== latestDate;
 
-    const recItemId = `item_rec_${stamp}_${confirmedRecurrencesCount}_${sanitizeIdPart(rec.label).slice(0, 18)}`;
+    const recDivision = mapSmartCategoryToEstablishmentDivision(rec.category, rec.label);
+    const recLinkedDocIds = Array.from(
+      new Set(linkedExps.map((e) => e.sourceDocId).filter(Boolean))
+    ).slice(0, 10);
+    const recSeed = `${profileId}|rec|${rec.groupKey || rec.label}|${latestDate}|${round2(rec.latestAmount)}`;
+    const recItemId = `item_rec_${profileHash}_${stableShortHash(recSeed)}_${sanitizeIdPart(rec.label).slice(0, 14)}`;
     const recItem: BasketItem = {
       id: recItemId,
       profileId,
@@ -1129,6 +1252,13 @@ export function buildSmartImportAreaCommitBundle(params: {
       accountingType: resolveAccountingTypeForCategory(rec.category),
       ...(rec.institution ? { supplierName: rec.institution.slice(0, 160) } : {}),
       dataOrigin: 'usuario',
+      detailLevel: 'general_purchase',
+      establishmentDivision: recDivision,
+      productCategory: 'Despesa recorrente (extrato)',
+      classificationConfidence: 'alta',
+      classificationSource: 'user_learned',
+      classificationConfirmed: true,
+      ...(recLinkedDocIds.length > 0 ? { linkedDocumentIds: recLinkedDocIds } : {}),
       notes: `Confirmada como recorrente com base em ${rec.occurrencesCount} lançamento(s) real(is).`,
       active: true,
       isArchived: false,
@@ -1145,7 +1275,8 @@ export function buildSmartImportAreaCommitBundle(params: {
         b.totalAmount = round2(b.totalAmount + exp.amount);
       }
       if (exp.amount && exp.amount > 0 && exp.date) {
-        const prId = `pr_rec_${stamp}_${priceRecordsToSave.length + 1}`;
+        const prSeed = `${recItemId}|${exp.date}|${round2(exp.amount)}|${exp.sourceDocId}`;
+        const prId = `pr_rec_${profileHash}_${stableShortHash(prSeed)}_${nextOccurrenceIndex(`pr_rec:${prSeed}`)}`;
         priceRecordsToSave.push({
           id: prId,
           profileId,
@@ -1166,38 +1297,82 @@ export function buildSmartImportAreaCommitBundle(params: {
   }
 
   let newExpensesCount = 0;
-  const standaloneExpenses = params.expenses.filter(
-    (e) =>
-      e.included &&
-      !e.isInternalTransfer &&
-      !e.isCardBillPayment &&
-      e.movementType !== 'credito' &&
-      !coveredByRecurrence.has(e.id) &&
-      e.amount !== null &&
-      e.amount > 0
-  );
+  const standaloneExpenses: ExtractedExpenseItem[] = [];
+  for (const e of params.expenses) {
+    if (coveredByRecurrence.has(e.id)) continue;
+    if (e.movementType === 'credito') continue;
+    if (e.isInternalTransfer) {
+      ignoredTransfersCount += 1;
+      ignoredReasonsSet.add('Transferências internas entre contas próprias (evita dupla contagem)');
+      continue;
+    }
+    if (e.isCardBillPayment) {
+      ignoredCardBillsCount += 1;
+      ignoredReasonsSet.add('Pagamentos de fatura de cartão (evita somar fatura + compras)');
+      continue;
+    }
+    if (!e.included) {
+      ignoredUncheckedCount += 1;
+      ignoredReasonsSet.add('Lançamentos desmarcados pelo usuário na revisão');
+      continue;
+    }
+    if (e.amount === null || !Number.isFinite(e.amount) || e.amount <= 0) continue;
+    standaloneExpenses.push(e);
+  }
 
   for (const exp of standaloneExpenses) {
-    newExpensesCount += 1;
     const enrichedReceipt = mergedReceiptByExpenseId.get(exp.id);
     const effectiveCategory = enrichedReceipt ? enrichedReceipt.dominantCategory : exp.category;
+    const expDate = exp.date || nowIso.slice(0, 10);
+    const expAmount = round2(exp.amount!);
+    const externalKey = (exp.externalTransactionId || enrichedReceipt?.accessKey || '')
+      .trim()
+      .toLowerCase();
+    const expLabelForSig = enrichedReceipt?.establishment || exp.description.trim() || exp.institution;
+    const expSig = buildTransactionSignature(expDate, expAmount, expLabelForSig);
+    const expOccInBatch = nextOccurrenceIndex(`exp:${expSig}`);
+
+    // Proteção contra duplicidade: bloqueia reimportação da mesma movimentação já persistida no controle financeiro
+    const existingCountForSig = existingExpenseSigCounts.get(expSig) || 0;
+    const isDuplicateByExternalId = Boolean(externalKey && existingExternalIds.has(externalKey));
+    const isDuplicateBySignature = existingCountForSig > 0;
+    if (isDuplicateByExternalId || isDuplicateBySignature) {
+      if (isDuplicateBySignature) {
+        existingExpenseSigCounts.set(expSig, existingCountForSig - 1);
+      }
+      skippedDuplicatesCount += 1;
+      ignoredReasonsSet.add('Movimentações já salvas anteriormente (proteção contra duplicidade)');
+      continue;
+    }
+
+    if (externalKey) {
+      existingExternalIds.add(externalKey);
+    }
+
+    newExpensesCount += 1;
     const groupName = mapSmartCategoryToPlatformGroup(effectiveCategory, mode);
     ensureGroup(groupName);
     const isConfirmedRec = Boolean(
       exp.recurrenceGroupKey && confirmedRecurrenceKeys.has(exp.recurrenceGroupKey)
     );
 
-    const expId = `item_exp_${stamp}_${newExpensesCount}_${sanitizeIdPart(
-      enrichedReceipt?.establishment || exp.description
-    ).slice(0, 18)}`;
+    const expSeed = externalKey || `${profileId}|${expSig}|${expOccInBatch}`;
+    const expId = `item_exp_${profileHash}_${stableShortHash(expSeed)}_${
+      sanitizeIdPart(enrichedReceipt?.establishment || exp.description)
+        .slice(0, 14)
+        .replace(/_+$/g, '') || 'item'
+    }`;
 
     const breakdownText = enrichedReceipt ? formatReceiptBreakdownSummary(enrichedReceipt) : '';
-    const expAmount = round2(exp.amount!);
+    const explicitExpDivision =
+      exp.establishmentDivision && exp.establishmentDivision !== 'nao_identificado'
+        ? exp.establishmentDivision
+        : undefined;
     const resolvedStandaloneDivision =
       (enrichedReceipt?.establishmentDivision &&
         enrichedReceipt.establishmentDivision !== 'nao_identificado'
         ? enrichedReceipt.establishmentDivision
-        : exp.establishmentDivision) ||
+        : explicitExpDivision) ||
       mapSmartCategoryToEstablishmentDivision(
         effectiveCategory,
         enrichedReceipt?.establishment || exp.description
@@ -1334,10 +1509,32 @@ export function buildSmartImportAreaCommitBundle(params: {
   const incomeRole = getIncomeRoleForMode(mode);
 
   for (const inf of params.inflows) {
-    if (!inf.confirmed || inf.amount === null || inf.amount <= 0) continue;
-    confirmedInflowsCount += 1;
-    const incId = `inc_imp_${stamp}_${confirmedInflowsCount}_${sanitizeIdPart(inf.description).slice(0, 16)}`;
+    if (!inf.confirmed) {
+      if (inf.amount !== null && inf.amount > 0) {
+        ignoredUncheckedCount += 1;
+        ignoredReasonsSet.add('Entradas/créditos não confirmados pelo usuário na revisão');
+      }
+      continue;
+    }
+    if (inf.amount === null || !Number.isFinite(inf.amount) || inf.amount <= 0) continue;
+
     const nominal = round2(inf.amount);
+    const refDate = inf.date || nowIso.slice(0, 10);
+    const sourceLabel = `${inf.description.trim().slice(0, 180)}${inf.institution ? ` (${inf.institution})` : ''}`;
+    const incSig = buildTransactionSignature(refDate, nominal, sourceLabel);
+    const existingIncCount = existingIncomeSigCounts.get(incSig) || 0;
+    if (existingIncCount > 0) {
+      existingIncomeSigCounts.set(incSig, existingIncCount - 1);
+      skippedDuplicatesCount += 1;
+      ignoredReasonsSet.add('Entradas já registradas anteriormente (proteção contra duplicidade)');
+      continue;
+    }
+
+    confirmedInflowsCount += 1;
+    const incOcc = nextOccurrenceIndex(`inc:${incSig}`);
+    const incId = `inc_imp_${profileHash}_${stableShortHash(`${profileId}|${incSig}|${incOcc}`)}_${sanitizeIdPart(
+      inf.description
+    ).slice(0, 14)}`;
     const kindLabel =
       inf.inflowKind === 'salario'
         ? 'Salário / Remuneração'
@@ -1353,11 +1550,11 @@ export function buildSmartImportAreaCommitBundle(params: {
       id: incId,
       profileId,
       profileMode: mode,
-      referenceDate: inf.date || nowIso.slice(0, 10),
+      referenceDate: refDate,
       nominalIncome: nominal,
       netIncome: nominal,
       incomeType: 'liquido',
-      source: `${inf.description.trim().slice(0, 180)}${inf.institution ? ` (${inf.institution})` : ''}`,
+      source: sourceLabel,
       incomeRole,
       dataOrigin: 'usuario',
       notes: `${kindLabel} confirmada via Importação Inteligente (${inf.sourceFileName}).`,
@@ -1469,6 +1666,10 @@ export function buildSmartImportAreaCommitBundle(params: {
       };
     });
 
+  const basketPurchasesCount =
+    consolidatedReceiptsCount + newExpensesCount + confirmedRecurrencesCount;
+  const totalImportedTransactionsCount = basketPurchasesCount + confirmedInflowsCount;
+
   return {
     profile: {
       ...params.baseProfile,
@@ -1490,6 +1691,13 @@ export function buildSmartImportAreaCommitBundle(params: {
       consolidatedReceiptsCount,
       mergedDuplicatesCount,
       confirmedInflowsCount,
+      totalImportedTransactionsCount,
+      basketPurchasesCount,
+      skippedDuplicatesCount,
+      ignoredTransfersCount,
+      ignoredCardBillsCount,
+      ignoredUncheckedCount,
+      ignoredReasons: Array.from(ignoredReasonsSet),
     },
   };
 }

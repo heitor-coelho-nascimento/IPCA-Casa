@@ -12,6 +12,7 @@ import {
   buildBasketItemWritePayload,
   buildPriceRecordWritePayload,
   buildMonthlyClosureWritePayload,
+  resolveBasketItemCandidateDocIds,
   serializeQuestionnaireDataForFirestore,
   deserializeQuestionnaireDataFromFirestore,
 } from '../src/services/firestore';
@@ -523,5 +524,44 @@ describe('Segurança Firestore, Blueprint e Guardrails Anti-Dirty-Dozen (IPCA-Ca
     expect(RULES_TEXT.slice(couponsIdx, reservationsIdx)).toContain('allow read, write: if false;');
     expect(RULES_TEXT.slice(reservationsIdx, redemptionsIdx)).toContain('allow read, write: if false;');
     expect(RULES_TEXT.slice(redemptionsIdx)).toContain('allow read, write: if false;');
+  });
+
+  it('Resolve candidatos de ID para arquivamento/exclusão e normaliza dataOrigin demonstrativo em escritas de nuvem', () => {
+    // IDs válidos com underscore no final devem ser tentados primeiro sem mutação, mantendo fallback sanitizado
+    const trailingUnderscoreCandidates = resolveBasketItemCandidateDocIds('item_exp_123_pix_');
+    expect(trailingUnderscoreCandidates).toEqual(['item_exp_123_pix_', 'item_exp_123_pix']);
+
+    // IDs padrão sem caracteres especiais geram candidato único
+    expect(resolveBasketItemCandidateDocIds('item_arroz_5kg')).toEqual(['item_arroz_5kg']);
+
+    // IDs com caracteres inválidos caem no ID sanitizado compatível com isValidId
+    const dirtyCandidates = resolveBasketItemCandidateDocIds('item.com/espaco');
+    expect(dirtyCandidates.length).toBe(1);
+    expect(BLUEPRINT_LIMITS.ID_REGEX.test(dirtyCandidates[0])).toBe(true);
+
+    // Payload de escrita na nuvem nunca pode enviar dataOrigin='demonstrativo' (rejeitado por firestore.rules)
+    const basketPayload = buildBasketItemWritePayload(
+      {
+        id: 'item_demo_origin',
+        profileId: 'prof_real',
+        name: 'Arroz 5kg',
+        group: 'Alimentação e bebidas',
+        classification: 'Essencial',
+        monthlySpend: 32,
+        oldPrice: 28,
+        currentPrice: 32,
+        oldPriceDate: '2026-01-01',
+        currentPriceDate: '2026-02-01',
+        unit: 'kg',
+        dataOrigin: 'demonstrativo',
+        active: true,
+        isArchived: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-02-01T00:00:00.000Z',
+      },
+      'uid_abc',
+      true
+    );
+    expect(basketPayload.dataOrigin).toBe('usuario');
   });
 });
