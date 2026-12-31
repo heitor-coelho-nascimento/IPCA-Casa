@@ -948,7 +948,7 @@ export async function processSmartImportBatch(params: {
       }
 
       // 2c-pre. Nível 3: PDF com texto nativo selecionável -> Extração local gratuita via unpdf + parsers determinísticos (R$ 0)
-      // Atende extratos bancários, DANFE/NFC-e em PDF e contracheques sem acionar OCR óptico.
+      // Atende extratos bancários, comprovantes PIX/pagamento, DANFE/NFC-e em PDF e contracheques sem acionar OCR óptico.
       if (mime === 'application/pdf') {
         const localPdf = await pdfTextExtractor(bytes);
         if (localPdf.hasSelectableText) {
@@ -966,7 +966,10 @@ export async function processSmartImportBatch(params: {
               structuredPdf.documentTotal !== null &&
               structuredPdf.documentTotal > 0);
 
-          if (hasExtractedPdfData) {
+          // Se encontrou dados financeiros OU se o PDF já tem texto nativo abundante (>= 300 chars),
+          // conclui no Nível 3 sem rotular erroneamente como "PDF escaneado".
+          // Apenas PDFs híbridos com pouco texto nativo (< 300 chars, ex.: cabeçalho digital + cupom em imagem) descem para o OCR.
+          if (hasExtractedPdfData || localPdf.text.trim().length >= 300) {
             const built = buildDocumentArtifactsFromStructuredText({
               structured: structuredPdf,
               docId,

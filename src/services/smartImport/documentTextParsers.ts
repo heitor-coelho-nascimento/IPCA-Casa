@@ -694,6 +694,12 @@ export function parseExtractedDocumentText(params: {
     }
   }
 
+  // Tentativa determinística de comprovante único (PIX, TED, pagamento de boleto ou recibo bancário)
+  const voucher = parseBrazilianPaymentVoucherText(params);
+  if (voucher) {
+    return voucher;
+  }
+
   return {
     detectedCategory: 'desconhecido',
     establishmentOrInstitution: '',
@@ -714,5 +720,126 @@ export function parseExtractedDocumentText(params: {
     warnings: [
       'Não foi possível estruturar automaticamente os campos deste documento com segurança. Nenhum valor foi inventado — revise os dados ou envie o arquivo estruturado (XML NF-e, OFX, CSV, XLSX ou PDF com texto).',
     ],
+  };
+}
+
+/**
+ * Parser determinístico para comprovantes individuais brasileiros (PIX, TED, boleto, pagamento de conta).
+ * Extrai exatamente o valor, data e recebedor presentes no texto — nunca inventa produtos ou valores ausentes.
+ */
+function parseBrazilianPaymentVoucherText(params: {
+  text: string;
+  sourceDocId: string;
+  sourceFileName: string;
+}): StructuredDocumentTextResult | null {
+  const raw = String(params.text || '').trim();
+  if (raw.length < 30) return null;
+
+  const isVoucher =
+    /\b(comprovante\s+de\s+(?:transfer[eê]ncia|pagamento|pix|opera[çc][aã]o|transa[çc][aã]o)|comprovante\s+pix|pagamento\s+(?:efetuado|realizado|de\s+boleto)|transfer[eê]ncia\s+realizada|pix\s+enviado)\b/i.test(
+      raw
+    );
+  if (!isVoucher) return null;
+
+  // Extrai valor explícito do comprovante
+  const valueRegexes = [
+    /(?:valor\s+(?:total|pago|da\s+transfer[eê]ncia|do\s+pagamento|do\s+pix|do\s+documento)?)\s*[:\-]?\s*(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})/i,
+    /\bR\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})\b/i,
+  ];
+  let amount: number | null = null;
+  for (const re of valueRegexes) {
+    const m = raw.match(re);
+    if (m?.[1]) {
+      const parsed = parseNumericValue(m[1]);
+      if (parsed !== null && parsed > 0) {
+        amount = round2(parsed);
+        break;
+      }
+    }
+  }
+  if (!amount) return null;
+
+  // Extrai beneficiário / recebedor / destino
+  const recipientRegexes = [
+    /(?:para|favorecido|benefici[aá]rio|recebedor|destinat[aá]rio|nome\s+do\s+recebedor|estabelecimento)\s*[:\-]\s*([^\n\r]{3,90})/i,
+  ];
+  let recipient = '';
+  for (const re of recipientRegexes) {
+    const m = raw.match(re);
+    if (m?.[1]) {
+      const candidate = m[1].replace(/\s+/g, ' ').trim();
+      if (candidate.length >= 3 && !/^\d{2}\/\d{2}/.test(candidate)) {
+        recipient = candidate;
+        break;
+      }
+    }
+  }
+
+  const { date, time } = extractReceiptDateAndTime(raw);
+  const cnpj = extractCnpjFromText(raw);
+  const paymentMethod = /\bpix\b/i.test(raw)
+    ? 'PIX'
+    : /\bboleto\b/i.test(raw)
+      ? 'Boleto'
+      : /\bted\b|\bdoc\b|\btransfer/i.test(raw)
+        ? 'Transferência'
+        : 'Pagamento';
+
+  const description = recipient
+    ? `${paymentMethod} — ${recipient}`
+    : `Comprovante ${paymentMethod} (${params.sourceFileName})`;
+  const classification = classifyDescriptionDeterministic(description, 'Outros gastos');
+  const missingFields: string[] = [];
+  if (!date) missingFields.push('date');
+  if (!recipient) missingFields.push('institution');
+
+  const expense: ExtractedExpenseItem = {
+    id: `${params.sourceDocId}_voucher_1`,
+    sourceDocId: params.sourceDocId,
+    sourceFileName: params.sourceFileName,
+    description,
+    amount,
+    date,
+    movementType: 'debito',
+    paymentChannel:
+      paymentMethod === 'PIX'
+        ? 'PIX'
+        : paymentMethod === 'Boleto'
+          ? 'Boleto'
+          : paymentMethod === 'Transferência'
+            ? 'Transferência'
+            : 'Outro',
+    institution: recipient || '',
+    establishmentCnpj: cnpj || undefined,
+    category: classification.category,
+    categoryConfidence: missingFields.length === 0 ? classification.confidence : 'media',
+    isAiSuggestion: false,
+    categoryReason: 'Comprovante de pagamento extraído deterministicamente.',
+    needsReview: missingFields.length > 0 || classification.category === 'Outros gastos',
+    isInternalTransfer: false,
+    isCardBillPayment: false,
+    isPossibleDuplicate: false,
+    missingFields,
+    included: true,
+  };
+
+  return {
+    detectedCategory: 'extrato',
+    establishmentOrInstitution: recipient,
+    cnpj,
+    accessKey: '',
+    documentDate: date,
+    purchaseTime: time,
+    documentTotal: amount,
+    discountTotal: null,
+    feesTotal: null,
+    paymentMethod,
+    periodStart: date,
+    periodEnd: date,
+    statementBalance: null,
+    products: [],
+    expenses: [expense],
+    salaries: [],
+    warnings: [],
   };
 }

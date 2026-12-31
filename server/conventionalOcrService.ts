@@ -13,6 +13,10 @@
  */
 
 import os from 'node:os';
+import {
+  type PdfEmbeddedImagesResult,
+  extractEmbeddedImagesFromPdf,
+} from './pdfTextExtractor.js';
 
 export type ConventionalOcrEngine = 'tesseract_local' | 'google_cloud_vision';
 
@@ -234,29 +238,16 @@ export async function terminateSharedTesseractWorker(): Promise<void> {
   }
 }
 
-/**
- * Executa OCR local gratuito via Tesseract.js (idioma português 'por') sobre buffers de imagem.
- * Custo operacional marginal: R$ 0,00 por documento (sem chamadas a APIs externas ou LLMs).
- */
-export async function extractTextWithTesseractLocal(params: {
-  bytes: Buffer;
-  mimeType: string;
-  timeoutMs?: number;
-}): Promise<{ text: string; confidence: number | null }> {
-  if (params.mimeType === 'application/pdf') {
-    throw new Error(
-      'PDF escaneado sem camada de texto selecionável. Envie o PDF original com texto, o arquivo XML NF-e, uma foto nítida (JPG/PNG) do cupom ou configure opcionalmente GOOGLE_CLOUD_VISION_API_KEY.'
-    );
-  }
-
-  const timeoutMs = params.timeoutMs ?? OCR_TIMEOUT_MS;
-
+async function recognizeImageBufferWithTesseract(
+  imageBytes: Buffer,
+  timeoutMs: number
+): Promise<{ text: string; confidence: number | null }> {
   const task = tesseractQueue.then(async () => {
     const worker = await getSharedTesseractWorker();
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       const result = await Promise.race([
-        worker.recognize(params.bytes),
+        worker.recognize(imageBytes),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () => reject(new Error('Tempo limite atingido no OCR local (Tesseract.js).')),
@@ -281,11 +272,80 @@ export async function extractTextWithTesseractLocal(params: {
 }
 
 /**
+ * Executa OCR local gratuito via Tesseract.js (idioma português 'por') sobre buffers de imagem
+ * e também sobre PDFs escaneados (extraindo automaticamente as páginas em imagem via `unpdf`).
+ * Custo operacional marginal: R$ 0,00 por documento (sem chamadas a APIs externas ou LLMs).
+ */
+export async function extractTextWithTesseractLocal(params: {
+  bytes: Buffer;
+  mimeType: string;
+  timeoutMs?: number;
+  pdfImageExtractor?: (
+    bytes: Buffer | Uint8Array,
+    options?: { maxPages?: number; maxImages?: number }
+  ) => Promise<PdfEmbeddedImagesResult>;
+  imageRecognizer?: (
+    imageBytes: Buffer,
+    timeoutMs: number
+  ) => Promise<{ text: string; confidence: number | null }>;
+}): Promise<{ text: string; confidence: number | null }> {
+  const timeoutMs = params.timeoutMs ?? OCR_TIMEOUT_MS;
+  const recognizeImage = params.imageRecognizer ?? recognizeImageBufferWithTesseract;
+
+  if (params.mimeType === 'application/pdf') {
+    const imageExtractor = params.pdfImageExtractor ?? extractEmbeddedImagesFromPdf;
+    const extracted = await imageExtractor(params.bytes, { maxPages: 5, maxImages: 6 });
+
+    if (extracted.images.length === 0) {
+      throw new Error(
+        'Não foi possível ler texto neste PDF (arquivo protegido por senha, corrompido ou desenhado sem imagem escaneada legível). Tente enviar o PDF original sem senha, o arquivo XML NF-e ou uma foto nítida (JPG/PNG) do documento.'
+      );
+    }
+
+    const pageTexts: string[] = [];
+    const confidences: number[] = [];
+
+    for (const img of extracted.images) {
+      try {
+        const res = await recognizeImage(img.pngBuffer, timeoutMs);
+        if (res.text.trim()) {
+          pageTexts.push(res.text.trim());
+        }
+        if (res.confidence !== null) {
+          confidences.push(res.confidence);
+        }
+      } catch {
+        // Continua nas demais páginas caso uma imagem específica falhe no OCR
+      }
+    }
+
+    const mergedText = pageTexts.join('\n').trim();
+    if (!mergedText) {
+      throw new Error(
+        'O PDF escaneado não apresentou texto legível após o OCR local. Tente enviar uma foto mais nítida (JPG/PNG), o PDF digital original ou o arquivo XML NF-e.'
+      );
+    }
+
+    const avgConfidence =
+      confidences.length > 0
+        ? Math.round(confidences.reduce((sum, c) => sum + c, 0) / confidences.length)
+        : null;
+
+    return {
+      text: mergedText,
+      confidence: avgConfidence,
+    };
+  }
+
+  return recognizeImage(params.bytes, timeoutMs);
+}
+
+/**
  * Cria o provedor padrão de OCR convencional (100% sem IA generativa):
  * - Se `OCR_PROVIDER=vision` ou (`GOOGLE_CLOUD_VISION_API_KEY` configurada e `OCR_PROVIDER !== 'tesseract'`),
  *   usa Google Cloud Vision `DOCUMENT_TEXT_DETECTION` respeitando o limite mensal configurável
  *   (`GOOGLE_CLOUD_VISION_MONTHLY_LIMIT`, padrão 950 páginas dentro da cota gratuita de 1.000/mês)
- *   com fallback automático para Tesseract.js local em imagens.
+ *   com fallback automático para Tesseract.js local (inclusive em PDFs escaneados).
  * - Caso contrário, usa 100% Tesseract.js local gratuito (R$ 0/página).
  */
 export function createConventionalOcrProvider(options?: {
@@ -294,6 +354,10 @@ export function createConventionalOcrProvider(options?: {
   visionMonthlyLimit?: number;
   fetchImpl?: typeof fetch;
   tesseractRunner?: typeof extractTextWithTesseractLocal;
+  pdfImageExtractor?: (
+    bytes: Buffer | Uint8Array,
+    options?: { maxPages?: number; maxImages?: number }
+  ) => Promise<PdfEmbeddedImagesResult>;
 }): ConventionalOcrProvider {
   const visionApiKey = String(
     options?.visionApiKey ?? process.env.GOOGLE_CLOUD_VISION_API_KEY ?? ''
@@ -307,6 +371,7 @@ export function createConventionalOcrProvider(options?: {
     (Number.isFinite(envLimit) && envLimit >= 0 ? Math.floor(envLimit) : 950);
   const fetchImpl = options?.fetchImpl ?? fetch;
   const tesseractRunner = options?.tesseractRunner ?? extractTextWithTesseractLocal;
+  const pdfImageExtractor = options?.pdfImageExtractor;
 
   return {
     async extractText({ bytes, mimeType }) {
@@ -340,28 +405,22 @@ export function createConventionalOcrProvider(options?: {
             };
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Falha temporária no Cloud Vision OCR.';
-            if (mimeType === 'application/pdf') {
-              throw new Error(
-                `Não foi possível ler o PDF escaneado via Cloud Vision OCR (${msg}). Envie o PDF com texto selecionável, XML NF-e ou uma foto nítida (JPG/PNG).`
-              );
-            }
             warnings.push(
               `Google Cloud Vision indisponível (${msg}); leitura executada localmente via Tesseract.js gratuito.`
             );
           }
         } else {
-          if (mimeType === 'application/pdf') {
-            throw new Error(
-              'Limite mensal configurado de OCR para PDFs escaneados atingido. Envie o PDF com texto nativo, XML NF-e ou foto JPG/PNG para leitura local gratuita.'
-            );
-          }
           warnings.push(
             'Limite mensal gratuito do Cloud Vision atingido; leitura executada localmente via Tesseract.js gratuito (R$ 0).'
           );
         }
       }
 
-      const localRes = await tesseractRunner({ bytes, mimeType });
+      const localRes = await tesseractRunner({
+        bytes,
+        mimeType,
+        ...(pdfImageExtractor ? { pdfImageExtractor } : {}),
+      });
       if (localRes.confidence !== null && localRes.confidence < 60) {
         warnings.push(
           `Qualidade óptica baixa (${localRes.confidence}% de confiança no OCR local). Revise atentamente os campos extraídos antes de confirmar.`

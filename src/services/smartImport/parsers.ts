@@ -3193,7 +3193,7 @@ export function parseBrazilianBankStatementText(params: {
   const lines = rawText
     .split(/\r?\n/)
     .map((line) => line.replace(/\s+/g, ' ').trim())
-    .filter((line) => line.length >= 10);
+    .filter((line) => line.length >= 5);
 
   const expenses: ExtractedExpenseItem[] = [];
   let hasExplicitSignedValues = false;
@@ -3204,52 +3204,142 @@ export function parseBrazilianBankStatementText(params: {
     explicitSign: 'debito' | 'credito' | null;
   }> = [];
 
-  // Padrão típico de linha de extrato brasileiro:
-  // "10/03/2026 PIX ENVIADO SUPERMERCADO EXTRA -189,90"
-  // "12/03 COMPRA CARTAO DROGARIA SAO PAULO R$ 84,50 D"
-  // "05/03/2026 SALARIO MENSAL +5.400,00"
-  const txLineRegex =
-    /^(\d{2}\/\d{2}(?:\/\d{2,4})?)\s+(.+?)\s+([+-]?\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2})\s*([CD])?(?:\s+(?:R\$\s*)?[+-]?\d{1,3}(?:\.\d{3})*,\d{2}\s*[CD]?)?$/i;
+  const PT_MONTH_MAP: Record<string, string> = {
+    jan: '01',
+    fev: '02',
+    mar: '03',
+    abr: '04',
+    mai: '05',
+    jun: '06',
+    jul: '07',
+    ago: '08',
+    set: '09',
+    out: '10',
+    nov: '11',
+    dez: '12',
+  };
 
-  for (const line of lines) {
-    if (STATEMENT_NOISE_LINE_PATTERNS.some((p) => p.test(line))) {
-      continue;
+  const parseStatementDateToken = (rawToken: string): string => {
+    const clean = rawToken.trim();
+    if (/^\d{2}\/\d{2}(?:\/\d{2,4})?$/.test(clean)) {
+      const normalized = clean.length === 5 ? `${clean}/${referenceYear}` : clean;
+      return parseFlexibleDate(normalized);
     }
+    const abbrMatch = clean.match(
+      /^(\d{1,2})\s*(?:de\s+)?(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)(?:\.?)(?:\s*(?:de\s+)?(\d{2,4}))?$/i
+    );
+    if (abbrMatch) {
+      const dd = abbrMatch[1].padStart(2, '0');
+      const mm = PT_MONTH_MAP[abbrMatch[2].toLowerCase()];
+      let yyyy = abbrMatch[3] || String(referenceYear);
+      if (yyyy.length === 2) yyyy = `20${yyyy}`;
+      if (mm) return parseFlexibleDate(`${dd}/${mm}/${yyyy}`);
+    }
+    return '';
+  };
 
-    const match = line.match(txLineRegex);
-    if (!match) continue;
+  // Padrões típicos de extratos brasileiros em PDF:
+  // "10/03/2026 PIX ENVIADO SUPERMERCADO EXTRA -189,90"
+  // "12/03 COMPRA CARTAO DROGARIA SAO PAULO R$ -84,50 D"
+  // "02 ABR 2026 Compra no débito SUPERMERCADO XYZ 142,50-"
+  // "02 ABR 2026" (linha de cabeçalho de data seguida por lançamentos sem data repetida)
+  const dateTokenPattern =
+    '(?:\\d{2}\\/\\d{2}(?:\\/\\d{2,4})?|\\d{1,2}\\s+(?:de\\s+)?(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)\\.?(?:\\s+(?:de\\s+)?\\d{2,4})?)';
+  const amountTokenPattern =
+    '(?:[+-]?\\s*(?:R\\$\\s*)?[+-]?\\s*\\d{1,3}(?:\\.\\d{3})*,\\d{2}[+-]?)';
+  const txLineRegex = new RegExp(
+    `^(${dateTokenPattern})\\s+(.+?)\\s+(${amountTokenPattern})\\s*([CD])?(?:\\s+${amountTokenPattern}\\s*[CD]?)?$`,
+    'i'
+  );
+  const dateHeaderRegex = new RegExp(`^(${dateTokenPattern})$`, 'i');
+  const continuationTxRegex = new RegExp(
+    `^(.{3,}?)\\s+(${amountTokenPattern})\\s*([CD])?(?:\\s+${amountTokenPattern}\\s*[CD]?)?$`,
+    'i'
+  );
 
-    const rawDate = match[1];
-    const description = match[2].replace(/\s+/g, ' ').trim();
-    const rawAmountStr = match[3].trim();
-    const cdSuffix = (match[4] || '').toUpperCase();
+  let activeHeaderDate = '';
 
-    if (!description || description.length < 2) continue;
-    if (STATEMENT_NOISE_LINE_PATTERNS.some((p) => p.test(description))) continue;
+  const recordStatementMatch = (
+    parsedDate: string,
+    description: string,
+    rawAmountStr: string,
+    cdSuffix: string
+  ) => {
+    const cleanDesc = description.replace(/\s+/g, ' ').trim();
+    if (!cleanDesc || cleanDesc.length < 2) return;
+    if (STATEMENT_NOISE_LINE_PATTERNS.some((p) => p.test(cleanDesc))) return;
 
-    const normalizedDateStr =
-      rawDate.length === 5 ? `${rawDate}/${referenceYear}` : rawDate;
-    const parsedDate = parseFlexibleDate(normalizedDateStr);
-    if (!parsedDate) continue;
-
-    const parsedVal = parseSignedLocalizedAmount(rawAmountStr);
-    if (parsedVal === null || parsedVal === 0) continue;
+    const trimmedAmt = rawAmountStr.trim();
+    const hasTrailingMinus = trimmedAmt.endsWith('-');
+    const hasTrailingPlus = trimmedAmt.endsWith('+');
+    const normalizedAmtForParse = trimmedAmt
+      .replace(/^R\$\s*([+-])/i, '$1R$ ')
+      .replace(/[+-]$/, '');
+    const parsedVal = parseSignedLocalizedAmount(
+      hasTrailingMinus ? `-${normalizedAmtForParse}` : normalizedAmtForParse
+    );
+    if (parsedVal === null || parsedVal === 0) return;
 
     let explicitSign: 'debito' | 'credito' | null = null;
-    if (cdSuffix === 'D' || parsedVal < 0 || rawAmountStr.startsWith('-')) {
+    if (
+      cdSuffix === 'D' ||
+      parsedVal < 0 ||
+      hasTrailingMinus ||
+      /^[-]|^R\$\s*-/i.test(trimmedAmt)
+    ) {
       explicitSign = 'debito';
       hasExplicitSignedValues = true;
-    } else if (cdSuffix === 'C' || rawAmountStr.startsWith('+')) {
+    } else if (
+      cdSuffix === 'C' ||
+      hasTrailingPlus ||
+      /^[+]|^R\$\s*\+/i.test(trimmedAmt)
+    ) {
       explicitSign = 'credito';
       hasExplicitSignedValues = true;
     }
 
     rawMatches.push({
       date: parsedDate,
-      description,
+      description: cleanDesc,
       amount: round2(Math.abs(parsedVal)),
       explicitSign,
     });
+  };
+
+  for (const line of lines) {
+    const headerMatch = line.match(dateHeaderRegex);
+    if (headerMatch) {
+      const parsedHeader = parseStatementDateToken(headerMatch[1]);
+      if (parsedHeader) {
+        activeHeaderDate = parsedHeader;
+      }
+      continue;
+    }
+
+    if (STATEMENT_NOISE_LINE_PATTERNS.some((p) => p.test(line))) {
+      continue;
+    }
+
+    const match = line.match(txLineRegex);
+    if (match) {
+      const parsedDate = parseStatementDateToken(match[1]);
+      if (!parsedDate) continue;
+      activeHeaderDate = parsedDate;
+      recordStatementMatch(parsedDate, match[2], match[3], (match[4] || '').toUpperCase());
+      continue;
+    }
+
+    if (activeHeaderDate) {
+      const contMatch = line.match(continuationTxRegex);
+      if (contMatch) {
+        recordStatementMatch(
+          activeHeaderDate,
+          contMatch[1],
+          contMatch[2],
+          (contMatch[3] || '').toUpperCase()
+        );
+      }
+    }
   }
 
   rawMatches.forEach((m, idx) => {

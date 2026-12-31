@@ -123,6 +123,23 @@ export async function extractNativePdfText(
       }
     }
 
+    // Se o texto ainda estiver curto, tenta ler campos preenchidos de formulários PDF (AcroForm)
+    if (text.length < MIN_SELECTABLE_TEXT_CHARS && typeof unpdfMod.extractFormFields === 'function') {
+      try {
+        const formCopy = new Uint8Array(bytes.byteLength);
+        formCopy.set(bytes);
+        const fields = await unpdfMod.extractFormFields(formCopy);
+        const fieldLines = fields
+          .filter((f) => typeof f.value === 'string' && f.value.trim().length > 0)
+          .map((f) => `${f.name}: ${String(f.value).trim()}`);
+        if (fieldLines.length > 0) {
+          text = [text, ...fieldLines].filter(Boolean).join('\n').trim();
+        }
+      } catch {
+        // Ignora falha na leitura opcional de AcroForm
+      }
+    }
+
     const meaningfulChars = text.replace(/[^a-zA-Z0-9À-ÿ]/g, '').length;
     const hasSelectableText =
       text.length >= MIN_SELECTABLE_TEXT_CHARS && meaningfulChars >= 35;
@@ -159,6 +176,144 @@ export async function extractNativePdfText(
       hasSelectableText: false,
       charCount: 0,
       error: err instanceof Error ? err.message : 'Erro inesperado ao ler texto local do PDF.',
+    };
+  }
+}
+
+export interface ExtractedPdfImage {
+  pageNumber: number;
+  width: number;
+  height: number;
+  pngBuffer: Buffer;
+}
+
+export interface PdfEmbeddedImagesResult {
+  pageCount: number;
+  images: ExtractedPdfImage[];
+  error?: string;
+}
+
+const MAX_IMAGE_EXTRACTION_MS = 12_000;
+const MIN_SCAN_IMAGE_DIMENSION = 80;
+const MIN_SCAN_IMAGE_AREA = 12_000;
+
+/**
+ * Extrai imagens embutidas (páginas escaneadas, fotos de cupons/notas salvas em PDF)
+ * diretamente como PNG em JavaScript puro via `unpdf`, sem binários nativos e com custo R$ 0.
+ * Permite que o Tesseract.js local leia PDFs escaneados sem depender de APIs externas pagas.
+ */
+export async function extractEmbeddedImagesFromPdf(
+  bytes: Buffer | Uint8Array,
+  options?: { maxPages?: number; maxImages?: number }
+): Promise<PdfEmbeddedImagesResult> {
+  if (!bytes || bytes.byteLength < 16) {
+    return { pageCount: 0, images: [] };
+  }
+
+  const maxPages = Math.max(1, Math.min(10, options?.maxPages ?? 5));
+  const maxImages = Math.max(1, Math.min(12, options?.maxImages ?? 6));
+
+  const run = async (): Promise<PdfEmbeddedImagesResult> => {
+    let unpdfMod: typeof import('unpdf');
+    try {
+      unpdfMod = await import('unpdf');
+    } catch (err) {
+      return {
+        pageCount: 0,
+        images: [],
+        error: err instanceof Error ? err.message : 'Leitor de imagens embutidas de PDF indisponível.',
+      };
+    }
+
+    const dataCopy = new Uint8Array(bytes.byteLength);
+    dataCopy.set(bytes);
+
+    let pdf: Awaited<ReturnType<typeof unpdfMod.getDocumentProxy>> | null = null;
+    try {
+      pdf = await unpdfMod.getDocumentProxy(dataCopy);
+      const totalPages = pdf.numPages || 0;
+      const pagesToInspect = Math.min(totalPages, maxPages);
+      const seenKeys = new Set<string>();
+      const collected: ExtractedPdfImage[] = [];
+
+      for (let pageNumber = 1; pageNumber <= pagesToInspect; pageNumber++) {
+        if (collected.length >= maxImages) break;
+        try {
+          const pageImages = await unpdfMod.extractImages(pdf, pageNumber, { format: 'png' });
+          if (!Array.isArray(pageImages) || pageImages.length === 0) continue;
+
+          // Ordena da maior imagem (página escaneada inteira) para a menor (logotipos/ícones)
+          const sorted = [...pageImages].sort(
+            (a, b) => b.width * b.height - a.width * a.height
+          );
+
+          const substantial = sorted.filter(
+            (img) =>
+              img.width >= MIN_SCAN_IMAGE_DIMENSION &&
+              img.height >= MIN_SCAN_IMAGE_DIMENSION &&
+              img.width * img.height >= MIN_SCAN_IMAGE_AREA
+          );
+          const candidates = substantial.length > 0 ? substantial : sorted.slice(0, 1);
+
+          for (const img of candidates) {
+            if (collected.length >= maxImages) break;
+            if (!img.data || img.data.byteLength < 64) continue;
+            if (img.key) {
+              if (seenKeys.has(img.key)) continue;
+              seenKeys.add(img.key);
+            }
+            collected.push({
+              pageNumber,
+              width: img.width,
+              height: img.height,
+              pngBuffer: Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength),
+            });
+          }
+        } catch {
+          // Segue para próxima página se uma imagem específica não puder ser decodificada
+        }
+      }
+
+      return {
+        pageCount: totalPages,
+        images: collected,
+      };
+    } catch (err) {
+      return {
+        pageCount: 0,
+        images: [],
+        error: err instanceof Error ? err.message : 'Falha ao extrair imagens do PDF escaneado.',
+      };
+    } finally {
+      const disposable = pdf as { destroy?: () => Promise<void>; cleanup?: () => Promise<void> } | null;
+      if (disposable && typeof disposable.destroy === 'function') {
+        await disposable.destroy().catch(() => undefined);
+      } else if (disposable && typeof disposable.cleanup === 'function') {
+        await disposable.cleanup().catch(() => undefined);
+      }
+    }
+  };
+
+  try {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<PdfEmbeddedImagesResult>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({
+          pageCount: 0,
+          images: [],
+          error: 'Tempo limite atingido ao extrair imagens do PDF escaneado.',
+        });
+      }, MAX_IMAGE_EXTRACTION_MS);
+    });
+
+    const result = await Promise.race([run(), timeoutPromise]);
+    if (timer) clearTimeout(timer);
+    return result;
+  } catch (err) {
+    return {
+      pageCount: 0,
+      images: [],
+      error: err instanceof Error ? err.message : 'Erro inesperado ao extrair imagens do PDF.',
     };
   }
 }

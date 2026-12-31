@@ -15,6 +15,7 @@ import {
 import {
   type ConventionalOcrProvider,
   createConventionalOcrProvider,
+  extractTextWithTesseractLocal,
   resetVisionMonthlyUsageCounter,
 } from '../server/conventionalOcrService';
 import {
@@ -456,5 +457,105 @@ describe('Auditoria Arquitetural 100% Code-First (Zero IA Generativa / Zero LLMs
     }
 
     expect(missingExtension).toEqual([]);
+  });
+
+  it('9. PDF escaneado é lido localmente (R$ 0) via extração de imagens embutidas + OCR, e PDFs Nubank/PIX são interpretados sem falso aviso de escaneado', async () => {
+    const fakePdfBytes = Buffer.from('%PDF-1.4\n%fake scanned pdf\n%%EOF', 'utf8');
+    const fakePngPage = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+    // 9A) PDF escaneado com imagem embutida -> extrai PNG e roda OCR local gratuito (sem GOOGLE_CLOUD_VISION_API_KEY)
+    const localPdfOcr = await extractTextWithTesseractLocal({
+      bytes: fakePdfBytes,
+      mimeType: 'application/pdf',
+      pdfImageExtractor: async () => ({
+        pageCount: 1,
+        images: [{ pageNumber: 1, width: 1200, height: 1800, pngBuffer: fakePngPage }],
+      }),
+      imageRecognizer: async () => ({
+        text: [
+          'SUPERMERCADO MODELO LTDA',
+          'CNPJ: 12.345.678/0001-90',
+          'CUPOM FISCAL ELETRONICO NFC-E',
+          '001 ARROZ CAMIL 5KG 1 UN X 28,90 28,90',
+          'VALOR A PAGAR R$ 28,90',
+        ].join('\n'),
+        confidence: 91,
+      }),
+    });
+
+    expect(localPdfOcr.text).toContain('ARROZ CAMIL');
+    expect(localPdfOcr.confidence).toBe(91);
+
+    // 9B) PDF sem imagem legível -> mensagem clara ao usuário sem expor variável de ambiente interna
+    await expect(
+      extractTextWithTesseractLocal({
+        bytes: fakePdfBytes,
+        mimeType: 'application/pdf',
+        pdfImageExtractor: async () => ({ pageCount: 1, images: [] }),
+      })
+    ).rejects.toThrow(/Não foi possível ler texto neste PDF/i);
+
+    // 9C) Extrato PDF formato Nubank/Inter/Bradesco (mês abreviado, cabeçalho de data, R$ -valor e sinal à direita)
+    const nubankText = [
+      'NUBANK - EXTRATO DE CONTA',
+      'Periodo: 01/04/2026 a 30/04/2026',
+      '02 ABR 2026',
+      'Compra no debito - SUPERMERCADO ASSAI R$ -142,50',
+      'DROGARIA RAIA 89,90-',
+      '05 ABR 2026 PIX RECEBIDO SALARIO EMPRESA +4.500,00',
+    ].join('\n');
+    const parsedNubank = parseExtractedDocumentText({
+      text: nubankText,
+      sourceDocId: 'doc_nubank',
+      sourceFileName: 'extrato_nubank.pdf',
+    });
+    expect(parsedNubank.detectedCategory).toBe('extrato');
+    expect(parsedNubank.expenses.length).toBeGreaterThanOrEqual(3);
+    expect(parsedNubank.expenses[0].date).toBe('2026-04-02');
+    expect(parsedNubank.expenses[0].amount).toBe(142.5);
+    expect(parsedNubank.expenses[0].movementType).toBe('debito');
+    expect(parsedNubank.expenses[1].amount).toBe(89.9);
+    expect(parsedNubank.expenses[1].movementType).toBe('debito');
+
+    // 9D) Comprovante único de PIX em PDF
+    const pixVoucherText = [
+      'COMPROVANTE DE TRANSFERENCIA PIX',
+      'Data: 12/04/2026 14:35:00',
+      'Valor: R$ 165,40',
+      'Para: SUPERMERCADO EXTRA LTDA',
+      'CNPJ: 47.508.411/0001-56',
+    ].join('\n');
+    const parsedPix = parseExtractedDocumentText({
+      text: pixVoucherText,
+      sourceDocId: 'doc_pix',
+      sourceFileName: 'comprovante_pix.pdf',
+    });
+    expect(parsedPix.expenses).toHaveLength(1);
+    expect(parsedPix.expenses[0].amount).toBe(165.4);
+    expect(parsedPix.expenses[0].date).toBe('2026-04-12');
+    expect(parsedPix.expenses[0].paymentChannel).toBe('PIX');
+
+    // 9E) PDF com texto nativo abundante que não contém lançamentos financeiros NÃO deve cair em erro de "PDF escaneado"
+    const richNonFinancialText = 'Manual de instruções e contrato informativo geral sem movimentações bancárias. '.repeat(8);
+    const ocrSpy = vi.fn();
+    const batch = await processSmartImportBatch({
+      files: [
+        {
+          fileName: 'manual_texto.pdf',
+          mimeType: 'application/pdf',
+          base64Content: fakePdfBytes.toString('base64'),
+        },
+      ],
+      pdfTextExtractor: async (): Promise<LocalPdfTextExtractionResult> => ({
+        text: richNonFinancialText,
+        pageCount: 1,
+        hasSelectableText: true,
+        charCount: richNonFinancialText.length,
+      }),
+      ocrProvider: { extractText: ocrSpy },
+    });
+    expect(ocrSpy).not.toHaveBeenCalled();
+    expect(batch.documents[0].processingMethod).toBe('pdf_texto');
+    expect(batch.documents[0].errorMessage || '').not.toContain('GOOGLE_CLOUD_VISION_API_KEY');
   });
 });
