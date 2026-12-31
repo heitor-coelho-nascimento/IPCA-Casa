@@ -9,8 +9,8 @@ import type {
   EstablishmentDivisionId,
   ExpenseSmartCategory,
   SmartImportConfidence,
-} from '../types';
-import { normalizeCatalogText } from './basketCatalog';
+} from '../types/index.js';
+import { normalizeCatalogText } from './basketCatalog.js';
 
 export interface ModularExpenseCategoryRule {
   id: string;

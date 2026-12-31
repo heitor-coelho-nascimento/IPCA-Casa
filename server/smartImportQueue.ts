@@ -8,14 +8,14 @@ import type {
   SmartImportJobFileProgress,
   SmartImportJobSnapshot,
   SmartImportProcessingStatus,
-} from '../src/types';
+} from '../src/types/index.js';
 import {
   type ExistingDocumentHashRef,
   type SmartImportFileInput,
   processSmartImportBatch,
-} from './smartImportService';
-import type { ConventionalOcrProvider } from './conventionalOcrService';
-import type { LocalPdfTextExtractionResult } from './pdfTextExtractor';
+} from './smartImportService.js';
+import type { ConventionalOcrProvider } from './conventionalOcrService.js';
+import type { LocalPdfTextExtractionResult } from './pdfTextExtractor.js';
 
 export interface SmartImportJobPayload {
   files: SmartImportFileInput[];

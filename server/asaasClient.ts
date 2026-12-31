@@ -1,4 +1,4 @@
-import type { BillingEnvironment, BillingPaymentMethod } from '../src/types';
+import type { BillingEnvironment, BillingPaymentMethod } from '../src/types/index.js';
 
 export type AsaasKeyEnvironment = 'sandbox' | 'production' | 'custom' | 'none';
 

@@ -2,14 +2,14 @@ import type {
   EstablishmentDivisionId,
   ProductStandardizationRecord,
   ProductStandardizationSource,
-} from '../src/types';
+} from '../src/types/index.js';
 import {
   classifyProductCategory,
   normalizeCanonicalProduct,
   normalizeCatalogText,
   standardizeProductLocally,
-} from '../src/services/basketCatalog';
-import { matchBrandInProductText } from '../src/services/rulesCatalog';
+} from '../src/services/basketCatalog.js';
+import { matchBrandInProductText } from '../src/services/rulesCatalog.js';
 
 export interface ProductStandardizationInput {
   id: string;

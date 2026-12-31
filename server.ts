@@ -1167,6 +1167,21 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
     });
   });
 
+  const logBilling5xx = (routePath: string, err: unknown, mapped: { status: number; code: string }) => {
+    if (mapped.status < 500) return;
+    const safeErrName = err instanceof Error ? err.name : 'UnknownError';
+    const safeErrMsg =
+      err instanceof Error
+        ? err.message
+            .replace(/-----BEGIN[\s\S]*?END[^-]*-----/g, '[REDACTED]')
+            .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+            .slice(0, 180)
+        : 'Erro interno';
+    console.error(
+      `[IPCA-Casa Billing Error] path=${routePath} status=${mapped.status} code=${mapped.code} error=${safeErrName}: ${safeErrMsg}`
+    );
+  };
+
   app.get('/api/billing/me', async (req, res) => {
     try {
       const auth = await verifyAuth(req);
@@ -1179,6 +1194,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       return res.json(snapshot);
     } catch (err) {
       const mapped = mapAsaasErrorToHttp(err);
+      logBilling5xx(req.path, err, mapped);
       return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
     }
   });
@@ -1199,6 +1215,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       return res.status(201).json(result);
     } catch (err) {
       const mapped = mapAsaasErrorToHttp(err);
+      logBilling5xx(req.path, err, mapped);
       return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
     }
   });
@@ -1225,6 +1242,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       return res.status(200).json(result);
     } catch (err) {
       const mapped = mapAsaasErrorToHttp(err);
+      logBilling5xx(req.path, err, mapped);
       return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
     }
   });
@@ -1261,6 +1279,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       return res.status(200).json(result);
     } catch (err) {
       const mapped = mapAsaasErrorToHttp(err);
+      logBilling5xx(req.path, err, mapped);
       return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
     }
   });
@@ -1299,6 +1318,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       return res.status(201).json(snapshot);
     } catch (err) {
       const mapped = mapAsaasErrorToHttp(err);
+      logBilling5xx(req.path, err, mapped);
       return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
     }
   });
@@ -1328,6 +1348,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       return res.json(snapshot);
     } catch (err) {
       const mapped = mapAsaasErrorToHttp(err);
+      logBilling5xx(req.path, err, mapped);
       return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
     }
   });
@@ -1355,6 +1376,7 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       return res.json(result);
     } catch (err) {
       const mapped = mapAsaasErrorToHttp(err);
+      logBilling5xx(req.path, err, mapped);
       return res.status(mapped.status).json({ code: mapped.code, error: mapped.message });
     }
   });

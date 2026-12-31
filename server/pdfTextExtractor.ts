@@ -1,5 +1,3 @@
-import { extractText, extractTextItems } from 'unpdf';
-
 export interface LocalPdfTextExtractionResult {
   text: string;
   pageCount: number;
@@ -53,11 +51,12 @@ function reconstructLinesFromItems(
 }
 
 /**
- * Extrai texto nativo selecionável de PDFs localmente (custo R$ 0 de IA), preservando linhas
+ * Extrai texto nativo selecionável de PDFs localmente (custo R$ 0), preservando linhas
  * de extratos bancários com base nas coordenadas (x, y) dos itens de texto.
  *
+ * Carrega `unpdf` sob demanda para manter cold starts leves em rotas não relacionadas (ex.: assinaturas).
  * Nunca lança erro fatal: em PDFs escaneados, corrompidos ou protegidos, retorna
- * `hasSelectableText: false` para que o pipeline faça fallback automático para OCR via IA.
+ * `hasSelectableText: false` para que o pipeline faça fallback automático para OCR convencional.
  */
 export async function extractNativePdfText(
   bytes: Buffer | Uint8Array
@@ -78,8 +77,21 @@ export async function extractNativePdfText(
     let text = '';
     let pageCount = 0;
 
+    let unpdfMod: typeof import('unpdf');
     try {
-      const structured = await extractTextItems(dataCopy);
+      unpdfMod = await import('unpdf');
+    } catch (err) {
+      return {
+        text: '',
+        pageCount: 0,
+        hasSelectableText: false,
+        charCount: 0,
+        error: err instanceof Error ? err.message : 'Motor de extração local de PDF indisponível.',
+      };
+    }
+
+    try {
+      const structured = await unpdfMod.extractTextItems(dataCopy);
       pageCount = structured.totalPages || structured.items?.length || 0;
       if (Array.isArray(structured.items) && structured.items.length > 0) {
         text = reconstructLinesFromItems(structured.items);
@@ -92,7 +104,7 @@ export async function extractNativePdfText(
       try {
         const secondCopy = new Uint8Array(bytes.byteLength);
         secondCopy.set(bytes);
-        const plain = await extractText(secondCopy, { mergePages: false });
+        const plain = await unpdfMod.extractText(secondCopy, { mergePages: false });
         pageCount = pageCount || plain.totalPages || 0;
         const joined = Array.isArray(plain.text)
           ? plain.text.join('\n').trim()

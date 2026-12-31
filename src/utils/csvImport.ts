@@ -1,5 +1,5 @@
-import { BasketItem, ItemClassification, ProfileMode } from '../types';
-import { extractIsoDatePrefix, getMonthsAgoIsoDate, getTodayIsoDate } from './dates';
+import type { BasketItem, ItemClassification, ProfileMode } from '../types/index.js';
+import { extractIsoDatePrefix, getMonthsAgoIsoDate, getTodayIsoDate } from './dates.js';
 
 export type AmbiguityPreference = 'ask' | 'thousand' | 'decimal';
 

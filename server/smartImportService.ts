@@ -15,7 +15,7 @@ import type {
   SmartImportDocumentType,
   SmartImportProcessingMethod,
   SmartImportProcessingStatus,
-} from '../src/types';
+} from '../src/types/index.js';
 import {
   assignExtractedSalariesToSlots,
   buildConsolidatedReceiptTransaction,
@@ -38,23 +38,23 @@ import {
   parseXlsxBuffer,
   reconcileProductsWithExisting,
   round2,
-} from '../src/services/smartImport/parsers';
+} from '../src/services/smartImport/parsers.js';
 import {
   type StructuredDocumentTextResult,
   parseExtractedDocumentText,
-} from '../src/services/smartImport/documentTextParsers';
-import { evaluateExpenseCategoryRules } from '../src/services/rulesCatalog';
-import { classifyEstablishmentsHybrid } from './establishmentClassifierService';
-import { standardizeProductsHybrid } from './productStandardizerService';
+} from '../src/services/smartImport/documentTextParsers.js';
+import { evaluateExpenseCategoryRules } from '../src/services/rulesCatalog.js';
+import { classifyEstablishmentsHybrid } from './establishmentClassifierService.js';
+import { standardizeProductsHybrid } from './productStandardizerService.js';
 import {
   type LocalPdfTextExtractionResult,
   extractNativePdfText,
-} from './pdfTextExtractor';
+} from './pdfTextExtractor.js';
 import {
   type ConventionalOcrProvider,
   createConventionalOcrProvider,
-} from './conventionalOcrService';
-import { getDivisionDefinition } from '../src/services/basketCatalog';
+} from './conventionalOcrService.js';
+import { getDivisionDefinition } from '../src/services/basketCatalog.js';
 
 export const SMART_IMPORT_MAX_FILES_PER_BATCH = 15;
 export const SMART_IMPORT_MAX_FILE_BYTES = 8 * 1024 * 1024; // 8 MB por arquivo

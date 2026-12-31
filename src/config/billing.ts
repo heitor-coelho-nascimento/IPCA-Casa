@@ -1,4 +1,4 @@
-import type { BillingPaymentMethod, BillingPlanId } from '../types';
+import type { BillingPaymentMethod, BillingPlanId } from '../types/index.js';
 
 export interface CommercialPlanDefinition {
   id: BillingPlanId;

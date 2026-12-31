@@ -9,7 +9,7 @@ import type {
   ProductStandardizationRecord,
   ProductStandardizationSource,
   SmartImportConfidence,
-} from '../types';
+} from '../types/index.js';
 
 export interface EstablishmentDivisionDefinition {
   id: EstablishmentDivisionId;

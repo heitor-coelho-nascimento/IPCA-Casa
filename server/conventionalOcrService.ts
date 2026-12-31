@@ -12,6 +12,8 @@
  * de campos fiscais, preços e validações matemáticas ocorre deterministicamente via código tradicional.
  */
 
+import os from 'node:os';
+
 export type ConventionalOcrEngine = 'tesseract_local' | 'google_cloud_vision';
 
 export interface ConventionalOcrResult {
@@ -212,6 +214,7 @@ async function getSharedTesseractWorker() {
     throw new Error('Motor Tesseract.js indisponível neste ambiente.');
   }
   const worker = await createWorker('por', 1, {
+    cachePath: os.tmpdir(),
     errorHandler: () => {
       // Impede crash não tratado da thread do worker ao receber imagem corrompida/truncada
     },

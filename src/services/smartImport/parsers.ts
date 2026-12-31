@@ -16,8 +16,8 @@ import type {
   SalaryValueKind,
   SmartImportConfidence,
   SmartImportDocumentType,
-} from '../../types';
-import { parseCsvLine, parseLocalizedNumber } from '../../utils/csvImport';
+} from '../../types/index.js';
+import { parseCsvLine, parseLocalizedNumber } from '../../utils/csvImport.js';
 import {
   areProductsStrictlyPriceComparable,
   buildStrictPriceComparisonKey,
@@ -28,7 +28,7 @@ import {
   normalizeCnpjDigits,
   resolveBasketItemDetailLevel,
   resolveBasketItemDivision,
-} from '../basketCatalog';
+} from '../basketCatalog.js';
 
 export const SMART_EXPENSE_CATEGORIES: readonly ExpenseSmartCategory[] = [
   'Alimentação',

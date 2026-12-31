@@ -3,15 +3,15 @@ import type {
   EstablishmentDivisionId,
   EstablishmentPreferenceRecord,
   SmartImportConfidence,
-} from '../src/types';
+} from '../src/types/index.js';
 import {
   classifyCnaeToDivision,
   classifyEstablishmentLocally,
   extractCnpjFromText,
   getDivisionDefinition,
   normalizeCnpjDigits,
-} from '../src/services/basketCatalog';
-import { evaluateExpenseCategoryRules } from '../src/services/rulesCatalog';
+} from '../src/services/basketCatalog.js';
+import { evaluateExpenseCategoryRules } from '../src/services/rulesCatalog.js';
 
 export interface BrasilApiCnpjResponse {
   cnpj?: string;

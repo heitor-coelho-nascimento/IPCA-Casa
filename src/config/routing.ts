@@ -1,5 +1,19 @@
-import type { NavTab } from '../components/Sidebar';
 import { PUBLIC_ROUTES, normalizeRoutePath } from './seo.js';
+
+export type NavTab =
+  | 'visao-geral'
+  | 'importacao-inteligente'
+  | 'impacto-no-bolso'
+  | 'pix-ou-cartao'
+  | 'ipca-oficial'
+  | 'minha-cesta-familiar'
+  | 'precos-e-historico'
+  | 'analise-da-inflacao'
+  | 'renda-e-poder-de-compra'
+  | 'estrategias-de-economia'
+  | 'relatorios'
+  | 'assinatura'
+  | 'configuracoes';
 
 export const VALID_DASHBOARD_TABS: readonly NavTab[] = [
   'visao-geral',

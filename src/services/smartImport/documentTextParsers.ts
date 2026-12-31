@@ -13,7 +13,7 @@ import type {
   ExtractedProductItem,
   ExtractedSalaryEntry,
   SmartImportConfidence,
-} from '../../types';
+} from '../../types/index.js';
 import {
   buildProductMissingFields,
   classifyDescriptionDeterministic,
@@ -22,10 +22,10 @@ import {
   parseFlexibleDate,
   reconcileUnitPriceAndTotal,
   round2,
-} from './parsers';
-import { parseLocalizedNumber } from '../../utils/csvImport';
-import { matchBrandInProductText } from '../rulesCatalog';
-import { extractCnpjFromText, normalizeCnpjDigits } from '../basketCatalog';
+} from './parsers.js';
+import { parseLocalizedNumber } from '../../utils/csvImport.js';
+import { matchBrandInProductText } from '../rulesCatalog.js';
+import { extractCnpjFromText, normalizeCnpjDigits } from '../basketCatalog.js';
 
 export type DetectedTextDocumentKind =
   | 'nota_fiscal'

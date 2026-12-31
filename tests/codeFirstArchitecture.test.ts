@@ -423,4 +423,38 @@ describe('Auditoria Arquitetural 100% Code-First (Zero IA Generativa / Zero LLMs
       'ocr_vision'
     );
   });
+
+  it('8. Todos os imports relativos do backend (api/index.ts, server.ts, server/* e módulos compartilhados) usam extensão .js/.json explícita para Node ESM/Vercel', () => {
+    const serverFiles = [
+      'api/index.ts',
+      'server.ts',
+      ...fs
+        .readdirSync(path.resolve('server'))
+        .filter((name) => name.endsWith('.ts'))
+        .map((name) => `server/${name}`),
+      'src/services/smartImport/parsers.ts',
+      'src/services/smartImport/documentTextParsers.ts',
+      'src/services/rulesCatalog.ts',
+      'src/services/basketCatalog.ts',
+      'src/utils/csvImport.ts',
+      'src/config/billing.ts',
+      'src/config/routing.ts',
+    ];
+
+    const missingExtension: string[] = [];
+    const relativeImportRegex = /from\s+['"](\.\.?\/[^'"]+)['"]/g;
+
+    for (const relPath of serverFiles) {
+      const content = fs.readFileSync(path.resolve(relPath), 'utf8');
+      let match: RegExpExecArray | null;
+      while ((match = relativeImportRegex.exec(content)) !== null) {
+        const spec = match[1];
+        if (!spec.endsWith('.js') && !spec.endsWith('.json')) {
+          missingExtension.push(`${relPath}: ${spec}`);
+        }
+      }
+    }
+
+    expect(missingExtension).toEqual([]);
+  });
 });
