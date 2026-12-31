@@ -48,13 +48,23 @@ import {
 import { TransactionalEmailService } from './server/emailService.js';
 import { ensureConfiguredCoupons } from './server/couponService.js';
 import {
+  type ExistingDocumentHashRef,
   SMART_IMPORT_MAX_FILES_PER_BATCH,
-  type SmartImportAiProvider,
   type SmartImportFileInput,
-  applyAiCategorySuggestions,
   processSmartImportBatch,
+  suggestCategoriesByRules,
 } from './server/smartImportService.js';
-import type { BasketItem, PriceRecord } from './src/types/index.js';
+import { SmartImportJobManager } from './server/smartImportQueue.js';
+import type { ConventionalOcrProvider } from './server/conventionalOcrService.js';
+import type { LocalPdfTextExtractionResult } from './server/pdfTextExtractor.js';
+import { classifyEstablishmentsHybrid } from './server/establishmentClassifierService.js';
+import { isValidEstablishmentDivisionId } from './src/services/basketCatalog.js';
+import type {
+  BasketItem,
+  EstablishmentPreferenceRecord,
+  PriceRecord,
+  ProductStandardizationRecord,
+} from './src/types/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -88,7 +98,9 @@ export interface ServerAppOptions {
   billingEnv?: NodeJS.ProcessEnv;
   staticDistDir?: string;
   tokenCacheTtlMs?: number;
-  smartImportAiProvider?: SmartImportAiProvider;
+  smartImportOcrProvider?: ConventionalOcrProvider;
+  smartImportPdfTextExtractor?: (bytes: Buffer | Uint8Array) => Promise<LocalPdfTextExtractionResult>;
+  smartImportQueueRetryDelayMs?: number;
 }
 
 interface VerifiedBearerAccount {
@@ -1410,11 +1422,153 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
   });
 
   // ============================================
-  // 5. CENTRAL INTELIGENTE DE IMPORTAÇÃO DE DADOS REAIS (OCR + PARSERS)
+  // 5. CENTRAL INTELIGENTE DE IMPORTAÇÃO DE DADOS REAIS (PARSERS DETERMINÍSTICOS + OCR CONVENCIONAL + FILA ASSÍNCRONA)
   //    - Requer Firebase Auth (Bearer token verificado)
   //    - Bloqueio estrito para modo DEMO
-  //    - Sem retenção de documentos brutos (store: false na Gemini API)
+  //    - 100% Code-First (sem IA generativa e sem retenção de documentos brutos)
   // ============================================
+  const smartImportJobManager = new SmartImportJobManager({
+    ocrProvider: options.smartImportOcrProvider,
+    pdfTextExtractor: options.smartImportPdfTextExtractor,
+    retryBaseDelayMs: options.smartImportQueueRetryDelayMs ?? (isTest ? 20 : 450),
+    fetchImpl: options.fetchImpl,
+  });
+
+  const sanitizeSmartImportPayload = (rawBody: unknown) => {
+    const body = (rawBody || {}) as {
+      files?: unknown;
+      pastedShoppingList?: unknown;
+      existingItems?: unknown;
+      existingPrices?: unknown;
+      establishmentPreferences?: unknown;
+      productStandardizations?: unknown;
+      existingDocumentHashes?: unknown;
+      forceReprocessHashes?: unknown;
+    };
+
+    const rawFiles = Array.isArray(body.files) ? body.files : [];
+    const pastedShoppingList =
+      typeof body.pastedShoppingList === 'string' ? body.pastedShoppingList.slice(0, 60000) : '';
+
+    const files: SmartImportFileInput[] = rawFiles
+      .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object'))
+      .map((f) => ({
+        fileName: typeof f.fileName === 'string' ? f.fileName : 'documento',
+        mimeType: typeof f.mimeType === 'string' ? f.mimeType : 'application/octet-stream',
+        base64Content: typeof f.base64Content === 'string' ? f.base64Content : '',
+        hint:
+          f.hint === 'produtos' || f.hint === 'despesas' || f.hint === 'salarios'
+            ? f.hint
+            : 'auto',
+      }));
+
+    const existingItems = Array.isArray(body.existingItems)
+      ? (body.existingItems.slice(0, 500) as BasketItem[])
+      : [];
+    const existingPrices = Array.isArray(body.existingPrices)
+      ? (body.existingPrices.slice(0, 1000) as PriceRecord[])
+      : [];
+    const establishmentPreferences: EstablishmentPreferenceRecord[] = Array.isArray(
+      body.establishmentPreferences
+    )
+      ? body.establishmentPreferences
+          .slice(0, 300)
+          .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+          .filter((p) => isValidEstablishmentDivisionId(p.establishmentDivision))
+          .map((p) => ({
+            id: String(p.id || '').slice(0, 128),
+            matchKey: String(p.matchKey || '').slice(0, 120),
+            matchType: (p.matchType === 'cnpj' ? 'cnpj' : 'exact_name') as 'cnpj' | 'exact_name',
+            displayName: String(p.displayName || '').slice(0, 160),
+            establishmentDivision:
+              p.establishmentDivision as EstablishmentPreferenceRecord['establishmentDivision'],
+            confirmedByUser: Boolean(p.confirmedByUser),
+            createdAt: '',
+            updatedAt: '',
+          }))
+          .filter((p) => p.matchKey.length > 0)
+      : [];
+
+    const productStandardizations: ProductStandardizationRecord[] = Array.isArray(
+      body.productStandardizations
+    )
+      ? body.productStandardizations
+          .slice(0, 300)
+          .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+          .map((p) => {
+            const rawPattern = String(p.rawPattern || p.normalizedRawPattern || '').slice(0, 160);
+            const rawSample = String(p.rawSample || p.originalSample || '').slice(0, 200);
+            const standardizedName = String(p.standardizedName || '').slice(0, 200);
+            const rawSource = String(p.source || 'user_alias');
+            const source: ProductStandardizationRecord['source'] =
+              rawSource === 'user_alias' ||
+              rawSource === 'local_rules' ||
+              rawSource === 'ai_standardized'
+                ? rawSource
+                : 'user_alias';
+            return {
+              id: String(p.id || '').slice(0, 128),
+              rawPattern,
+              rawSample: rawSample || standardizedName,
+              canonicalProductKey: String(p.canonicalProductKey || '').slice(0, 120),
+              canonicalProductLabel: String(p.canonicalProductLabel || standardizedName).slice(0, 160),
+              standardizedName,
+              brand: typeof p.brand === 'string' ? p.brand.slice(0, 100) : '',
+              productVariant: typeof p.productVariant === 'string' ? p.productVariant.slice(0, 80) : '',
+              productCategory: typeof p.productCategory === 'string' ? p.productCategory.slice(0, 120) : '',
+              establishmentDivision: isValidEstablishmentDivisionId(p.establishmentDivision)
+                ? p.establishmentDivision
+                : undefined,
+              packageSize:
+                typeof p.packageSize === 'number' && Number.isFinite(p.packageSize) && p.packageSize > 0
+                  ? p.packageSize
+                  : null,
+              packageUnit: typeof p.packageUnit === 'string' ? p.packageUnit.slice(0, 40) : '',
+              source,
+              confirmedByUser: p.confirmedByUser !== false,
+              createdAt: '',
+              updatedAt: '',
+            };
+          })
+          .filter((p) => p.standardizedName.length > 0 && p.rawPattern.length > 0)
+      : [];
+
+    const existingDocumentHashes: ExistingDocumentHashRef[] = Array.isArray(
+      body.existingDocumentHashes
+    )
+      ? body.existingDocumentHashes
+          .slice(0, 500)
+          .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
+          .map((d) => ({
+            id: String(d.id || '').slice(0, 128),
+            fileName: String(d.fileName || '').slice(0, 180),
+            fileHash: String(d.fileHash || '').trim().toLowerCase().slice(0, 128),
+            importedAt: typeof d.importedAt === 'string' ? d.importedAt.slice(0, 40) : undefined,
+          }))
+          .filter((d) => d.fileHash.length >= 16)
+      : [];
+
+    const forceReprocessHashes: string[] = Array.isArray(body.forceReprocessHashes)
+      ? body.forceReprocessHashes
+          .slice(0, 30)
+          .filter((h): h is string => typeof h === 'string')
+          .map((h) => h.trim().toLowerCase().slice(0, 128))
+          .filter((h) => h.length >= 16)
+      : [];
+
+    return {
+      rawFilesCount: rawFiles.length,
+      files,
+      pastedShoppingList,
+      existingItems,
+      existingPrices,
+      establishmentPreferences,
+      productStandardizations,
+      existingDocumentHashes,
+      forceReprocessHashes,
+    };
+  };
+
   app.post('/api/smart-import/extract', smartImportLimiter, async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
@@ -1443,56 +1597,34 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
         return;
       }
 
-      const body = (req.body || {}) as {
-        files?: unknown;
-        pastedShoppingList?: unknown;
-        existingItems?: unknown;
-        existingPrices?: unknown;
-      };
+      const sanitized = sanitizeSmartImportPayload(req.body);
 
-      const rawFiles = Array.isArray(body.files) ? body.files : [];
-      const pastedShoppingList =
-        typeof body.pastedShoppingList === 'string' ? body.pastedShoppingList.slice(0, 60000) : '';
-
-      if (rawFiles.length === 0 && !pastedShoppingList.trim()) {
+      if (sanitized.rawFilesCount === 0 && !sanitized.pastedShoppingList.trim()) {
         return res.status(400).json({
           code: 'EMPTY_IMPORT_PAYLOAD',
           error: 'Envie ao menos um documento (imagem, PDF, XML, OFX, CSV, Excel) ou cole uma lista de compras.',
         });
       }
 
-      if (rawFiles.length > SMART_IMPORT_MAX_FILES_PER_BATCH) {
+      if (sanitized.rawFilesCount > SMART_IMPORT_MAX_FILES_PER_BATCH) {
         return res.status(400).json({
           code: 'TOO_MANY_FILES',
           error: `Envie no máximo ${SMART_IMPORT_MAX_FILES_PER_BATCH} arquivos por lote.`,
         });
       }
 
-      const files: SmartImportFileInput[] = rawFiles
-        .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object'))
-        .map((f) => ({
-          fileName: typeof f.fileName === 'string' ? f.fileName : 'documento',
-          mimeType: typeof f.mimeType === 'string' ? f.mimeType : 'application/octet-stream',
-          base64Content: typeof f.base64Content === 'string' ? f.base64Content : '',
-          hint:
-            f.hint === 'produtos' || f.hint === 'despesas' || f.hint === 'salarios'
-              ? f.hint
-              : 'auto',
-        }));
-
-      const existingItems = Array.isArray(body.existingItems)
-        ? (body.existingItems.slice(0, 500) as BasketItem[])
-        : [];
-      const existingPrices = Array.isArray(body.existingPrices)
-        ? (body.existingPrices.slice(0, 1000) as PriceRecord[])
-        : [];
-
       const result = await processSmartImportBatch({
-        files,
-        pastedShoppingList,
-        existingItems,
-        existingPrices,
-        aiProvider: options.smartImportAiProvider,
+        files: sanitized.files,
+        pastedShoppingList: sanitized.pastedShoppingList,
+        existingItems: sanitized.existingItems,
+        existingPrices: sanitized.existingPrices,
+        establishmentPreferences: sanitized.establishmentPreferences,
+        productStandardizations: sanitized.productStandardizations,
+        existingDocumentHashes: sanitized.existingDocumentHashes,
+        forceReprocessHashes: sanitized.forceReprocessHashes,
+        ocrProvider: options.smartImportOcrProvider,
+        pdfTextExtractor: options.smartImportPdfTextExtractor,
+        fetchImpl: options.fetchImpl,
       });
 
       logSecurityAudit('smart_import_extract_completed', {
@@ -1513,6 +1645,156 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       return res.status(400).json({
         code: 'SMART_IMPORT_ERROR',
         error: safeMsg,
+      });
+    }
+  });
+
+  // Fila assíncrona não bloqueante: enfileirar lote de documentos
+  app.post('/api/smart-import/jobs', smartImportLimiter, async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (String(req.get('x-demo-mode') || '').toLowerCase() === 'true') {
+        return res.status(403).json({
+          code: 'DEMO_READ_ONLY',
+          error: 'O modo demonstração é somente visualização. Crie sua conta para importar documentos reais.',
+        });
+      }
+
+      const auth = await verifyAuth(req);
+      if (auth.ok === false) {
+        logSecurityAudit('smart_import_job_auth_failed', { path: req.path, code: auth.code });
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+
+      if (
+        !(await enforceDistributedLimit(
+          'smart_import_jobs',
+          auth.user.uid,
+          options.apiRateLimitMax ?? 25,
+          15 * 60 * 1000,
+          res
+        ))
+      ) {
+        return;
+      }
+
+      const sanitized = sanitizeSmartImportPayload(req.body);
+      if (sanitized.rawFilesCount === 0 && !sanitized.pastedShoppingList.trim()) {
+        return res.status(400).json({
+          code: 'EMPTY_IMPORT_PAYLOAD',
+          error: 'Envie ao menos um documento (imagem, PDF, XML, OFX, CSV, Excel) ou cole uma lista de compras.',
+        });
+      }
+      if (sanitized.rawFilesCount > SMART_IMPORT_MAX_FILES_PER_BATCH) {
+        return res.status(400).json({
+          code: 'TOO_MANY_FILES',
+          error: `Envie no máximo ${SMART_IMPORT_MAX_FILES_PER_BATCH} arquivos por lote.`,
+        });
+      }
+
+      const enqueued = smartImportJobManager.enqueue(auth.user.uid, {
+        files: sanitized.files,
+        pastedShoppingList: sanitized.pastedShoppingList,
+        existingItems: sanitized.existingItems,
+        existingPrices: sanitized.existingPrices,
+        establishmentPreferences: sanitized.establishmentPreferences,
+        productStandardizations: sanitized.productStandardizations,
+        existingDocumentHashes: sanitized.existingDocumentHashes,
+        forceReprocessHashes: sanitized.forceReprocessHashes,
+      });
+
+      if (enqueued.ok === false) {
+        return res.status(enqueued.status).json({
+          code: enqueued.code,
+          error: enqueued.error,
+        });
+      }
+
+      logSecurityAudit('smart_import_job_enqueued', {
+        uid: maskSecurityIdentifier(auth.user.uid),
+        jobId: enqueued.snapshot.jobId,
+        files: sanitized.files.length,
+      });
+
+      return res.status(202).json({ job: enqueued.snapshot });
+    } catch (err) {
+      const safeMsg =
+        err instanceof Error && err.message
+          ? err.message.slice(0, 220)
+          : 'Não foi possível enfileirar os documentos para processamento.';
+      return res.status(400).json({
+        code: 'SMART_IMPORT_JOB_ERROR',
+        error: safeMsg,
+      });
+    }
+  });
+
+  // Consultar status do lote assíncrono (isolamento estrito por dono)
+  app.get('/api/smart-import/jobs/:jobId', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (String(req.get('x-demo-mode') || '').toLowerCase() === 'true') {
+        return res.status(403).json({
+          code: 'DEMO_READ_ONLY',
+          error: 'O modo demonstração é somente visualização.',
+        });
+      }
+
+      const auth = await verifyAuth(req);
+      if (auth.ok === false) {
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+
+      const jobId = String(req.params.jobId || '').trim().slice(0, 128);
+      if (!jobId) {
+        return res.status(400).json({ code: 'INVALID_JOB_ID', error: 'Identificador de lote inválido.' });
+      }
+
+      const lookup = smartImportJobManager.getJob(jobId, auth.user.uid);
+      if (lookup.ok === false) {
+        return res.status(lookup.status).json({ code: lookup.code, error: lookup.error });
+      }
+
+      return res.status(200).json({ job: lookup.snapshot });
+    } catch {
+      return res.status(500).json({
+        code: 'SMART_IMPORT_JOB_STATUS_ERROR',
+        error: 'Não foi possível consultar o andamento do lote.',
+      });
+    }
+  });
+
+  // Reprocessar lote assíncrono que falhou (isolamento estrito por dono)
+  app.post('/api/smart-import/jobs/:jobId/retry', smartImportLimiter, async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (String(req.get('x-demo-mode') || '').toLowerCase() === 'true') {
+        return res.status(403).json({
+          code: 'DEMO_READ_ONLY',
+          error: 'O modo demonstração é somente visualização.',
+        });
+      }
+
+      const auth = await verifyAuth(req);
+      if (auth.ok === false) {
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+
+      const jobId = String(req.params.jobId || '').trim().slice(0, 128);
+      if (!jobId) {
+        return res.status(400).json({ code: 'INVALID_JOB_ID', error: 'Identificador de lote inválido.' });
+      }
+
+      const retried = smartImportJobManager.retryJob(jobId, auth.user.uid);
+      if (retried.ok === false) {
+        return res.status(retried.status).json({ code: retried.code, error: retried.error });
+      }
+
+      return res.status(202).json({ job: retried.snapshot });
+    } catch {
+      return res.status(500).json({
+        code: 'SMART_IMPORT_JOB_RETRY_ERROR',
+        error: 'Não foi possível reprocessar o lote.',
       });
     }
   });
@@ -1564,9 +1846,9 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
         }))
         .filter((e) => e.id && e.description);
 
-      const suggestions = await applyAiCategorySuggestions({
+      const suggestions = await suggestCategoriesByRules({
         expenses: sanitizedExpenses,
-        aiProvider: options.smartImportAiProvider,
+        fetchImpl: options.fetchImpl,
       });
 
       return res.status(200).json({ suggestions });
@@ -1574,9 +1856,96 @@ export async function createServerApp(options: ServerAppOptions = {}): Promise<e
       const safeMsg =
         err instanceof Error && err.message
           ? err.message.slice(0, 220)
-          : 'Não foi possível sugerir categorias com IA no momento.';
+          : 'Não foi possível classificar as categorias por regras no momento.';
       return res.status(502).json({
         code: 'SMART_IMPORT_SUGGEST_ERROR',
+        error: safeMsg,
+      });
+    }
+  });
+
+  app.post('/api/smart-import/classify-establishments', smartImportLimiter, async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (String(req.get('x-demo-mode') || '').toLowerCase() === 'true') {
+        return res.status(403).json({
+          code: 'DEMO_READ_ONLY',
+          error: 'O modo demonstração é somente visualização.',
+        });
+      }
+
+      const auth = await verifyAuth(req);
+      if (auth.ok === false) {
+        logSecurityAudit('smart_import_auth_failed', { path: req.path, code: auth.code });
+        return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      }
+
+      if (
+        !(await enforceDistributedLimit(
+          'smart_import_classify',
+          auth.user.uid,
+          options.apiRateLimitMax ?? 25,
+          15 * 60 * 1000,
+          res
+        ))
+      ) {
+        return;
+      }
+
+      const body = (req.body || {}) as { items?: unknown; preferences?: unknown };
+      if (!Array.isArray(body.items) || body.items.length === 0) {
+        return res.status(400).json({
+          code: 'EMPTY_ITEMS',
+          error: 'Envie ao menos um estabelecimento para classificação.',
+        });
+      }
+
+      const sanitizedItems = body.items
+        .slice(0, 60)
+        .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+        .map((it) => ({
+          id: String(it.id || '').slice(0, 128),
+          description: typeof it.description === 'string' ? it.description.slice(0, 200) : undefined,
+          establishment:
+            typeof it.establishment === 'string' ? it.establishment.slice(0, 160) : undefined,
+          cnpj: typeof it.cnpj === 'string' ? it.cnpj.slice(0, 24) : undefined,
+          amount: typeof it.amount === 'number' && Number.isFinite(it.amount) ? it.amount : null,
+        }))
+        .filter((it) => it.id && (it.description || it.establishment || it.cnpj));
+
+      const sanitizedPreferences: EstablishmentPreferenceRecord[] = Array.isArray(body.preferences)
+        ? body.preferences
+            .slice(0, 300)
+            .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+            .filter((p) => isValidEstablishmentDivisionId(p.establishmentDivision))
+            .map((p) => ({
+              id: String(p.id || '').slice(0, 128),
+              matchKey: String(p.matchKey || '').slice(0, 120),
+              matchType: (p.matchType === 'cnpj' ? 'cnpj' : 'exact_name') as 'cnpj' | 'exact_name',
+              displayName: String(p.displayName || '').slice(0, 160),
+              establishmentDivision:
+                p.establishmentDivision as EstablishmentPreferenceRecord['establishmentDivision'],
+              confirmedByUser: Boolean(p.confirmedByUser),
+              createdAt: '',
+              updatedAt: '',
+            }))
+            .filter((p) => p.matchKey.length > 0)
+        : [];
+
+      const classifications = await classifyEstablishmentsHybrid({
+        items: sanitizedItems,
+        preferences: sanitizedPreferences,
+        fetchImpl: options.fetchImpl,
+      });
+
+      return res.status(200).json({ classifications });
+    } catch (err) {
+      const safeMsg =
+        err instanceof Error && err.message
+          ? err.message.slice(0, 220)
+          : 'Não foi possível classificar os estabelecimentos no momento.';
+      return res.status(502).json({
+        code: 'ESTABLISHMENT_CLASSIFY_ERROR',
         error: safeMsg,
       });
     }

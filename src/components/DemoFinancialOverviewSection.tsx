@@ -172,7 +172,7 @@ export const DemoFinancialOverviewSection: React.FC<DemoFinancialOverviewSection
           </span>
         </div>
 
-        <div className="bg-[#ffffff] rounded-xl border-2 border-[#006a61]/30 p-4 flex flex-col justify-between gap-2">
+        <div className="bg-[#ffffff] rounded-xl border-2 border-[#006a61]/30 p-4 flex flex-col justify-between gap-2 w-[157.672px]">
           <span className="text-[11px] font-mono uppercase tracking-wider text-[#006a61] font-bold">
             Saldo projetado
           </span>

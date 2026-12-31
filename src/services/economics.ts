@@ -6,6 +6,7 @@
 
 import {
   AccountingType,
+  BasketDetailCoverageSummary,
   BasketItem,
   BudgetDecomposition,
   CalculatedBasketItem,
@@ -17,10 +18,12 @@ import {
   DataCompletenessState,
   DataOrigin,
   DepositTiming,
+  DivisionSpendCoverage,
   EconomicCalculationSummary,
   EconomicScenarioInput,
   EconomicScenarioResult,
   EfficiencyPlanB,
+  EstablishmentDivisionId,
   FamilyProfile,
   GroupContribution,
   HouseholdIndicators,
@@ -54,6 +57,11 @@ import {
   getYearStartIsoDate,
 } from '../utils/dates';
 import { formatCurrencyBR, formatSignedPP, formatSignedPercent, normalizeZero, roundDisplay } from '../utils/formatters';
+import {
+  ESTABLISHMENT_DIVISIONS,
+  resolveBasketItemDetailLevel,
+  resolveBasketItemDivision,
+} from './basketCatalog';
 import {
   areUnitsCompatible,
   calculateNormalizedUnitPrice,
@@ -1397,7 +1405,9 @@ export function calculateObservedBasketDifference(items: BasketItem[]): number {
     if (!item.active || item.isArchived || !isConsumptionAccountingType(item.accountingType)) {
       return acc;
     }
-    if (item.comparabilityBroken) return acc;
+    if (item.comparabilityBroken || resolveBasketItemDetailLevel(item) === 'general_purchase') {
+      return acc;
+    }
     const p0 = Number(item.oldPrice);
     const p1 = Number(item.currentPrice);
     const effSpend = resolveEffectiveMonthlySpend(item).monthlySpend;
@@ -1741,6 +1751,8 @@ export function processBasketEconomics(
   interface PreComputedItem {
     raw: BasketItem;
     isConsumption: boolean;
+    detailLevel: 'detailed_product' | 'general_purchase';
+    establishmentDivision: EstablishmentDivisionId;
     effSpend: number;
     isMonthlyEquivalence: boolean;
     monthlyEquivalenceNote?: string;
@@ -1764,43 +1776,61 @@ export function processBasketEconomics(
 
   const preItems: PreComputedItem[] = activeItems.map((item) => {
     const isConsumption = isConsumptionAccountingType(item.accountingType);
+    const detailLevel = resolveBasketItemDetailLevel(item);
+    const establishmentDivision = resolveBasketItemDivision(item);
+    const isGeneralPurchase = detailLevel === 'general_purchase';
     const { monthlySpend, isMonthlyEquivalence, monthlyEquivalenceNote } =
       resolveEffectiveMonthlySpend(item);
 
-    const resolvedPrices = resolveTimeframePricesForItem(
-      item,
-      timeframe,
-      priceHistory,
-      customStart,
-      customEnd
-    );
+    const resolvedPrices = isGeneralPurchase
+      ? { oldPrice: 0, currentPrice: 0, usedHistoryQuotes: false }
+      : resolveTimeframePricesForItem(
+          item,
+          timeframe,
+          priceHistory,
+          customStart,
+          customEnd
+        );
 
     const p0Raw = resolvedPrices.oldPrice;
     const p1Raw = resolvedPrices.currentPrice;
 
-    const unitCheck = calculateNormalizedPriceVariation({
-      oldPrice: p0Raw,
-      currentPrice: p1Raw,
-      oldPackageSize: item.packageSize,
-      oldPackageUnit: item.packageUnit || item.unit,
-      currentPackageSize: item.packageSize,
-      currentPackageUnit: item.packageUnit || item.unit,
-      comparabilityBroken: item.comparabilityBroken,
-    });
+    const unitCheck = isGeneralPurchase
+      ? {
+          comparable: false,
+          variationPercent: null,
+          normalizedOldUnitPrice: null,
+          normalizedCurrentUnitPrice: null,
+          canonicalUnit: item.unit || 'compra',
+        }
+      : calculateNormalizedPriceVariation({
+          oldPrice: p0Raw,
+          currentPrice: p1Raw,
+          oldPackageSize: item.packageSize,
+          oldPackageUnit: item.packageUnit || item.unit,
+          currentPackageSize: item.packageSize,
+          currentPackageUnit: item.packageUnit || item.unit,
+          comparabilityBroken: item.comparabilityBroken,
+        });
 
-    const priceChangePercent = item.comparabilityBroken
-      ? null
-      : resolvedPrices.usedHistoryQuotes
-      ? calculatePriceVariation(p0Raw, p1Raw)
-      : unitCheck.comparable && unitCheck.variationPercent !== null
-      ? unitCheck.variationPercent
-      : calculatePriceVariation(p0Raw, p1Raw);
+    const priceChangePercent =
+      isGeneralPurchase || item.comparabilityBroken
+        ? null
+        : resolvedPrices.usedHistoryQuotes
+        ? calculatePriceVariation(p0Raw, p1Raw)
+        : unitCheck.comparable && unitCheck.variationPercent !== null
+        ? unitCheck.variationPercent
+        : calculatePriceVariation(p0Raw, p1Raw);
 
     let dataState: DataCompletenessState = 'ok';
     let exclusionReason: string | undefined;
 
     if (!isConsumption) {
       exclusionReason = `Classificação contábil "${item.accountingType}" excluída da inflação de consumo.`;
+    } else if (isGeneralPurchase) {
+      dataState = 'sem_comparabilidade';
+      exclusionReason =
+        'Compra geral não detalhada (extrato) — contabilizada nos gastos totais e da categoria, mas excluída da inflação de produtos.';
     } else if (item.comparabilityBroken) {
       dataState = 'sem_comparabilidade';
       exclusionReason = item.comparabilityReason || 'Quebra de comparabilidade de embalagem/qualidade.';
@@ -1817,6 +1847,7 @@ export function processBasketEconomics(
 
     const isComparable =
       isConsumption &&
+      !isGeneralPurchase &&
       !item.comparabilityBroken &&
       priceChangePercent !== null &&
       monthlySpend > 0 &&
@@ -1863,6 +1894,8 @@ export function processBasketEconomics(
     return {
       raw: item,
       isConsumption,
+      detailLevel,
+      establishmentDivision,
       effSpend: monthlySpend,
       isMonthlyEquivalence,
       monthlyEquivalenceNote,
@@ -1961,6 +1994,8 @@ export function processBasketEconomics(
 
     return {
       ...p.raw,
+      detailLevel: p.detailLevel,
+      establishmentDivision: p.establishmentDivision,
       monthlySpend: p.effSpend,
       weightPercent: baseWeightPercent,
       baseWeightPercent,
@@ -2134,6 +2169,132 @@ export function processBasketEconomics(
       };
     })
     .sort((a, b) => b.totalSpend - a.totalSpend);
+
+  // Cobertura de detalhamento (Nível 1: Produtos identificados vs Nível 2: Compras gerais não detalhadas)
+  const divisionBuckets = new Map<
+    EstablishmentDivisionId,
+    {
+      totalSpend: number;
+      detailedSpend: number;
+      generalSpend: number;
+      detailedItemsCount: number;
+      generalPurchasesCount: number;
+      comparableProductsCount: number;
+      unconfirmedCount: number;
+    }
+  >();
+
+  for (const def of ESTABLISHMENT_DIVISIONS) {
+    divisionBuckets.set(def.id, {
+      totalSpend: 0,
+      detailedSpend: 0,
+      generalSpend: 0,
+      detailedItemsCount: 0,
+      generalPurchasesCount: 0,
+      comparableProductsCount: 0,
+      unconfirmedCount: 0,
+    });
+  }
+
+  let detailedSpendTotal = 0;
+  let generalSpendTotal = 0;
+  let detailedItemsCount = 0;
+  let generalPurchasesCount = 0;
+  let comparableProductsCount = 0;
+  let unconfirmedClassificationsCount = 0;
+  let unidentifiedPurchasesCount = 0;
+
+  for (const item of calculatedItems) {
+    if (!item.isConsumptionItem) continue;
+    const divId = item.establishmentDivision || resolveBasketItemDivision(item);
+    const isGeneral = (item.detailLevel || resolveBasketItemDetailLevel(item)) === 'general_purchase';
+    const bucket = divisionBuckets.get(divId) || divisionBuckets.get('lazer_outros')!;
+
+    bucket.totalSpend += item.monthlySpend;
+    if (isGeneral) {
+      bucket.generalSpend += item.monthlySpend;
+      bucket.generalPurchasesCount += 1;
+      generalSpendTotal += item.monthlySpend;
+      generalPurchasesCount += 1;
+      if (item.classificationConfirmed === false) {
+        bucket.unconfirmedCount += 1;
+        unconfirmedClassificationsCount += 1;
+      }
+      if (divId === 'nao_identificado') {
+        unidentifiedPurchasesCount += 1;
+      }
+    } else {
+      bucket.detailedSpend += item.monthlySpend;
+      bucket.detailedItemsCount += 1;
+      detailedSpendTotal += item.monthlySpend;
+      detailedItemsCount += 1;
+      if (item.isComparable) {
+        bucket.comparableProductsCount += 1;
+        comparableProductsCount += 1;
+      }
+    }
+  }
+
+  const divisionsCoverage: DivisionSpendCoverage[] = ESTABLISHMENT_DIVISIONS.map((def) => {
+    const b = divisionBuckets.get(def.id)!;
+    const totalDiv = normalizeZero(b.totalSpend);
+    const detailedDiv = normalizeZero(b.detailedSpend);
+    const generalDiv = normalizeZero(b.generalSpend);
+    return {
+      divisionId: def.id,
+      label: def.label,
+      totalSpend: totalDiv,
+      detailedSpend: detailedDiv,
+      generalSpend: generalDiv,
+      detailedPercent: totalDiv > 0 ? normalizeZero((detailedDiv / totalDiv) * 100) : 0,
+      generalPercent: totalDiv > 0 ? normalizeZero((generalDiv / totalDiv) * 100) : 0,
+      detailedItemsCount: b.detailedItemsCount,
+      generalPurchasesCount: b.generalPurchasesCount,
+      comparableProductsCount: b.comparableProductsCount,
+      unconfirmedCount: b.unconfirmedCount,
+    };
+  });
+
+  const detailedSpendPercent =
+    totalMonthlySpend > 0 ? normalizeZero((detailedSpendTotal / totalMonthlySpend) * 100) : 0;
+  const generalSpendPercent =
+    totalMonthlySpend > 0 ? normalizeZero((generalSpendTotal / totalMonthlySpend) * 100) : 0;
+
+  const hasInsufficientDetailCoverage =
+    totalMonthlySpend > 0 && (detailedSpendPercent < 50 || comparableProductsCount === 0);
+
+  let coverageNotice = '';
+  if (totalMonthlySpend <= 0) {
+    coverageNotice =
+      'Nenhum gasto de consumo registrado ainda. Importe extratos, notas fiscais ou cadastre itens na cesta.';
+  } else if (generalPurchasesCount === 0) {
+    coverageNotice =
+      comparableProductsCount > 0
+        ? `100% dos seus gastos de consumo (${formatCurrencyBR(totalMonthlySpend)}) estão detalhados por produto ou serviço.`
+        : 'Seus lançamentos estão detalhados, mas ainda faltam históricos anteriores de preço para calcular variação individual.';
+  } else if (comparableProductsCount === 0) {
+    coverageNotice = `Os gastos totais (${formatCurrencyBR(totalMonthlySpend)}) consideram ${generalPurchasesCount} compra(s) geral(is) sem detalhamento de produtos. Envie notas fiscais para calcular a inflação individual dos itens.`;
+  } else if (hasInsufficientDetailCoverage) {
+    coverageNotice = `Atenção: ${generalSpendPercent.toFixed(1).replace('.', ',')}% dos seus gastos (${formatCurrencyBR(generalSpendTotal)}) são compras gerais de extrato sem detalhamento. Elas entram nos gastos totais, mas o IPCA-Casa reflete apenas os ${detailedSpendPercent.toFixed(1).replace('.', ',')}% detalhados em produtos.`;
+  } else {
+    coverageNotice = `${detailedSpendPercent.toFixed(1).replace('.', ',')}% dos gastos estão detalhados por produto e ${generalSpendPercent.toFixed(1).replace('.', ',')}% correspondem a compras gerais (contabilizadas apenas no total de gastos).`;
+  }
+
+  const detailCoverage: BasketDetailCoverageSummary = {
+    totalConsumptionSpend: totalMonthlySpend,
+    detailedSpend: normalizeZero(detailedSpendTotal),
+    generalSpend: normalizeZero(generalSpendTotal),
+    detailedSpendPercent,
+    generalSpendPercent,
+    detailedItemsCount,
+    generalPurchasesCount,
+    comparableProductsCount,
+    unconfirmedClassificationsCount,
+    unidentifiedPurchasesCount,
+    hasInsufficientDetailCoverage,
+    coverageNotice,
+    divisions: divisionsCoverage,
+  };
 
   const topIncreases = [...calculatedItems]
     .filter((i) => i.isPriceChangeAvailable && (i.priceChangePercent ?? 0) > 0)
@@ -2349,10 +2510,21 @@ export function processBasketEconomics(
         'Pesos-base normalizados a 100% dentro do conjunto de consumo comparável.',
         'Amortização de dívidas, aplicações financeiras e transferências são excluídas do índice de consumo.',
       ],
-      limitations:
-        incompleteItemsCount > 0
-          ? [`${incompleteItemsCount} item(ns) sem histórico/comparabilidade excluído(s) da variação.`]
-          : ['Cobertura integral dos itens ativos de consumo.'],
+      limitations: [
+        ...(generalPurchasesCount > 0
+          ? [
+              `${generalPurchasesCount} compra(s) geral(is) sem detalhamento de produtos (${formatCurrencyBR(generalSpendTotal)}) contabilizada(s) nos gastos totais, mas excluída(s) da variação de preços individuais.`,
+            ]
+          : []),
+        ...(incompleteItemsCount > generalPurchasesCount
+          ? [
+              `${incompleteItemsCount - generalPurchasesCount} item(ns) detalhado(s) sem histórico/comparabilidade excluído(s) da variação.`,
+            ]
+          : []),
+        ...(incompleteItemsCount === 0
+          ? ['Cobertura integral dos itens ativos de consumo.']
+          : []),
+      ],
       validityStatus: eligibleItemsCount > 0 ? (incompleteItemsCount > 0 ? 'parcial' : 'valido') : 'indisponivel',
     },
     {
@@ -2410,6 +2582,7 @@ export function processBasketEconomics(
     methodology,
     budgetDecomposition,
     householdIndicators,
+    detailCoverage,
     surplusBreakdown,
     estimatedMonthlyExpenses,
     reportedMonthlySurplus,

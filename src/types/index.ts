@@ -75,6 +75,180 @@ export type EconomicGroup =
   | 'Comunicação'
   | string;
 
+export type EstablishmentDivisionId =
+  | 'supermercado_alimentacao'
+  | 'farmacia_saude'
+  | 'transporte_combustivel'
+  | 'moradia_utilidades'
+  | 'vestuario'
+  | 'educacao'
+  | 'alimentacao_fora_casa'
+  | 'lazer_entretenimento'
+  | 'outros_consumos'
+  | 'lazer_outros'
+  | 'nao_identificado';
+
+export type BasketDetailLevel = 'detailed_product' | 'general_purchase';
+
+export type ClassificationSource =
+  | 'user_learned'
+  | 'brasilapi_cnae'
+  | 'local_rules'
+  | 'ai_context'
+  | 'manual'
+  | 'unclassified';
+
+export type ProductStandardizationSource =
+  | 'user_alias'
+  | 'user_learned'
+  | 'local_rules'
+  | 'ai_standardized'
+  | 'ai_context'
+  | 'original';
+
+export interface EstablishmentPreferenceRecord {
+  id: string;
+  userId?: string;
+  matchKey: string;
+  matchType: 'cnpj' | 'exact_name';
+  displayName: string;
+  establishmentDivision: EstablishmentDivisionId;
+  confirmedByUser: boolean;
+  usageCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProductStandardizationRecord {
+  id: string;
+  userId?: string;
+  rawPattern: string;
+  rawSample: string;
+  canonicalProductKey: string;
+  canonicalProductLabel: string;
+  standardizedName: string;
+  brand?: string;
+  productVariant?: string;
+  productCategory?: string;
+  establishmentDivision?: EstablishmentDivisionId;
+  packageSize?: number | null;
+  packageUnit?: string;
+  source: 'user_alias' | 'local_rules' | 'ai_standardized';
+  confirmedByUser?: boolean;
+  usageCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProductPriceObservationPoint {
+  id: string;
+  date: string;
+  price: number;
+  normalizedUnitPrice: number | null;
+  canonicalUnit: string;
+  establishment: string;
+  isPromotion: boolean;
+  discountAmount: number | null;
+  sourceDocumentId?: string;
+  originalReceiptName?: string;
+  quantity?: number;
+}
+
+export interface ProductPriceAnalytics {
+  itemId: string;
+  canonicalProductKey: string;
+  canonicalLabel: string;
+  productVariant: string;
+  brand: string;
+  observationsCount: number;
+  hasSufficientHistory: boolean;
+  previousPrice: number | null;
+  previousPriceDate: string | null;
+  currentPrice: number;
+  currentPriceDate: string;
+  minPrice: number;
+  minPriceDate: string;
+  minPriceEstablishment: string;
+  maxPrice: number;
+  maxPriceDate: string;
+  maxPriceEstablishment: string;
+  variationPercent: number | null;
+  lastEstablishment: string;
+  referenceUnitPrice: number | null;
+  referenceUnitLabel: string;
+  hasPromotion: boolean;
+  lastDiscountAmount: number | null;
+  points: ProductPriceObservationPoint[];
+}
+
+export interface CategoryConsumptionSummary {
+  divisionId: EstablishmentDivisionId;
+  label: string;
+  shortLabel: string;
+  accentColor: string;
+  totalSpend: number;
+  detailedSpend: number;
+  generalSpend: number;
+  sharePercent: number;
+  detailedCount: number;
+  generalCount: number;
+  comparableProductsCount: number;
+}
+
+export interface FrequentProductInsight {
+  itemId: string;
+  name: string;
+  brand: string;
+  divisionId: EstablishmentDivisionId;
+  purchaseCount: number;
+  totalSpentObserved: number;
+  averagePrice: number;
+  lastPrice: number;
+  lastPurchaseDate: string;
+  lastEstablishment: string;
+}
+
+export interface MonthlySpendTrendPoint {
+  monthKey: string; // YYYY-MM
+  label: string; // ex: Mar/26
+  totalSpend: number;
+  detailedSpend: number;
+  generalSpend: number;
+  observationsCount: number;
+}
+
+export interface ConsumptionIntelligenceSummary {
+  periodLabel: string;
+  totalSpend: number;
+  detailedSpend: number;
+  generalSpend: number;
+  detailedCoveragePercent: number;
+  generalCoveragePercent: number;
+  detailedProductsCount: number;
+  generalPurchasesCount: number;
+  comparableProductsCount: number;
+  awaitingHistoryProductsCount: number;
+  personalInflationPercent: number | null;
+  hasSufficientPersonalInflation: boolean;
+  personalInflationMessage: string;
+  categoriesBreakdown: CategoryConsumptionSummary[];
+  mostPurchasedProducts: FrequentProductInsight[];
+  topPriceIncreases: Array<{
+    itemId: string;
+    name: string;
+    brand: string;
+    divisionId: EstablishmentDivisionId;
+    previousPrice: number;
+    currentPrice: number;
+    variationPercent: number;
+    lastEstablishment: string;
+    referenceUnitPrice: number | null;
+    referenceUnitLabel: string;
+  }>;
+  monthlySpendTrend: MonthlySpendTrendPoint[];
+  spendVsPriceExplanation: string;
+}
+
 export interface ToastNotification {
   id: string;
   type: 'success' | 'error' | 'info';
@@ -351,11 +525,44 @@ export interface BasketItem {
   comparabilityBroken?: boolean;
   comparabilityReason?: string;
   dataOrigin?: DataOrigin;
+  detailLevel?: BasketDetailLevel;
+  establishmentDivision?: EstablishmentDivisionId;
+  productCategory?: string;
+  canonicalProductKey?: string;
+  canonicalProductLabel?: string;
+  originalReceiptName?: string;
+  productVariant?: string;
+  lastPromotionFlag?: boolean;
+  lastDiscountAmount?: number;
+  establishmentCnpj?: string;
+  classificationConfidence?: SmartImportConfidence;
+  classificationSource?: ClassificationSource;
+  classificationConfirmed?: boolean;
+  reconciledByDocId?: string;
+  externalTransactionId?: string;
+  installmentCurrent?: number;
+  installmentTotal?: number;
+  linkedDocumentIds?: string[];
+  reconciliationAudit?: ReconciliationAuditEntry;
   notes?: string;
   active: boolean;
   isArchived?: boolean;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface ReconciliationAuditEntry {
+  reconciledAt: string;
+  reconciledByDocId?: string;
+  score: number;
+  confidenceTier: 'muito_alta' | 'media' | 'baixa';
+  reason: string;
+  sourceStatementDocId?: string;
+  sourceReceiptDocId?: string;
+  replacedItemId?: string;
+  replacedItemName?: string;
+  replacedMonthlySpend?: number;
+  restorable: boolean;
 }
 
 export interface PriceRecord {
@@ -374,6 +581,13 @@ export interface PriceRecord {
   brand?: string;
   packageSize?: number;
   packageUnit?: string;
+  sourceDocumentId?: string;
+  originalReceiptName?: string;
+  quantity?: number;
+  totalPaid?: number;
+  isPromotion?: boolean;
+  discountAmount?: number;
+  regularUnitPrice?: number;
   dataOrigin?: DataOrigin;
   comparabilityBroken?: boolean;
   notes?: string;
@@ -639,6 +853,36 @@ export interface CalculationTrace {
   validityStatus: 'valido' | 'parcial' | 'indisponivel' | 'estimado';
 }
 
+export interface DivisionSpendCoverage {
+  divisionId: EstablishmentDivisionId;
+  label: string;
+  totalSpend: number;
+  detailedSpend: number;
+  generalSpend: number;
+  detailedPercent: number;
+  generalPercent: number;
+  detailedItemsCount: number;
+  generalPurchasesCount: number;
+  comparableProductsCount: number;
+  unconfirmedCount: number;
+}
+
+export interface BasketDetailCoverageSummary {
+  totalConsumptionSpend: number;
+  detailedSpend: number;
+  generalSpend: number;
+  detailedSpendPercent: number;
+  generalSpendPercent: number;
+  detailedItemsCount: number;
+  generalPurchasesCount: number;
+  comparableProductsCount: number;
+  unconfirmedClassificationsCount: number;
+  unidentifiedPurchasesCount: number;
+  hasInsufficientDetailCoverage: boolean;
+  coverageNotice: string;
+  divisions: DivisionSpendCoverage[];
+}
+
 export interface EconomicCalculationSummary {
   totalMonthlySpend: number;
   nonConsumptionSpend: number;
@@ -661,6 +905,7 @@ export interface EconomicCalculationSummary {
   methodology: LaspeyresResult;
   budgetDecomposition: BudgetDecomposition;
   householdIndicators: HouseholdIndicators;
+  detailCoverage?: BasketDetailCoverageSummary;
   surplusBreakdown?: SurplusBreakdown;
   estimatedMonthlyExpenses?: number | null;
   reportedMonthlySurplus?: number | null;
@@ -979,6 +1224,8 @@ export interface UserPrivacyExportBundle {
   termsAcceptances: TermsAcceptanceRecord[];
   privacyRequests: PrivacyRequestRecord[];
   importedDocuments?: ImportedDocumentRecord[];
+  establishmentPreferences?: EstablishmentPreferenceRecord[];
+  productStandardizations?: ProductStandardizationRecord[];
 }
 
 export type BillingPlanId = 'monthly' | 'annual';
@@ -1301,7 +1548,10 @@ export type SmartImportDocumentType =
   | 'extrato_ofx'
   | 'extrato_csv'
   | 'extrato_excel'
+  | 'extrato_xlsx'
+  | 'extrato_xls'
   | 'extrato_pdf'
+  | 'extrato_imagem'
   | 'lista_produtos_csv'
   | 'lista_produtos_excel'
   | 'lista_produtos_texto'
@@ -1310,10 +1560,18 @@ export type SmartImportDocumentType =
   | 'contracheque_planilha'
   | 'desconhecido';
 
+export type SmartImportProcessingStatus =
+  | 'aguardando'
+  | 'processando'
+  | 'concluido'
+  | 'revisao'
+  | 'falha';
+
 export type SmartImportConfidence = 'alta' | 'media' | 'baixa';
 
 export type ExpenseSmartCategory =
   | 'Alimentação'
+  | 'Supermercado'
   | 'Moradia'
   | 'Transporte'
   | 'Saúde'
@@ -1321,12 +1579,19 @@ export type ExpenseSmartCategory =
   | 'Lazer'
   | 'Vestuário'
   | 'Assinaturas'
+  | 'Compras'
+  | 'Contas e serviços'
   | 'Serviços'
+  | 'Investimentos'
+  | 'Transferências'
+  | 'Outros'
   | 'Outros gastos';
 
 export type SalaryValueKind = 'bruto' | 'liquido' | 'nao_identificado';
 
 export type DuplicateResolutionAction = 'create_new' | 'update_price' | 'skip';
+
+export type CrossDocumentDuplicateResolution = 'merge_enrich' | 'keep_both' | 'skip_receipt';
 
 export interface ExtractedProductItem {
   id: string;
@@ -1343,6 +1608,15 @@ export interface ExtractedProductItem {
   purchaseDate: string; // YYYY-MM-DD ou '' quando ausente
   establishment: string;
   category: ExpenseSmartCategory;
+  establishmentDivision?: EstablishmentDivisionId;
+  productCategory?: string;
+  canonicalProductKey?: string;
+  canonicalProductLabel?: string;
+  originalReceiptName?: string;
+  productVariant?: string;
+  isPromotion?: boolean;
+  discountAmount?: number | null;
+  standardizationSource?: ProductStandardizationSource;
   confidence: SmartImportConfidence;
   missingFields: string[];
   warnings: string[];
@@ -1353,6 +1627,108 @@ export interface ExtractedProductItem {
   included: boolean;
 }
 
+export interface ReceiptCategoryBreakdownItem {
+  category: ExpenseSmartCategory;
+  amount: number;
+  itemsCount: number;
+}
+
+export interface ReceiptProductSummaryItem {
+  id: string;
+  name: string;
+  originalReceiptName?: string;
+  brand?: string;
+  productVariant?: string;
+  quantity: number | null;
+  unit: string;
+  packageSize?: number | null;
+  packageUnit?: string;
+  unitPrice: number | null;
+  lineTotal: number | null;
+  isPromotion?: boolean;
+  discountAmount?: number | null;
+  category: ExpenseSmartCategory;
+  productCategory?: string;
+  canonicalProductKey?: string;
+  canonicalProductLabel?: string;
+  standardizationSource?: ProductStandardizationSource;
+  updatePriceHistory: boolean;
+  matchedExistingItemId?: string;
+  matchedExistingItemName?: string;
+}
+
+export type SmartImportProcessingMethod =
+  | 'estruturado'
+  | 'pdf_texto'
+  | 'ocr_local'
+  | 'ocr_vision'
+  | 'ocr_ia';
+export type ReconciliationConfidenceTier = 'muito_alta' | 'media' | 'baixa';
+
+export interface ExtractedReceiptTransaction {
+  id: string;
+  sourceDocId: string;
+  sourceFileName: string;
+  establishment: string;
+  cnpj: string;
+  accessKey?: string;
+  purchaseDate: string; // YYYY-MM-DD ou ''
+  purchaseTime: string; // HH:mm ou ''
+  totalAmount: number | null;
+  discountTotal: number | null;
+  feesTotal?: number | null;
+  itemsSumComputed?: number | null;
+  hasTotalDivergence?: boolean;
+  divergenceAmount?: number | null;
+  paymentMethod: string;
+  dominantCategory: ExpenseSmartCategory;
+  establishmentDivision?: EstablishmentDivisionId;
+  classificationSource?: ClassificationSource;
+  classificationConfidence?: SmartImportConfidence;
+  categoryBreakdown: ReceiptCategoryBreakdownItem[];
+  items: ReceiptProductSummaryItem[];
+  confidence: SmartImportConfidence;
+  missingFields: string[];
+  warnings: string[];
+  linkedStatementExpenseId?: string;
+  matchedExistingGeneralItemId?: string;
+  included: boolean;
+}
+
+export interface ExtractedInflowItem {
+  id: string;
+  sourceDocId: string;
+  sourceFileName: string;
+  description: string;
+  amount: number | null;
+  date: string; // YYYY-MM-DD ou ''
+  institution: string;
+  inflowKind: 'salario' | 'pix_recebido' | 'rendimento' | 'reembolso' | 'outros';
+  isInternalTransfer: boolean;
+  confirmed: boolean;
+  missingFields: string[];
+}
+
+export interface CrossDocumentDuplicateMatch {
+  id: string;
+  statementExpenseId: string;
+  existingGeneralItemId?: string;
+  isRetroactiveBasketMatch?: boolean;
+  receiptId: string;
+  statementDescription: string;
+  statementDate: string;
+  statementAmount: number;
+  receiptEstablishment: string;
+  receiptDate: string;
+  receiptTotal: number;
+  score: number;
+  confidence: SmartImportConfidence;
+  confidenceTier?: ReconciliationConfidenceTier;
+  autoRecommended?: boolean;
+  reason: string;
+  resolution: CrossDocumentDuplicateResolution;
+}
+
 export interface ExtractedExpenseItem {
   id: string;
   sourceDocId: string;
@@ -1361,7 +1737,16 @@ export interface ExtractedExpenseItem {
   amount: number | null;
   date: string; // YYYY-MM-DD ou ''
   movementType: 'debito' | 'credito' | 'transferencia' | 'pagamento_cartao';
+  paymentChannel?: 'PIX' | 'Boleto' | 'Cartão' | 'Transferência' | 'Débito' | 'Outro';
   institution: string;
+  externalTransactionId?: string;
+  installmentCurrent?: number;
+  installmentTotal?: number;
+  balanceAfter?: number | null;
+  establishmentCnpj?: string;
+  establishmentDivision?: EstablishmentDivisionId;
+  classificationSource?: ClassificationSource;
+  classificationConfirmed?: boolean;
   category: ExpenseSmartCategory;
   categoryConfidence: SmartImportConfidence;
   isAiSuggestion: boolean;
@@ -1370,7 +1755,9 @@ export interface ExtractedExpenseItem {
   isInternalTransfer: boolean;
   isCardBillPayment: boolean;
   isPossibleDuplicate: boolean;
+  duplicateReason?: string;
   matchedExistingItemId?: string;
+  linkedReceiptId?: string;
   exclusionReason?: string;
   missingFields: string[];
   recurrenceGroupKey?: string;
@@ -1410,6 +1797,23 @@ export interface ExtractedSalaryEntry {
   notes?: string;
 }
 
+export interface ImportedDocumentReceiptMetadata {
+  cnpj?: string;
+  purchaseDate?: string;
+  purchaseTime?: string;
+  discountTotal?: number;
+  paymentMethod?: string;
+  categoryBreakdown?: ReceiptCategoryBreakdownItem[];
+  itemsSummary?: Array<{
+    name: string;
+    quantity?: number;
+    unit?: string;
+    unitPrice?: number;
+    lineTotal?: number;
+    category?: string;
+  }>;
+}
+
 export interface ProcessedImportDocumentSummary {
   id: string;
   fileName: string;
@@ -1418,13 +1822,31 @@ export interface ProcessedImportDocumentSummary {
   fileHash: string;
   documentType: SmartImportDocumentType;
   status: 'processado' | 'parcial' | 'erro';
+  processingStatus?: SmartImportProcessingStatus;
   errorMessage?: string;
   extractedProductsCount: number;
   extractedExpensesCount: number;
   extractedSalariesCount: number;
+  movementsCount?: number;
   establishmentOrInstitution?: string;
   documentDate?: string;
+  periodStart?: string;
+  periodEnd?: string;
+  statementBalance?: number | null;
   documentTotal?: number | null;
+  cnpj?: string;
+  accessKey?: string;
+  purchaseTime?: string;
+  discountTotal?: number | null;
+  feesTotal?: number | null;
+  hasTotalDivergence?: boolean;
+  divergenceAmount?: number | null;
+  paymentMethod?: string;
+  processingMethod?: SmartImportProcessingMethod;
+  aiCallsUsed?: number;
+  estimatedCostBrl?: number;
+  duplicateOfDocId?: string;
+  duplicateOfFileName?: string;
   warnings: string[];
 }
 
@@ -1434,6 +1856,20 @@ export interface SmartImportBatchResult {
   expenses: ExtractedExpenseItem[];
   recurrences: DetectedRecurrenceCandidate[];
   salaries: ExtractedSalaryEntry[];
+  receipts?: ExtractedReceiptTransaction[];
+  inflows?: ExtractedInflowItem[];
+  crossMatches?: CrossDocumentDuplicateMatch[];
+  costSummary?: {
+    totalFiles: number;
+    structuredCount: number;
+    pdfTextCount: number;
+    ocrLocalCount?: number;
+    ocrVisionCount?: number;
+    ocrAiCount: number;
+    skippedDuplicatesCount: number;
+    aiCallsUsed: number;
+    estimatedCostBrl: number;
+  };
   warnings: string[];
 }
 
@@ -1446,8 +1882,22 @@ export interface ImportedDocumentRecord {
   sizeBytes: number;
   fileHash: string;
   documentType: SmartImportDocumentType;
+  processingStatus?: SmartImportProcessingStatus;
+  processingMethod?: SmartImportProcessingMethod;
+  aiCallsUsed?: number;
+  estimatedCostBrl?: number;
+  hasTotalDivergence?: boolean;
+  errorMessage?: string;
+  reprocessedCount?: number;
   establishmentOrInstitution?: string;
   documentDate?: string;
+  periodStart?: string;
+  periodEnd?: string;
+  statementBalance?: number;
+  totalAmount?: number;
+  movementsCount?: number;
+  storagePath?: string;
+  receiptMetadata?: ImportedDocumentReceiptMetadata;
   extractedProductsCount: number;
   extractedExpensesCount: number;
   extractedSalariesCount: number;
@@ -1458,6 +1908,32 @@ export interface ImportedDocumentRecord {
   createdAt?: string;
   updatedAt?: string;
 }
+
+export interface SmartImportJobFileProgress {
+  index?: number;
+  fileName: string;
+  sizeBytes: number;
+  status: SmartImportProcessingStatus;
+  processingMethod?: SmartImportProcessingMethod;
+  message?: string;
+  errorMessage?: string;
+}
+
+export interface SmartImportJobSnapshot {
+  jobId: string;
+  status: SmartImportProcessingStatus;
+  totalFiles: number;
+  processedFiles: number;
+  attempts: number;
+  maxAttempts: number;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+  errorMessage?: string;
+  files: SmartImportJobFileProgress[];
+  result?: SmartImportBatchResult;
+}
+
 
 
 

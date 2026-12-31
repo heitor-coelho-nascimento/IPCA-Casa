@@ -647,7 +647,7 @@ export const SmartDataCollectionHub: React.FC<SmartDataCollectionHubProps> = ({
     }
     if (!isCloudAuthenticated) {
       setFeedbackError(
-        'Entre na sua conta autenticada para solicitar sugestões de categoria com IA.'
+        'Entre na sua conta autenticada para classificar categorias automaticamente por regras e CNPJ.'
       );
       return;
     }
@@ -1590,7 +1590,7 @@ export const SmartDataCollectionHub: React.FC<SmartDataCollectionHubProps> = ({
                   onClick={() => void handleSuggestCategoriesWithAi()}
                   className="min-h-[36px] px-3 rounded-lg bg-[#0b1c30] text-[#ffffff] text-xs font-semibold hover:bg-[#213145] cursor-pointer disabled:opacity-50"
                 >
-                  {suggestingAi ? '⏳ Sugerindo...' : '✨ Sugerir Categorias com IA'}
+                  {suggestingAi ? '⏳ Classificando...' : '⚙️ Classificar Categorias por Regras'}
                 </button>
               )}
               <button
@@ -2103,7 +2103,7 @@ export const SmartDataCollectionHub: React.FC<SmartDataCollectionHubProps> = ({
                 <strong>Categorização de despesas:</strong>{' '}
                 {summary.expensesNeedingReviewCount === 0
                   ? 'Todas as despesas revisadas.'
-                  : `${summary.expensesNeedingReviewCount} despesa(s) marcada(s) para revisão ou sugestão de IA.`}
+                  : `${summary.expensesNeedingReviewCount} despesa(s) marcada(s) para revisão ou classificação por regras.`}
               </li>
               <li>
                 {salaryValidation.isComplete ? '✅' : '⚠️'}{' '}

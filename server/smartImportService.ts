@@ -1,41 +1,60 @@
 import crypto from 'node:crypto';
-import { GoogleGenAI } from '@google/genai';
 import type {
   BasketItem,
+  EstablishmentPreferenceRecord,
   ExpenseSmartCategory,
   ExtractedExpenseItem,
   ExtractedProductItem,
+  ExtractedReceiptTransaction,
   ExtractedSalaryEntry,
   PriceRecord,
   ProcessedImportDocumentSummary,
-  SalaryValueKind,
+  ProductStandardizationRecord,
   SmartImportBatchResult,
   SmartImportConfidence,
   SmartImportDocumentType,
+  SmartImportProcessingMethod,
+  SmartImportProcessingStatus,
 } from '../src/types';
 import {
-  SMART_EXPENSE_CATEGORIES,
   assignExtractedSalariesToSlots,
-  buildClassifiedExpenseItem,
-  buildProductMissingFields,
+  buildConsolidatedReceiptTransaction,
   classifyDescriptionDeterministic,
   deduplicateExpenses,
+  detectCrossDocumentMatches,
   detectRecurringExpenses,
-  extractPackagingInfo,
+  detectRetroactiveGeneralPurchaseMatches,
+  extractBankInflowsFromExpenses,
+  isLegacyXlsOle2Header,
   isNfeXmlContent,
   isOfxContent,
   matchExplicitSmartCategory,
   parseCsvToMatrix,
-  parseFlexibleDate,
+  parseLegacyXlsBuffer,
   parseNfeXml,
   parseOfxStatement,
   parsePastedShoppingList,
   parseSpreadsheetMatrix,
   parseXlsxBuffer,
   reconcileProductsWithExisting,
-  reconcileUnitPriceAndTotal,
   round2,
 } from '../src/services/smartImport/parsers';
+import {
+  type StructuredDocumentTextResult,
+  parseExtractedDocumentText,
+} from '../src/services/smartImport/documentTextParsers';
+import { evaluateExpenseCategoryRules } from '../src/services/rulesCatalog';
+import { classifyEstablishmentsHybrid } from './establishmentClassifierService';
+import { standardizeProductsHybrid } from './productStandardizerService';
+import {
+  type LocalPdfTextExtractionResult,
+  extractNativePdfText,
+} from './pdfTextExtractor';
+import {
+  type ConventionalOcrProvider,
+  createConventionalOcrProvider,
+} from './conventionalOcrService';
+import { getDivisionDefinition } from '../src/services/basketCatalog';
 
 export const SMART_IMPORT_MAX_FILES_PER_BATCH = 15;
 export const SMART_IMPORT_MAX_FILE_BYTES = 8 * 1024 * 1024; // 8 MB por arquivo
@@ -69,6 +88,7 @@ export const ALLOWED_SMART_IMPORT_EXTENSIONS = new Set([
   '.qfx',
   '.csv',
   '.xlsx',
+  '.xls',
   '.txt',
 ]);
 
@@ -79,59 +99,11 @@ export interface SmartImportFileInput {
   hint?: 'auto' | 'produtos' | 'despesas' | 'salarios';
 }
 
-export interface GeminiOcrRawResult {
-  detectedCategory: 'nota_fiscal' | 'extrato' | 'contracheque' | 'misto' | 'desconhecido';
-  establishmentOrInstitution?: string | null;
-  documentDate?: string | null;
-  documentTotal?: number | null;
-  products?: Array<{
-    name?: string | null;
-    brand?: string | null;
-    quantity?: number | null;
-    unit?: string | null;
-    packageSize?: number | null;
-    packageUnit?: string | null;
-    unitPrice?: number | null;
-    lineTotal?: number | null;
-    purchaseDate?: string | null;
-    establishment?: string | null;
-    confidence?: SmartImportConfidence;
-  }>;
-  expenses?: Array<{
-    description?: string | null;
-    amount?: number | null;
-    date?: string | null;
-    movementType?: 'debito' | 'credito';
-    institution?: string | null;
-  }>;
-  salaries?: Array<{
-    grossAmount?: number | null;
-    netAmount?: number | null;
-    referenceDate?: string | null;
-    source?: string | null;
-    notes?: string | null;
-    confidence?: SmartImportConfidence;
-  }>;
-  warnings?: string[];
-}
-
-export interface GeminiCategorySuggestion {
+export interface CategoryRuleSuggestion {
   id: string;
   category: ExpenseSmartCategory;
   confidence: SmartImportConfidence;
   reason: string;
-}
-
-export interface SmartImportAiProvider {
-  extractDocument(params: {
-    mimeType: string;
-    base64Data: string;
-    fileName: string;
-    hint?: 'auto' | 'produtos' | 'despesas' | 'salarios';
-  }): Promise<GeminiOcrRawResult>;
-  suggestExpenseCategories(
-    items: Array<{ id: string; description: string; amount: number | null; institution?: string }>
-  ): Promise<GeminiCategorySuggestion[]>;
 }
 
 function getFileExtension(fileName: string): string {
@@ -163,6 +135,12 @@ function hasValidMagicBytes(bytes: Buffer, mimeType: string, ext: string): boole
     ext === '.xlsx'
   ) {
     return bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05);
+  }
+  if (ext === '.xls' || mimeType === 'application/vnd.ms-excel') {
+    if (isLegacyXlsOle2Header(bytes)) return true;
+    const sample = bytes.subarray(0, Math.min(bytes.length, 512)).toString('utf8');
+    // Bancos brasileiros frequentemente exportam HTML ou CSV/TSV com extensão .xls
+    return /<table|<html|<tr|;|,|\t/i.test(sample);
   }
   return true;
 }
@@ -199,6 +177,8 @@ function resolveCanonicalMime(mimeType: string, ext: string): string {
       return 'text/csv';
     case '.xlsx':
       return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    case '.xls':
+      return 'application/vnd.ms-excel';
     case '.txt':
       return 'text/plain';
     default:
@@ -206,179 +186,170 @@ function resolveCanonicalMime(mimeType: string, ext: string): string {
   }
 }
 
-export function createGeminiSmartImportProvider(apiKey = process.env.GEMINI_API_KEY): SmartImportAiProvider {
-  const getClient = () => {
-    const resolvedKey = (apiKey || process.env.GEMINI_API_KEY || '').trim();
-    if (!resolvedKey) {
-      throw new Error(
-        'O serviço de leitura automática (OCR) por IA não está configurado neste ambiente. Configure GEMINI_API_KEY ou envie arquivos estruturados (XML NF-e, OFX, CSV, Excel).'
-      );
-    }
-    return new GoogleGenAI({
-      apiKey: resolvedKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+export interface ExistingDocumentHashRef {
+  id: string;
+  fileName: string;
+  fileHash: string;
+  importedAt?: string;
+}
+
+export interface SmartImportFileProgressEvent {
+  index: number;
+  fileName: string;
+  status: SmartImportProcessingStatus;
+  processingMethod?: SmartImportProcessingMethod;
+  errorMessage?: string;
+}
+
+function buildDocumentArtifactsFromStructuredText(params: {
+  structured: StructuredDocumentTextResult;
+  docId: string;
+  safeName: string;
+  mime: string;
+  sizeBytes: number;
+  fileHash: string;
+  processingMethod: SmartImportProcessingMethod;
+  estimatedCostBrl: number;
+  extraWarnings?: string[];
+  toProcessingStatus: (
+    status: 'processado' | 'parcial' | 'erro',
+    hasWarningsOrReview: boolean
+  ) => SmartImportProcessingStatus;
+}): {
+  summary: ProcessedImportDocumentSummary;
+  products: ExtractedProductItem[];
+  expenses: ExtractedExpenseItem[];
+  salaries: ExtractedSalaryEntry[];
+  receipt: ExtractedReceiptTransaction | null;
+  procStatus: SmartImportProcessingStatus;
+} {
+  const { structured, docId, safeName, mime, sizeBytes, fileHash, processingMethod, estimatedCostBrl } =
+    params;
+  const isPdf = mime === 'application/pdf';
+  const docProducts = structured.products;
+  const docExpenses = structured.expenses;
+  const docSalaries = structured.salaries;
+  const docWarnings = [...(params.extraWarnings || []), ...structured.warnings].map((w) =>
+    String(w).slice(0, 240)
+  );
+
+  const resolvedDocType: SmartImportDocumentType =
+    structured.detectedCategory === 'nota_fiscal'
+      ? isPdf
+        ? 'nota_fiscal_pdf'
+        : 'nota_fiscal_imagem'
+      : structured.detectedCategory === 'extrato'
+        ? isPdf
+          ? 'extrato_pdf'
+          : 'extrato_imagem'
+        : structured.detectedCategory === 'contracheque'
+          ? isPdf
+            ? 'contracheque_pdf'
+            : 'contracheque_imagem'
+          : docProducts.length > 0
+            ? isPdf
+              ? 'nota_fiscal_pdf'
+              : 'nota_fiscal_imagem'
+            : docSalaries.length > 0
+              ? isPdf
+                ? 'contracheque_pdf'
+                : 'contracheque_imagem'
+              : docExpenses.length > 0
+                ? isPdf
+                  ? 'extrato_pdf'
+                  : 'extrato_imagem'
+                : 'desconhecido';
+
+  const isReceiptDoc =
+    resolvedDocType === 'nota_fiscal_imagem' || resolvedDocType === 'nota_fiscal_pdf';
+  let builtReceipt: ExtractedReceiptTransaction | null = null;
+  if (
+    isReceiptDoc &&
+    (docProducts.length > 0 || (structured.documentTotal !== null && structured.documentTotal > 0))
+  ) {
+    builtReceipt = buildConsolidatedReceiptTransaction({
+      sourceDocId: docId,
+      sourceFileName: safeName,
+      establishment: structured.establishmentOrInstitution,
+      cnpj: structured.cnpj,
+      accessKey: structured.accessKey || undefined,
+      purchaseDate: structured.documentDate,
+      purchaseTime: structured.purchaseTime,
+      documentTotal: structured.documentTotal,
+      discountTotal: structured.discountTotal,
+      feesTotal: structured.feesTotal,
+      paymentMethod: structured.paymentMethod,
+      products: docProducts,
+      warnings: docWarnings,
     });
+  }
+
+  const hasAnyExtracted =
+    docProducts.length + docExpenses.length + docSalaries.length > 0 || Boolean(builtReceipt);
+  const status: 'processado' | 'parcial' = hasAnyExtracted ? 'processado' : 'parcial';
+  const hasReviewSignals =
+    docWarnings.length > 0 ||
+    Boolean(builtReceipt && builtReceipt.missingFields.length > 0) ||
+    Boolean(builtReceipt && builtReceipt.hasTotalDivergence) ||
+    docExpenses.some((e) => e.needsReview) ||
+    docSalaries.some((s) => s.missingFields.length > 0);
+  const procStatus = params.toProcessingStatus(status, hasReviewSignals);
+
+  const effectiveTotal =
+    structured.documentTotal ??
+    builtReceipt?.totalAmount ??
+    (docExpenses.length > 0
+      ? round2(
+          docExpenses
+            .filter((e) => e.included && e.amount)
+            .reduce((s, e) => s + (e.amount || 0), 0)
+        )
+      : null);
+
+  const expDates = docExpenses.map((e) => e.date).filter(Boolean).sort();
+  const periodStart = structured.periodStart || expDates[0] || undefined;
+  const periodEnd = structured.periodEnd || expDates[expDates.length - 1] || undefined;
+
+  const summary: ProcessedImportDocumentSummary = {
+    id: docId,
+    fileName: safeName,
+    mimeType: mime,
+    sizeBytes,
+    fileHash,
+    documentType: resolvedDocType,
+    status,
+    processingStatus: procStatus,
+    processingMethod,
+    aiCallsUsed: 0,
+    estimatedCostBrl: Number(estimatedCostBrl.toFixed(4)),
+    hasTotalDivergence: builtReceipt?.hasTotalDivergence,
+    divergenceAmount: builtReceipt?.divergenceAmount ?? null,
+    periodStart,
+    periodEnd,
+    statementBalance: structured.statementBalance ?? null,
+    extractedProductsCount: docProducts.length,
+    extractedExpensesCount: docExpenses.length,
+    extractedSalariesCount: docSalaries.length,
+    movementsCount: builtReceipt
+      ? 1
+      : docExpenses.length + docSalaries.length + docProducts.length,
+    establishmentOrInstitution: structured.establishmentOrInstitution || undefined,
+    documentDate: structured.documentDate || periodEnd || periodStart || undefined,
+    documentTotal: effectiveTotal,
+    cnpj: structured.cnpj || undefined,
+    purchaseTime: structured.purchaseTime || undefined,
+    discountTotal: structured.discountTotal,
+    paymentMethod: structured.paymentMethod || undefined,
+    warnings: docWarnings,
   };
 
   return {
-    async extractDocument({ mimeType, base64Data, fileName, hint }) {
-      const ai = getClient();
-      const contentType = mimeType === 'application/pdf' ? 'document' : 'image';
-      const hintInstruction =
-        hint && hint !== 'auto'
-          ? `O usuário indicou que este documento pertence prioritariamente ao grupo: ${hint}.`
-          : 'Identifique automaticamente se é nota fiscal/cupom, extrato bancário/fatura ou contracheque/holerite.';
-
-      const systemInstruction = [
-        'Você é um especialista em OCR contábil e extração fiel de documentos financeiros brasileiros para a plataforma IPCA-CASA.',
-        'REGRA ABSOLUTA: NUNCA invente, estime, presuma ou complete valores, datas, marcas, quantidades ou salários que não estejam explicitamente visíveis no documento.',
-        'Se um campo não estiver legível ou presente, retorne null ou string vazia e informe em warnings.',
-        'Em notas fiscais/cupons: separe rigorosamente preço unitário (unitPrice) do total da linha (lineTotal). Preserve peso/volume/embalagem (ex.: 5kg, 500g, 1L, 900ml) sem descartar.',
-        'Em contracheques/holerites: extraia separadamente salário bruto (grossAmount) e salário líquido (netAmount) e a data/competência real (YYYY-MM-DD).',
-        'Em extratos bancários: extraia descrição exata, valor positivo (amount), data (YYYY-MM-DD) e se foi debito ou credito.',
-        'Responda exclusivamente em JSON válido seguindo o schema.',
-      ].join(' ');
-
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        store: false,
-        system_instruction: systemInstruction,
-        generation_config: { thinking_level: 'low' },
-        input: [
-          {
-            type: contentType,
-            mime_type: mimeType,
-            data: base64Data,
-          },
-          {
-            type: 'text',
-            text: `Extraia fielmente os dados financeiros do documento "${fileName}". ${hintInstruction}`,
-          },
-        ],
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              detectedCategory: {
-                type: 'string',
-                enum: ['nota_fiscal', 'extrato', 'contracheque', 'misto', 'desconhecido'],
-              },
-              establishmentOrInstitution: { type: 'string' },
-              documentDate: { type: 'string' },
-              documentTotal: { type: 'number' },
-              products: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    name: { type: 'string' },
-                    brand: { type: 'string' },
-                    quantity: { type: 'number' },
-                    unit: { type: 'string' },
-                    packageSize: { type: 'number' },
-                    packageUnit: { type: 'string' },
-                    unitPrice: { type: 'number' },
-                    lineTotal: { type: 'number' },
-                    purchaseDate: { type: 'string' },
-                    establishment: { type: 'string' },
-                    confidence: { type: 'string', enum: ['alta', 'media', 'baixa'] },
-                  },
-                },
-              },
-              expenses: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    description: { type: 'string' },
-                    amount: { type: 'number' },
-                    date: { type: 'string' },
-                    movementType: { type: 'string', enum: ['debito', 'credito'] },
-                    institution: { type: 'string' },
-                  },
-                },
-              },
-              salaries: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    grossAmount: { type: 'number' },
-                    netAmount: { type: 'number' },
-                    referenceDate: { type: 'string' },
-                    source: { type: 'string' },
-                    notes: { type: 'string' },
-                    confidence: { type: 'string', enum: ['alta', 'media', 'baixa'] },
-                  },
-                },
-              },
-              warnings: {
-                type: 'array',
-                items: { type: 'string' },
-              },
-            },
-            required: ['detectedCategory'],
-          },
-        },
-      });
-
-      const rawText = interaction.output_text?.trim();
-      if (!rawText) {
-        throw new Error('O OCR não retornou dados estruturados para este documento.');
-      }
-      return JSON.parse(rawText) as GeminiOcrRawResult;
-    },
-
-    async suggestExpenseCategories(items) {
-      if (items.length === 0) return [];
-      const ai = getClient();
-      const bounded = items.slice(0, 60);
-
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        store: false,
-        generation_config: { thinking_level: 'low' },
-        system_instruction: [
-          'Você classifica descrições de despesas financeiras brasileiras em uma das 10 categorias oficiais:',
-          SMART_EXPENSE_CATEGORIES.join(', ') + '.',
-          'REGRAS: Nunca invente valores. Se a descrição for genérica ou ambígua (ex.: PIX para pessoa física ou código obscuro), classifique como "Outros gastos" com confidence "baixa" e explique que precisa de revisão manual.',
-        ].join(' '),
-        input: JSON.stringify(bounded),
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              suggestions: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    id: { type: 'string' },
-                    category: {
-                      type: 'string',
-                      enum: [...SMART_EXPENSE_CATEGORIES],
-                    },
-                    confidence: { type: 'string', enum: ['alta', 'media', 'baixa'] },
-                    reason: { type: 'string' },
-                  },
-                  required: ['id', 'category', 'confidence', 'reason'],
-                },
-              },
-            },
-            required: ['suggestions'],
-          },
-        },
-      });
-
-      const rawText = interaction.output_text?.trim();
-      if (!rawText) return [];
-      const parsed = JSON.parse(rawText) as { suggestions?: GeminiCategorySuggestion[] };
-      return Array.isArray(parsed.suggestions) ? parsed.suggestions : [];
-    },
+    summary,
+    products: docProducts,
+    expenses: docExpenses,
+    salaries: docSalaries,
+    receipt: builtReceipt,
+    procStatus,
   };
 }
 
@@ -387,9 +358,18 @@ export async function processSmartImportBatch(params: {
   pastedShoppingList?: string;
   existingItems?: BasketItem[];
   existingPrices?: PriceRecord[];
-  aiProvider?: SmartImportAiProvider;
+  establishmentPreferences?: EstablishmentPreferenceRecord[];
+  productStandardizations?: ProductStandardizationRecord[];
+  existingDocumentHashes?: ExistingDocumentHashRef[];
+  forceReprocessHashes?: string[];
+  ocrProvider?: ConventionalOcrProvider;
+  pdfTextExtractor?: (bytes: Buffer | Uint8Array) => Promise<LocalPdfTextExtractionResult>;
+  onFileProgress?: (event: SmartImportFileProgressEvent) => void;
+  fetchImpl?: typeof fetch;
 }): Promise<SmartImportBatchResult> {
-  const aiProvider = params.aiProvider ?? createGeminiSmartImportProvider();
+  const ocrProvider =
+    params.ocrProvider ?? createConventionalOcrProvider({ fetchImpl: params.fetchImpl });
+  const pdfTextExtractor = params.pdfTextExtractor ?? extractNativePdfText;
   const files = Array.isArray(params.files) ? params.files : [];
 
   if (files.length > SMART_IMPORT_MAX_FILES_PER_BATCH) {
@@ -398,11 +378,38 @@ export async function processSmartImportBatch(params: {
     );
   }
 
+  const existingByHash = new Map<string, ExistingDocumentHashRef>();
+  for (const ref of params.existingDocumentHashes || []) {
+    const cleanHash = String(ref.fileHash || '').trim().toLowerCase();
+    if (cleanHash && !existingByHash.has(cleanHash)) {
+      existingByHash.set(cleanHash, {
+        id: String(ref.id || '').slice(0, 128),
+        fileName: String(ref.fileName || 'documento anterior').slice(0, 180),
+        fileHash: cleanHash,
+        importedAt: ref.importedAt ? String(ref.importedAt).slice(0, 40) : undefined,
+      });
+    }
+  }
+  const forceReprocessSet = new Set(
+    (params.forceReprocessHashes || []).map((h) => String(h || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const seenBatchHashes = new Map<string, { id: string; fileName: string }>();
+
   const documents: ProcessedImportDocumentSummary[] = [];
   let allProducts: ExtractedProductItem[] = [];
   let allExpenses: ExtractedExpenseItem[] = [];
   let allSalaries: ExtractedSalaryEntry[] = [];
+  const allReceipts: ExtractedReceiptTransaction[] = [];
   const batchWarnings: string[] = [];
+
+  const toProcessingStatus = (
+    status: 'processado' | 'parcial' | 'erro',
+    hasWarningsOrReview: boolean
+  ): SmartImportProcessingStatus => {
+    if (status === 'erro') return 'falha';
+    if (status === 'parcial' || hasWarningsOrReview) return 'revisao';
+    return 'concluido';
+  };
 
   // 1. Lista colada em texto livre (se enviada)
   if (params.pastedShoppingList && params.pastedShoppingList.trim().length > 0) {
@@ -423,6 +430,10 @@ export async function processSmartImportBatch(params: {
       fileHash,
       documentType: 'lista_produtos_texto',
       status: parsed.products.length > 0 ? 'processado' : 'parcial',
+      processingStatus: parsed.products.length > 0 ? 'concluido' : 'revisao',
+      processingMethod: 'estruturado',
+      aiCallsUsed: 0,
+      estimatedCostBrl: 0,
       extractedProductsCount: parsed.products.length,
       extractedExpensesCount: 0,
       extractedSalariesCount: 0,
@@ -513,9 +524,57 @@ export async function processSmartImportBatch(params: {
     }
 
     const fileHash = crypto.createHash('sha256').update(bytes).digest('hex');
+    params.onFileProgress?.({
+      index: i,
+      fileName: safeName,
+      status: 'processando',
+    });
+
+    // Gate de duplicidade de arquivo por SHA-256 (custo R$ 0 — bloqueia reenvio idêntico salvo força explícita)
+    const priorExisting = existingByHash.get(fileHash);
+    const priorInBatch = seenBatchHashes.get(fileHash);
+    if ((priorExisting || priorInBatch) && !forceReprocessSet.has(fileHash)) {
+      const refName = priorExisting?.fileName || priorInBatch?.fileName || safeName;
+      const refId = priorExisting?.id || priorInBatch?.id || '';
+      const dateHint = priorExisting?.importedAt
+        ? ` em ${priorExisting.importedAt.slice(0, 10)}`
+        : '';
+      const dupWarning = priorExisting
+        ? `Arquivo idêntico já importado anteriormente ("${refName}"${dateHint}). Leitura bloqueada automaticamente — clique em "Reprocessar mesmo assim" se desejar ler novamente.`
+        : `Arquivo duplicado dentro deste mesmo envio (idêntico a "${refName}"). Ignorado automaticamente para evitar duplicidade.`;
+      documents.push({
+        id: docId,
+        fileName: safeName,
+        mimeType: mime,
+        sizeBytes: bytes.byteLength,
+        fileHash,
+        documentType: 'desconhecido',
+        status: 'parcial',
+        processingStatus: 'revisao',
+        processingMethod: 'estruturado',
+        aiCallsUsed: 0,
+        estimatedCostBrl: 0,
+        duplicateOfDocId: refId || undefined,
+        duplicateOfFileName: refName,
+        extractedProductsCount: 0,
+        extractedExpensesCount: 0,
+        extractedSalariesCount: 0,
+        movementsCount: 0,
+        warnings: [dupWarning],
+      });
+      batchWarnings.push(dupWarning);
+      params.onFileProgress?.({
+        index: i,
+        fileName: safeName,
+        status: 'revisao',
+        processingMethod: 'estruturado',
+      });
+      continue;
+    }
+    seenBatchHashes.set(fileHash, { id: docId, fileName: safeName });
 
     try {
-      // 2a. Excel .xlsx (determinístico via fflate)
+      // 2a. Excel .xlsx (determinístico via fflate — Nível 2, R$ 0 de IA)
       if (
         ext === '.xlsx' ||
         mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -531,6 +590,15 @@ export async function processSmartImportBatch(params: {
         allProducts.push(...res.products);
         allExpenses.push(...res.expenses);
         allSalaries.push(...res.salaries);
+        const totalItems = res.products.length + res.expenses.length + res.salaries.length;
+        const status = totalItems > 0 ? 'processado' : 'parcial';
+        const needsReview = res.expenses.some((e) => e.needsReview) || res.warnings.length > 0;
+        const procStatus = toProcessingStatus(status, needsReview);
+        const docTotal = round2(
+          res.expenses
+            .filter((e) => e.included && e.amount)
+            .reduce((s, e) => s + (e.amount || 0), 0)
+        );
         documents.push({
           id: docId,
           fileName: safeName,
@@ -538,15 +606,106 @@ export async function processSmartImportBatch(params: {
           sizeBytes: bytes.byteLength,
           fileHash,
           documentType: res.documentType,
-          status:
-            res.products.length + res.expenses.length + res.salaries.length > 0
-              ? 'processado'
-              : 'parcial',
+          status,
+          processingStatus: procStatus,
+          processingMethod: 'estruturado',
+          aiCallsUsed: 0,
+          estimatedCostBrl: 0,
+          periodStart: res.periodStart || undefined,
+          periodEnd: res.periodEnd || undefined,
+          statementBalance: res.statementBalance ?? null,
           extractedProductsCount: res.products.length,
           extractedExpensesCount: res.expenses.length,
           extractedSalariesCount: res.salaries.length,
+          movementsCount: totalItems,
+          documentTotal: docTotal > 0 ? docTotal : null,
           warnings: res.warnings,
         });
+        params.onFileProgress?.({
+          index: i,
+          fileName: safeName,
+          status: procStatus,
+          processingMethod: 'estruturado',
+        });
+        continue;
+      }
+
+      // 2a-bis. Excel legado .xls (HTML-XLS, TSV/CSV ou OLE2 seguro)
+      if (ext === '.xls' || mime === 'application/vnd.ms-excel') {
+        const legacy = parseLegacyXlsBuffer(new Uint8Array(bytes));
+        if (legacy.rows.length >= 2) {
+          const res = parseSpreadsheetMatrix({
+            rows: legacy.rows,
+            sourceDocId: docId,
+            sourceFileName: safeName,
+            fileFormat: 'excel',
+            hint: file.hint,
+          });
+          allProducts.push(...res.products);
+          allExpenses.push(...res.expenses);
+          allSalaries.push(...res.salaries);
+          const totalItems = res.products.length + res.expenses.length + res.salaries.length;
+          const combinedWarnings = [...legacy.warnings, ...res.warnings];
+          const status = totalItems > 0 ? 'processado' : 'parcial';
+          const docTotal = round2(
+            res.expenses
+              .filter((e) => e.included && e.amount)
+              .reduce((s, e) => s + (e.amount || 0), 0)
+          );
+          documents.push({
+            id: docId,
+            fileName: safeName,
+            mimeType: 'application/vnd.ms-excel',
+            sizeBytes: bytes.byteLength,
+            fileHash,
+            documentType: res.documentType === 'extrato_excel' ? 'extrato_xls' : res.documentType,
+            status,
+            processingStatus: toProcessingStatus(status, combinedWarnings.length > 0),
+            processingMethod: 'estruturado',
+            aiCallsUsed: 0,
+            estimatedCostBrl: 0,
+            periodStart: res.periodStart || undefined,
+            periodEnd: res.periodEnd || undefined,
+            statementBalance: res.statementBalance ?? null,
+            extractedProductsCount: res.products.length,
+            extractedExpensesCount: res.expenses.length,
+            extractedSalariesCount: res.salaries.length,
+            movementsCount: totalItems,
+            documentTotal: docTotal > 0 ? docTotal : null,
+            warnings: combinedWarnings,
+          });
+          params.onFileProgress?.({
+            index: i,
+            fileName: safeName,
+            status: toProcessingStatus(status, combinedWarnings.length > 0),
+            processingMethod: 'estruturado',
+          });
+        } else {
+          documents.push({
+            id: docId,
+            fileName: safeName,
+            mimeType: 'application/vnd.ms-excel',
+            sizeBytes: bytes.byteLength,
+            fileHash,
+            documentType: 'extrato_xls',
+            status: 'parcial',
+            processingStatus: 'revisao',
+            processingMethod: 'estruturado',
+            aiCallsUsed: 0,
+            estimatedCostBrl: 0,
+            extractedProductsCount: 0,
+            extractedExpensesCount: 0,
+            extractedSalariesCount: 0,
+            movementsCount: 0,
+            warnings: legacy.warnings,
+          });
+          params.onFileProgress?.({
+            index: i,
+            fileName: safeName,
+            status: 'revisao',
+            processingMethod: 'estruturado',
+          });
+        }
         continue;
       }
 
@@ -573,6 +732,16 @@ export async function processSmartImportBatch(params: {
             sourceFileName: safeName,
           });
           allProducts.push(...parsed.products);
+          if (parsed.receipt) {
+            allReceipts.push(parsed.receipt);
+          }
+          const status = parsed.products.length > 0 ? 'processado' : 'parcial';
+          const procStatus = toProcessingStatus(
+            status,
+            Boolean(parsed.receipt?.missingFields.length) ||
+              Boolean(parsed.receipt?.hasTotalDivergence) ||
+              parsed.warnings.length > 0
+          );
           documents.push({
             id: docId,
             fileName: safeName,
@@ -580,14 +749,31 @@ export async function processSmartImportBatch(params: {
             sizeBytes: bytes.byteLength,
             fileHash,
             documentType: 'nota_fiscal_xml',
-            status: parsed.products.length > 0 ? 'processado' : 'parcial',
+            status,
+            processingStatus: procStatus,
+            processingMethod: 'estruturado',
+            aiCallsUsed: 0,
+            estimatedCostBrl: 0,
+            hasTotalDivergence: parsed.receipt?.hasTotalDivergence,
+            divergenceAmount: parsed.receipt?.divergenceAmount ?? null,
             extractedProductsCount: parsed.products.length,
             extractedExpensesCount: 0,
             extractedSalariesCount: 0,
+            movementsCount: parsed.receipt ? 1 : parsed.products.length,
             establishmentOrInstitution: parsed.establishment || undefined,
             documentDate: parsed.purchaseDate || undefined,
             documentTotal: parsed.documentTotal,
+            cnpj: parsed.cnpj || undefined,
+            purchaseTime: parsed.purchaseTime || undefined,
+            discountTotal: parsed.discountTotal,
+            paymentMethod: parsed.paymentMethod || undefined,
             warnings: parsed.warnings,
+          });
+          params.onFileProgress?.({
+            index: i,
+            fileName: safeName,
+            status: procStatus,
+            processingMethod: 'estruturado',
           });
           continue;
         }
@@ -599,6 +785,16 @@ export async function processSmartImportBatch(params: {
             sourceFileName: safeName,
           });
           allExpenses.push(...parsed.expenses);
+          const status = parsed.expenses.length > 0 ? 'processado' : 'parcial';
+          const procStatus = toProcessingStatus(
+            status,
+            parsed.expenses.some((e) => e.needsReview) || parsed.warnings.length > 0
+          );
+          const docTotal = round2(
+            parsed.expenses
+              .filter((e) => e.included && e.amount)
+              .reduce((s, e) => s + (e.amount || 0), 0)
+          );
           documents.push({
             id: docId,
             fileName: safeName,
@@ -606,12 +802,27 @@ export async function processSmartImportBatch(params: {
             sizeBytes: bytes.byteLength,
             fileHash,
             documentType: 'extrato_ofx',
-            status: parsed.expenses.length > 0 ? 'processado' : 'parcial',
+            status,
+            processingStatus: procStatus,
+            processingMethod: 'estruturado',
+            aiCallsUsed: 0,
+            estimatedCostBrl: 0,
+            periodStart: parsed.periodStart || undefined,
+            periodEnd: parsed.periodEnd || undefined,
+            statementBalance: parsed.statementBalance ?? null,
             extractedProductsCount: 0,
             extractedExpensesCount: parsed.expenses.length,
             extractedSalariesCount: 0,
+            movementsCount: parsed.expenses.length,
             establishmentOrInstitution: parsed.institution || undefined,
+            documentTotal: docTotal > 0 ? docTotal : null,
             warnings: parsed.warnings,
+          });
+          params.onFileProgress?.({
+            index: i,
+            fileName: safeName,
+            status: procStatus,
+            processingMethod: 'estruturado',
           });
           continue;
         }
@@ -623,6 +834,7 @@ export async function processSmartImportBatch(params: {
             sourceFileName: safeName,
           });
           allProducts.push(...parsed.products);
+          const procStatus = parsed.products.length > 0 ? 'concluido' : 'revisao';
           documents.push({
             id: docId,
             fileName: safeName,
@@ -631,10 +843,20 @@ export async function processSmartImportBatch(params: {
             fileHash,
             documentType: 'lista_produtos_texto',
             status: parsed.products.length > 0 ? 'processado' : 'parcial',
+            processingStatus: procStatus,
+            processingMethod: 'estruturado',
+            aiCallsUsed: 0,
+            estimatedCostBrl: 0,
             extractedProductsCount: parsed.products.length,
             extractedExpensesCount: 0,
             extractedSalariesCount: 0,
             warnings: parsed.warnings,
+          });
+          params.onFileProgress?.({
+            index: i,
+            fileName: safeName,
+            status: procStatus,
+            processingMethod: 'estruturado',
           });
           continue;
         }
@@ -651,6 +873,17 @@ export async function processSmartImportBatch(params: {
           allProducts.push(...res.products);
           allExpenses.push(...res.expenses);
           allSalaries.push(...res.salaries);
+          const totalItems = res.products.length + res.expenses.length + res.salaries.length;
+          const status = totalItems > 0 ? 'processado' : 'parcial';
+          const procStatus = toProcessingStatus(
+            status,
+            res.expenses.some((e) => e.needsReview) || res.warnings.length > 0
+          );
+          const docTotal = round2(
+            res.expenses
+              .filter((e) => e.included && e.amount)
+              .reduce((s, e) => s + (e.amount || 0), 0)
+          );
           documents.push({
             id: docId,
             fileName: safeName,
@@ -658,14 +891,26 @@ export async function processSmartImportBatch(params: {
             sizeBytes: bytes.byteLength,
             fileHash,
             documentType: res.documentType,
-            status:
-              res.products.length + res.expenses.length + res.salaries.length > 0
-                ? 'processado'
-                : 'parcial',
+            status,
+            processingStatus: procStatus,
+            processingMethod: 'estruturado',
+            aiCallsUsed: 0,
+            estimatedCostBrl: 0,
+            periodStart: res.periodStart || undefined,
+            periodEnd: res.periodEnd || undefined,
+            statementBalance: res.statementBalance ?? null,
+            movementsCount: totalItems,
+            documentTotal: docTotal > 0 ? docTotal : null,
             extractedProductsCount: res.products.length,
             extractedExpensesCount: res.expenses.length,
             extractedSalariesCount: res.salaries.length,
             warnings: res.warnings,
+          });
+          params.onFileProgress?.({
+            index: i,
+            fileName: safeName,
+            status: procStatus,
+            processingMethod: 'estruturado',
           });
         } else {
           const parsed = parsePastedShoppingList({
@@ -674,6 +919,7 @@ export async function processSmartImportBatch(params: {
             sourceFileName: safeName,
           });
           allProducts.push(...parsed.products);
+          const procStatus = parsed.products.length > 0 ? 'concluido' : 'revisao';
           documents.push({
             id: docId,
             fileName: safeName,
@@ -682,226 +928,110 @@ export async function processSmartImportBatch(params: {
             fileHash,
             documentType: 'lista_produtos_texto',
             status: parsed.products.length > 0 ? 'processado' : 'parcial',
+            processingStatus: procStatus,
+            processingMethod: 'estruturado',
+            aiCallsUsed: 0,
+            estimatedCostBrl: 0,
             extractedProductsCount: parsed.products.length,
             extractedExpensesCount: 0,
             extractedSalariesCount: 0,
             warnings: parsed.warnings,
           });
+          params.onFileProgress?.({
+            index: i,
+            fileName: safeName,
+            status: procStatus,
+            processingMethod: 'estruturado',
+          });
         }
         continue;
       }
 
-      // 2c. Imagens (JPG/PNG/WEBP) e PDFs -> OCR Estruturado via Gemini Interactions API (store: false)
-      const ocrRaw = await aiProvider.extractDocument({
+      // 2c-pre. Nível 3: PDF com texto nativo selecionável -> Extração local gratuita via unpdf + parsers determinísticos (R$ 0)
+      // Atende extratos bancários, DANFE/NFC-e em PDF e contracheques sem acionar OCR óptico.
+      if (mime === 'application/pdf') {
+        const localPdf = await pdfTextExtractor(bytes);
+        if (localPdf.hasSelectableText) {
+          const structuredPdf = parseExtractedDocumentText({
+            text: localPdf.text,
+            sourceDocId: docId,
+            sourceFileName: safeName,
+            hint: file.hint,
+          });
+          const hasExtractedPdfData =
+            structuredPdf.products.length > 0 ||
+            structuredPdf.expenses.length > 0 ||
+            structuredPdf.salaries.length > 0 ||
+            (structuredPdf.detectedCategory === 'nota_fiscal' &&
+              structuredPdf.documentTotal !== null &&
+              structuredPdf.documentTotal > 0);
+
+          if (hasExtractedPdfData) {
+            const built = buildDocumentArtifactsFromStructuredText({
+              structured: structuredPdf,
+              docId,
+              safeName,
+              mime: 'application/pdf',
+              sizeBytes: bytes.byteLength,
+              fileHash,
+              processingMethod: 'pdf_texto',
+              estimatedCostBrl: 0,
+              toProcessingStatus,
+            });
+            allProducts.push(...built.products);
+            allExpenses.push(...built.expenses);
+            allSalaries.push(...built.salaries);
+            if (built.receipt) allReceipts.push(built.receipt);
+            documents.push(built.summary);
+            params.onFileProgress?.({
+              index: i,
+              fileName: safeName,
+              status: built.procStatus,
+              processingMethod: 'pdf_texto',
+            });
+            continue;
+          }
+        }
+      }
+
+      // 2c. Nível 4: Imagens (JPG/PNG/WEBP) e PDFs escaneados -> OCR Óptico Convencional (Tesseract.js local grátis ou Google Cloud Vision opcional)
+      // Toda a estruturação de produtos, despesas, salários e validações matemáticas ocorre deterministicamente via código tradicional.
+      const ocrResult = await ocrProvider.extractText({
+        bytes,
         mimeType: mime,
-        base64Data: base64Clean,
         fileName: safeName,
+      });
+
+      const structuredOcr = parseExtractedDocumentText({
+        text: ocrResult.text,
+        sourceDocId: docId,
+        sourceFileName: safeName,
         hint: file.hint,
       });
 
-      const isPdf = mime === 'application/pdf';
-      const docDate = parseFlexibleDate(ocrRaw.documentDate);
-      const docEst = String(ocrRaw.establishmentOrInstitution || '').trim();
-      const docTotal =
-        typeof ocrRaw.documentTotal === 'number' && Number.isFinite(ocrRaw.documentTotal)
-          ? round2(ocrRaw.documentTotal)
-          : null;
-
-      const docProducts: ExtractedProductItem[] = [];
-      for (let pIdx = 0; pIdx < (ocrRaw.products || []).length; pIdx++) {
-        const rawP = ocrRaw.products![pIdx];
-        const name = String(rawP.name || '').trim();
-        if (!name) continue;
-        const brand = String(rawP.brand || '').trim();
-        const establishment = String(rawP.establishment || docEst).trim();
-        const purchaseDate = parseFlexibleDate(rawP.purchaseDate) || docDate;
-
-        const reconciled = reconcileUnitPriceAndTotal({
-          quantity:
-            typeof rawP.quantity === 'number' && Number.isFinite(rawP.quantity) && rawP.quantity > 0
-              ? rawP.quantity
-              : null,
-          unitPrice:
-            typeof rawP.unitPrice === 'number' && Number.isFinite(rawP.unitPrice) && rawP.unitPrice > 0
-              ? rawP.unitPrice
-              : null,
-          lineTotal:
-            typeof rawP.lineTotal === 'number' && Number.isFinite(rawP.lineTotal) && rawP.lineTotal > 0
-              ? rawP.lineTotal
-              : null,
-        });
-
-        const packaging = extractPackagingInfo(name, rawP.unit || undefined);
-        const packageSize =
-          typeof rawP.packageSize === 'number' && rawP.packageSize > 0
-            ? rawP.packageSize
-            : packaging.packageSize;
-        const packageUnit = String(rawP.packageUnit || packaging.packageUnit || '').trim();
-
-        const missingFields = buildProductMissingFields({
-          name,
-          unitPrice: reconciled.unitPrice,
-          quantity: reconciled.quantity,
-          unit: packaging.unit,
-          purchaseDate,
-        });
-
-        const catRes = classifyDescriptionDeterministic(name, 'Alimentação');
-        const confidence: SmartImportConfidence =
-          missingFields.length > 0
-            ? 'baixa'
-            : rawP.confidence === 'alta' || rawP.confidence === 'media' || rawP.confidence === 'baixa'
-              ? rawP.confidence
-              : 'media';
-
-        docProducts.push({
-          id: `${docId}_prod_${pIdx + 1}`,
-          sourceDocId: docId,
-          sourceFileName: safeName,
-          name: name.slice(0, 180),
-          brand: brand.slice(0, 100),
-          quantity: reconciled.quantity,
-          unit: packaging.unit,
-          packageSize,
-          packageUnit,
-          unitPrice: reconciled.unitPrice,
-          lineTotal: reconciled.lineTotal,
-          purchaseDate,
-          establishment: establishment.slice(0, 140),
-          category: catRes.category,
-          confidence,
-          missingFields,
-          warnings: reconciled.warnings,
-          isPossibleDuplicate: false,
-          duplicateAction: 'create_new',
-          included: true,
-        });
-      }
-
-      const docExpenses: ExtractedExpenseItem[] = [];
-      for (let eIdx = 0; eIdx < (ocrRaw.expenses || []).length; eIdx++) {
-        const rawE = ocrRaw.expenses![eIdx];
-        const desc = String(rawE.description || '').trim();
-        const amt =
-          typeof rawE.amount === 'number' && Number.isFinite(rawE.amount) && rawE.amount > 0
-            ? round2(Math.abs(rawE.amount))
-            : null;
-        const dt = parseFlexibleDate(rawE.date) || docDate;
-        if (!desc && amt === null) continue;
-
-        const missingFields: string[] = [];
-        if (!desc) missingFields.push('Descrição');
-        if (amt === null || amt <= 0) missingFields.push('Valor');
-        if (!dt) missingFields.push('Data');
-
-        docExpenses.push(
-          buildClassifiedExpenseItem({
-            id: `${docId}_exp_${eIdx + 1}`,
-            sourceDocId: docId,
-            sourceFileName: safeName,
-            description: desc || `Lançamento #${eIdx + 1}`,
-            amount: amt,
-            date: dt,
-            rawMovementType: rawE.movementType === 'credito' ? 'credito' : 'debito',
-            institution: String(rawE.institution || docEst).trim(),
-            missingFields,
-          })
-        );
-      }
-
-      const docSalaries: ExtractedSalaryEntry[] = [];
-      for (let sIdx = 0; sIdx < (ocrRaw.salaries || []).length; sIdx++) {
-        const rawS = ocrRaw.salaries![sIdx];
-        const gross =
-          typeof rawS.grossAmount === 'number' && Number.isFinite(rawS.grossAmount) && rawS.grossAmount > 0
-            ? round2(rawS.grossAmount)
-            : null;
-        const net =
-          typeof rawS.netAmount === 'number' && Number.isFinite(rawS.netAmount) && rawS.netAmount > 0
-            ? round2(rawS.netAmount)
-            : null;
-        const refDate = parseFlexibleDate(rawS.referenceDate) || docDate;
-        if (gross === null && net === null && !refDate) continue;
-
-        let salaryKind: SalaryValueKind = 'nao_identificado';
-        let amount: number | null = null;
-        if (net !== null) {
-          salaryKind = 'liquido';
-          amount = net;
-        } else if (gross !== null) {
-          salaryKind = 'bruto';
-          amount = gross;
-        }
-
-        const missingFields: string[] = [];
-        if (amount === null) missingFields.push('Valor salarial');
-        if (!refDate) missingFields.push('Data de referência');
-        if (salaryKind === 'nao_identificado') missingFields.push('Identificação bruto ou líquido');
-
-        docSalaries.push({
-          id: `${docId}_sal_${sIdx + 1}`,
-          slot: 'intermediario',
-          sourceDocId: docId,
-          sourceFileName: safeName,
-          amount,
-          grossAmount: gross,
-          netAmount: net,
-          referenceDate: refDate,
-          salaryKind,
-          source: String(rawS.source || docEst || safeName).trim().slice(0, 140),
-          confidence: missingFields.length === 0 ? rawS.confidence || 'media' : 'baixa',
-          missingFields,
-          notes: rawS.notes ? String(rawS.notes).slice(0, 240) : undefined,
-        });
-      }
-
-      const resolvedDocType: SmartImportDocumentType =
-        ocrRaw.detectedCategory === 'nota_fiscal'
-          ? isPdf
-            ? 'nota_fiscal_pdf'
-            : 'nota_fiscal_imagem'
-          : ocrRaw.detectedCategory === 'extrato'
-            ? 'extrato_pdf'
-            : ocrRaw.detectedCategory === 'contracheque'
-              ? isPdf
-                ? 'contracheque_pdf'
-                : 'contracheque_imagem'
-              : docProducts.length > 0
-                ? isPdf
-                  ? 'nota_fiscal_pdf'
-                  : 'nota_fiscal_imagem'
-                : docSalaries.length > 0
-                  ? isPdf
-                    ? 'contracheque_pdf'
-                    : 'contracheque_imagem'
-                  : docExpenses.length > 0
-                    ? 'extrato_pdf'
-                    : 'desconhecido';
-
-      allProducts.push(...docProducts);
-      allExpenses.push(...docExpenses);
-      allSalaries.push(...docSalaries);
-
-      documents.push({
-        id: docId,
-        fileName: safeName,
-        mimeType: mime,
+      const builtOcr = buildDocumentArtifactsFromStructuredText({
+        structured: structuredOcr,
+        docId,
+        safeName,
+        mime,
         sizeBytes: bytes.byteLength,
         fileHash,
-        documentType: resolvedDocType,
-        status:
-          docProducts.length + docExpenses.length + docSalaries.length > 0
-            ? 'processado'
-            : 'parcial',
-        extractedProductsCount: docProducts.length,
-        extractedExpensesCount: docExpenses.length,
-        extractedSalariesCount: docSalaries.length,
-        establishmentOrInstitution: docEst || undefined,
-        documentDate: docDate || undefined,
-        documentTotal: docTotal,
-        warnings: Array.isArray(ocrRaw.warnings)
-          ? ocrRaw.warnings.map((w) => String(w).slice(0, 240))
-          : [],
+        processingMethod: ocrResult.processingMethod,
+        estimatedCostBrl: ocrResult.estimatedCostBrl,
+        extraWarnings: ocrResult.warnings,
+        toProcessingStatus,
+      });
+
+      allProducts.push(...builtOcr.products);
+      allExpenses.push(...builtOcr.expenses);
+      allSalaries.push(...builtOcr.salaries);
+      if (builtOcr.receipt) allReceipts.push(builtOcr.receipt);
+      documents.push(builtOcr.summary);
+      params.onFileProgress?.({
+        index: i,
+        fileName: safeName,
+        status: builtOcr.procStatus,
+        processingMethod: ocrResult.processingMethod,
       });
     } catch (err) {
       const msg =
@@ -916,55 +1046,393 @@ export async function processSmartImportBatch(params: {
         fileHash,
         documentType: 'desconhecido',
         status: 'erro',
+        processingStatus: 'falha',
+        processingMethod:
+          mime === 'application/pdf' || mime.startsWith('image/') ? 'ocr_local' : 'estruturado',
+        aiCallsUsed: 0,
+        estimatedCostBrl: 0,
         errorMessage: msg,
         extractedProductsCount: 0,
         extractedExpensesCount: 0,
         extractedSalariesCount: 0,
+        movementsCount: 0,
         warnings: [],
+      });
+      params.onFileProgress?.({
+        index: i,
+        fileName: safeName,
+        status: 'falha',
+        errorMessage: msg,
       });
     }
   }
 
-  // 3. Pós-processamento consolidado: deduplicação, recorrências e alocação de salários
+  // 3. Padronização 100% determinística em 4 camadas (Aliases do usuário -> Dicionário BR + Marcas -> Similaridade Jaccard estrita -> Nome original)
+  let standardizedProducts = allProducts;
+  if (allProducts.length > 0) {
+    const stdBatch = await standardizeProductsHybrid({
+      items: allProducts.map((p) => ({
+        id: p.id,
+        rawName: p.originalReceiptName || p.name,
+        brand: p.brand,
+        packageSize: p.packageSize,
+        packageUnit: p.packageUnit,
+        unit: p.unit,
+        divisionHint: p.establishmentDivision,
+      })),
+      userStandardizations: params.productStandardizations || [],
+    });
+    const stdById = new Map(stdBatch.outputs.map((o) => [o.id, o]));
+    standardizedProducts = allProducts.map((p) => {
+      const std = stdById.get(p.id);
+      if (!std) return p;
+      return {
+        ...p,
+        originalReceiptName: p.originalReceiptName || std.originalReceiptName,
+        name: std.standardizedName || p.name,
+        brand: std.brand || p.brand,
+        canonicalProductKey: std.canonicalProductKey,
+        canonicalProductLabel: std.canonicalLabel,
+        productVariant: std.productVariant,
+        productCategory: std.productCategory || p.productCategory,
+        establishmentDivision: std.division || p.establishmentDivision,
+        standardizationSource: std.source,
+      };
+    });
+  }
+
+  // 3b. Pós-processamento consolidado: reconciliação com itens existentes, recorrências, entradas, matches Extrato <-> Nota e salários
   const reconciledProducts = reconcileProductsWithExisting(
-    allProducts,
+    standardizedProducts,
     params.existingItems || [],
     params.existingPrices || []
   );
 
+  // Sincroniza padronização e match com itens existentes dentro dos recibos consolidados
+  const reconciledById = new Map(reconciledProducts.map((p) => [p.id, p]));
+  const enrichedReceipts = allReceipts.map((rec) => ({
+    ...rec,
+    items: rec.items.map((it) => {
+      const matchedProd = reconciledById.get(it.id);
+      if (!matchedProd) return it;
+      return {
+        ...it,
+        name: matchedProd.name,
+        originalReceiptName: matchedProd.originalReceiptName || it.originalReceiptName || it.name,
+        brand: matchedProd.brand || it.brand,
+        productVariant: matchedProd.productVariant || it.productVariant,
+        productCategory: matchedProd.productCategory || it.productCategory,
+        canonicalProductKey: matchedProd.canonicalProductKey || it.canonicalProductKey,
+        canonicalProductLabel: matchedProd.canonicalProductLabel || it.canonicalProductLabel,
+        standardizationSource: matchedProd.standardizationSource || it.standardizationSource,
+        ...(matchedProd.matchedExistingItemId
+          ? {
+              matchedExistingItemId: matchedProd.matchedExistingItemId,
+              matchedExistingItemName: matchedProd.matchedExistingItemName,
+            }
+          : {}),
+      };
+    }),
+  }));
+
   const dedupedExpenses = deduplicateExpenses(allExpenses, params.existingItems || []);
   const recurrenceResult = detectRecurringExpenses(dedupedExpenses);
+  const inflows = extractBankInflowsFromExpenses(recurrenceResult.expenses);
+
+  // Classificação determinística de estabelecimentos (Preferências do usuário -> Regras modulares -> BrasilAPI CNPJ)
+  const classificationInputs: Array<{
+    id: string;
+    description?: string;
+    establishment?: string;
+    cnpj?: string;
+    amount?: number | null;
+  }> = [];
+
+  for (const exp of recurrenceResult.expenses) {
+    if (!exp.isInternalTransfer && !exp.isCardBillPayment && exp.movementType !== 'credito') {
+      classificationInputs.push({
+        id: `exp:${exp.id}`,
+        description: exp.description,
+        establishment: exp.institution || undefined,
+        cnpj: exp.establishmentCnpj,
+        amount: exp.amount,
+      });
+    }
+  }
+  for (const rec of enrichedReceipts) {
+    classificationInputs.push({
+      id: `rec:${rec.id}`,
+      description: rec.establishment,
+      establishment: rec.establishment,
+      cnpj: rec.cnpj,
+      amount: rec.totalAmount,
+    });
+  }
+
+  const hybridClassifications =
+    classificationInputs.length > 0
+      ? await classifyEstablishmentsHybrid({
+          items: classificationInputs,
+          preferences: params.establishmentPreferences || [],
+          fetchImpl: params.fetchImpl,
+        })
+      : [];
+
+  const classById = new Map(hybridClassifications.map((c) => [c.id, c]));
+
+  const classifiedExpenses = recurrenceResult.expenses.map((exp) => {
+    const cls = classById.get(`exp:${exp.id}`);
+    if (!cls) return exp;
+    const def = getDivisionDefinition(cls.division);
+    return {
+      ...exp,
+      establishmentDivision: cls.division,
+      ...(cls.resolvedCnpj ? { establishmentCnpj: cls.resolvedCnpj } : {}),
+      classificationSource: cls.source,
+      classificationConfirmed: Boolean(cls.confirmedByPreference),
+      category:
+        cls.division !== 'nao_identificado' &&
+        (exp.category === 'Outros gastos' || exp.category === 'Outros' || cls.confirmedByPreference)
+          ? def.defaultSmartCategory
+          : exp.category,
+      categoryConfidence:
+        cls.confidence === 'alta'
+          ? 'alta'
+          : cls.confidence === 'media' && exp.categoryConfidence === 'baixa'
+            ? 'media'
+            : exp.categoryConfidence,
+      categoryReason: cls.reason || exp.categoryReason,
+      needsReview:
+        exp.missingFields.length > 0 ||
+        (exp.included && (cls.division === 'nao_identificado' || cls.confidence === 'baixa')),
+    };
+  });
+
+  const classifiedReceipts = enrichedReceipts.map((rec) => {
+    const cls = classById.get(`rec:${rec.id}`);
+    if (!cls) return rec;
+    const resolvedDivision =
+      cls.division !== 'nao_identificado'
+        ? cls.division
+        : rec.establishmentDivision || 'nao_identificado';
+    const def = getDivisionDefinition(resolvedDivision);
+    return {
+      ...rec,
+      establishment: rec.establishment || cls.resolvedName || rec.establishment,
+      establishmentDivision: resolvedDivision,
+      classificationSource: cls.source,
+      classificationConfidence: cls.confidence,
+      dominantCategory:
+        resolvedDivision !== 'nao_identificado' &&
+        (rec.dominantCategory === 'Outros' ||
+          rec.dominantCategory === 'Outros gastos' ||
+          cls.confirmedByPreference)
+          ? def.defaultSmartCategory
+          : rec.dominantCategory,
+    };
+  });
+
+  // Conciliação intra-lote (Extrato <-> Nota do mesmo envio) + Conciliação retroativa (Nota <-> Compra Geral já na Cesta)
+  const batchCrossMatches = detectCrossDocumentMatches(classifiedExpenses, classifiedReceipts);
+  const matchedReceiptIds = new Set(batchCrossMatches.map((m) => m.receiptId));
+  const retroactiveMatches = detectRetroactiveGeneralPurchaseMatches(
+    classifiedReceipts,
+    params.existingItems || [],
+    matchedReceiptIds
+  );
+  const crossMatches = [...batchCrossMatches, ...retroactiveMatches];
+
+  // Anota vínculo detectado nas despesas e recibos para destaque imediato na revisão
+  const matchByExpenseId = new Map(
+    batchCrossMatches.map((m) => [m.statementExpenseId, m])
+  );
+  const matchByReceiptId = new Map(crossMatches.map((m) => [m.receiptId, m]));
+
+  const expensesWithLinks = classifiedExpenses.map((e) => {
+    const m = matchByExpenseId.get(e.id);
+    return m ? { ...e, linkedReceiptId: m.receiptId } : e;
+  });
+  const receiptsWithLinks = classifiedReceipts.map((r) => {
+    const m = matchByReceiptId.get(r.id);
+    if (!m) return r;
+    return m.isRetroactiveBasketMatch
+      ? { ...r, matchedExistingGeneralItemId: m.existingGeneralItemId }
+      : { ...r, linkedStatementExpenseId: m.statementExpenseId };
+  });
+
+  // Deduplicação por chave de acesso NF-e/NFC-e (evita duplicidade entre notas idênticas)
+  const existingReceiptAccessKeys = new Set(
+    (params.existingItems || [])
+      .filter((i) => !i.isArchived && i.externalTransactionId && i.externalTransactionId.length >= 20)
+      .map((i) => i.externalTransactionId!.trim())
+  );
+  const seenAccessKeysInBatch = new Set<string>();
+  const finalReceipts = receiptsWithLinks.map((rec) => {
+    const key = rec.accessKey?.trim();
+    if (!key) return rec;
+    if (existingReceiptAccessKeys.has(key) || seenAccessKeysInBatch.has(key)) {
+      return {
+        ...rec,
+        included: false,
+        warnings: [
+          ...rec.warnings,
+          'Nota fiscal com a mesma chave de acesso já registrada — desmarcada automaticamente para evitar duplicidade.',
+        ],
+      };
+    }
+    seenAccessKeysInBatch.add(key);
+    return rec;
+  });
+
   const slottedSalaries = assignExtractedSalariesToSlots(allSalaries);
+
+  const skippedDuplicatesCount = documents.filter((d) => Boolean(d.duplicateOfDocId)).length;
+  const structuredCount = documents.filter(
+    (d) => d.processingMethod === 'estruturado' && !d.duplicateOfDocId
+  ).length;
+  const pdfTextCount = documents.filter(
+    (d) => d.processingMethod === 'pdf_texto' && !d.duplicateOfDocId
+  ).length;
+  const ocrLocalCount = documents.filter(
+    (d) => d.processingMethod === 'ocr_local' && !d.duplicateOfDocId
+  ).length;
+  const ocrVisionCount = documents.filter(
+    (d) => d.processingMethod === 'ocr_vision' && !d.duplicateOfDocId
+  ).length;
+  const estimatedCostBrl = Number(
+    documents.reduce((s, d) => s + (d.estimatedCostBrl || 0), 0).toFixed(4)
+  );
 
   return {
     documents,
     products: reconciledProducts,
-    expenses: recurrenceResult.expenses,
+    expenses: expensesWithLinks,
     recurrences: recurrenceResult.recurrences,
     salaries: slottedSalaries,
+    receipts: finalReceipts,
+    inflows,
+    crossMatches,
     warnings: batchWarnings,
+    costSummary: {
+      totalFiles: documents.length,
+      structuredCount,
+      pdfTextCount,
+      ocrLocalCount,
+      ocrVisionCount,
+      ocrAiCount: 0,
+      skippedDuplicatesCount,
+      aiCallsUsed: 0,
+      estimatedCostBrl,
+    },
   };
 }
 
-export async function applyAiCategorySuggestions(params: {
-  expenses: Array<{ id: string; description: string; amount: number | null; institution?: string }>;
-  aiProvider?: SmartImportAiProvider;
-}): Promise<GeminiCategorySuggestion[]> {
-  const aiProvider = params.aiProvider ?? createGeminiSmartImportProvider();
-  const rawSuggestions = await aiProvider.suggestExpenseCategories(params.expenses);
-  return rawSuggestions
-    .filter((s) => Boolean(s && s.id))
-    .map((s) => {
-      const matched = matchExplicitSmartCategory(s.category) || 'Outros gastos';
-      const conf: SmartImportConfidence =
-        s.confidence === 'alta' || s.confidence === 'media' || s.confidence === 'baixa'
-          ? s.confidence
-          : 'baixa';
-      return {
-        id: String(s.id),
-        category: matched,
-        confidence: conf,
-        reason: String(s.reason || 'Sugestão automática da IA — confirme antes de salvar.').slice(0, 220),
-      };
+/**
+ * Classificação determinística de despesas pendentes (100% sem IA generativa, R$ 0):
+ * 1) Motor modular declarativo (`evaluateExpenseCategoryRules`)
+ * 2) Classificador local determinístico (`classifyDescriptionDeterministic`)
+ * 3) Consulta BrasilAPI CNPJ + preferências aprendidas (`classifyEstablishmentsHybrid`)
+ * 4) Fallback transparente "Outros gastos" com confiança baixa para revisão manual
+ */
+export async function suggestCategoriesByRules(params: {
+  expenses: Array<{
+    id: string;
+    description: string;
+    amount: number | null;
+    institution?: string;
+    cnpj?: string;
+  }>;
+  preferences?: EstablishmentPreferenceRecord[];
+  fetchImpl?: typeof fetch;
+}): Promise<CategoryRuleSuggestion[]> {
+  if (!Array.isArray(params.expenses) || params.expenses.length === 0) {
+    return [];
+  }
+
+  const bounded = params.expenses.slice(0, 60);
+  const resolved = new Map<string, CategoryRuleSuggestion>();
+  const pendingLookup: Array<{
+    id: string;
+    description: string;
+    establishment?: string;
+    cnpj?: string;
+    amount: number | null;
+  }> = [];
+
+  for (const exp of bounded) {
+    if (!exp.id) continue;
+
+    // 1. Motor modular de regras declarativas
+    const modular = evaluateExpenseCategoryRules({
+      description: exp.description,
+      institution: exp.institution,
     });
+    if (modular.matched && modular.category !== 'Outros gastos') {
+      resolved.set(exp.id, {
+        id: exp.id,
+        category: matchExplicitSmartCategory(modular.category) || 'Outros gastos',
+        confidence: modular.confidence,
+        reason: modular.reason,
+      });
+      continue;
+    }
+
+    // 2. Classificador determinístico do parser
+    const deterministic = classifyDescriptionDeterministic(
+      `${exp.description} ${exp.institution || ''}`.trim()
+    );
+    if (deterministic.category !== 'Outros gastos') {
+      resolved.set(exp.id, {
+        id: exp.id,
+        category: matchExplicitSmartCategory(deterministic.category) || 'Outros gastos',
+        confidence: deterministic.confidence,
+        reason: deterministic.reason || 'Classificado por regras determinísticas locais',
+      });
+      continue;
+    }
+
+    pendingLookup.push({
+      id: exp.id,
+      description: exp.description,
+      establishment: exp.institution,
+      cnpj: exp.cnpj,
+      amount: exp.amount,
+    });
+  }
+
+  // 3. Preferências do usuário + BrasilAPI CNPJ para itens pendentes
+  if (pendingLookup.length > 0) {
+    const cnpjClassifications = await classifyEstablishmentsHybrid({
+      items: pendingLookup,
+      preferences: params.preferences || [],
+      fetchImpl: params.fetchImpl,
+    });
+
+    for (const cls of cnpjClassifications) {
+      if (cls.division !== 'nao_identificado') {
+        const def = getDivisionDefinition(cls.division);
+        resolved.set(cls.id, {
+          id: cls.id,
+          category: matchExplicitSmartCategory(def.defaultSmartCategory) || 'Outros gastos',
+          confidence: cls.confidence,
+          reason: cls.reason,
+        });
+      } else {
+        resolved.set(cls.id, {
+          id: cls.id,
+          category: 'Outros gastos',
+          confidence: 'baixa',
+          reason:
+            'Nenhuma regra determinística ou CNPJ identificou o ramo com segurança — confirme manualmente.',
+        });
+      }
+    }
+  }
+
+  return bounded
+    .filter((e) => Boolean(e.id && resolved.has(e.id)))
+    .map((e) => resolved.get(e.id)!);
 }
+
+/** Alias retrocompatível para o endpoint `/api/smart-import/suggest-categories`. */
+export const applyAiCategorySuggestions = suggestCategoriesByRules;

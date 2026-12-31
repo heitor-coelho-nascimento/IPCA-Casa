@@ -5,9 +5,13 @@ import http from 'node:http';
 import { strToU8, zipSync } from 'fflate';
 import {
   assignExtractedSalariesToSlots,
+  buildConsolidatedReceiptTransaction,
   deduplicateExpenses,
+  detectCrossDocumentMatches,
   detectRecurringExpenses,
+  extractBankInflowsFromExpenses,
   parseCsvToMatrix,
+  parseLegacyXlsBuffer,
   parseNfeXml,
   parseOfxStatement,
   parsePastedShoppingList,
@@ -17,11 +21,13 @@ import {
   reconcileUnitPriceAndTotal,
   validateSalaryHistoryEntries,
 } from '../src/services/smartImport/parsers';
-import { buildConfirmedRealDataBundle } from '../src/services/smartImport/commitPipeline';
 import {
-  type SmartImportAiProvider,
-  processSmartImportBatch,
-} from '../server/smartImportService';
+  buildConfirmedRealDataBundle,
+  buildSmartImportAreaCommitBundle,
+} from '../src/services/smartImport/commitPipeline';
+import { parseValidDashboardTab, isKnownAppRoute } from '../src/config/routing';
+import { processSmartImportBatch } from '../server/smartImportService';
+import type { ConventionalOcrProvider } from '../server/conventionalOcrService';
 import { createServerApp } from '../server';
 import { processBasketEconomics } from '../src/services/economics';
 import { StorageService, getDefaultGroupsForMode } from '../src/services/storage';
@@ -344,57 +350,55 @@ describe('Central Inteligente de Coleta e Importação de Dados Reais — IPCA-C
     expect(recResult.recurrences.some((r) => r.label.includes('VIVO FIBRA'))).toBe(true);
   });
 
-  it('4. Processa OCR de nota fiscal e contracheque via API autenticada, aplica validação de segurança e bloqueia DEMO/sem auth', async () => {
-    const mockAiProvider: SmartImportAiProvider = {
-      async extractDocument({ fileName }) {
+  it('4. Processa OCR convencional de nota fiscal e contracheque via API autenticada, aplica validação de segurança e bloqueia DEMO/sem auth', async () => {
+    const todayDate = getTodayIsoDate();
+    const [yyyy, mm, dd] = todayDate.split('-');
+    const todayBr = `${dd}/${mm}/${yyyy}`;
+
+    const mockOcrProvider: ConventionalOcrProvider = {
+      async extractText({ fileName }) {
         if (fileName.includes('contracheque')) {
-          const todayDate = getTodayIsoDate();
           return {
-            detectedCategory: 'contracheque',
-            establishmentOrInstitution: 'Tech Brasil S.A.',
-            documentDate: todayDate,
-            salaries: [
-              {
-                grossAmount: 7200,
-                netAmount: 5890.4,
-                referenceDate: todayDate,
-                source: 'Tech Brasil S.A.',
-                confidence: 'alta',
-              },
-            ],
+            text: [
+              'EMPREGADOR: Tech Brasil S.A.',
+              'DEMONSTRATIVO DE PAGAMENTO - HOLERITE',
+              `COMPETENCIA: ${mm}/${yyyy}   DATA PAGAMENTO: ${todayBr}`,
+              'TOTAL DE VENCIMENTOS: R$ 7.200,00',
+              'TOTAL DE DESCONTOS: R$ 1.309,60',
+              'VALOR LIQUIDO A RECEBER: R$ 5.890,40',
+            ].join('\n'),
+            confidence: 92,
+            engine: 'tesseract_local',
+            processingMethod: 'ocr_local',
+            estimatedCostBrl: 0,
             warnings: [],
           };
         }
         return {
-          detectedCategory: 'nota_fiscal',
-          establishmentOrInstitution: 'Supermercado Bairro',
-          documentDate: '2026-04-12',
-          documentTotal: 39.8,
-          products: [
-            {
-              name: 'Café Torrado 500g',
-              brand: 'Pilão',
-              quantity: 2,
-              unit: '500g',
-              unitPrice: 19.9,
-              lineTotal: 39.8,
-              purchaseDate: '2026-04-12',
-              establishment: 'Supermercado Bairro',
-              confidence: 'alta',
-            },
-          ],
+          text: [
+            'SUPERMERCADO BAIRRO LTDA',
+            'CNPJ: 12.345.678/0001-90',
+            'DANFE NFC-e - Documento Auxiliar da Nota Fiscal',
+            'DATA: 12/04/2026 14:25',
+            '001 CAFE TORRADO PILAO 500G 2 UN X 19,90 39,80',
+            'VALOR A PAGAR R$ 39,80',
+            'FORMA DE PAGAMENTO: PIX',
+          ].join('\n'),
+          confidence: 94,
+          engine: 'tesseract_local',
+          processingMethod: 'ocr_local',
+          estimatedCostBrl: 0,
           warnings: [],
         };
       },
-      async suggestExpenseCategories(expenses) {
-        return expenses.map((e) => ({
-          id: e.id,
-          category: 'Serviços' as const,
-          confidence: 'media' as const,
-          reason: 'Sugestão baseada na descrição do lançamento.',
-        }));
-      },
     };
+
+    const scannedPdfExtractor = async () => ({
+      text: '',
+      pageCount: 1,
+      charCount: 0,
+      hasSelectableText: false,
+    });
 
     const fakePdfBase64 = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n').toString('base64');
     const fakeJpgBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64');
@@ -407,10 +411,13 @@ describe('Central Inteligente de Coleta e Importação de Dados Reais — IPCA-C
         { fileName: 'contracheque_abr.pdf', mimeType: 'application/pdf', base64Content: fakePdfBase64 },
         { fileName: 'arquivo_falso.jpg', mimeType: 'image/jpeg', base64Content: fakeSpoofedJpg },
       ],
-      aiProvider: mockAiProvider,
+      ocrProvider: mockOcrProvider,
+      pdfTextExtractor: scannedPdfExtractor,
     });
 
     expect(batch.documents).toHaveLength(3);
+    expect(batch.documents[0].processingMethod).toBe('ocr_local');
+    expect(batch.documents[0].aiCallsUsed).toBe(0);
     expect(batch.documents[2].status).toBe('erro');
     expect(batch.documents[2].errorMessage).toContain('assinatura binária');
     expect(batch.products).toHaveLength(1);
@@ -418,12 +425,13 @@ describe('Central Inteligente de Coleta e Importação de Dados Reais — IPCA-C
     expect(batch.salaries).toHaveLength(1);
     expect(batch.salaries[0].amount).toBe(5890.4);
     expect(batch.salaries[0].salaryKind).toBe('liquido');
+    expect(batch.costSummary?.aiCallsUsed).toBe(0);
     // Não inventa salário de 12 meses atrás quando só enviou 1 contracheque!
     const salVal = validateSalaryHistoryEntries(batch.salaries);
     expect(salVal.has12MonthsAgo).toBe(false);
     expect(salVal.isComplete).toBe(false);
 
-    // Teste de integração HTTP no Express (autenticação obrigatória, bloqueio DEMO, extração e sugestão IA)
+    // Teste de integração HTTP no Express (autenticação obrigatória, bloqueio DEMO, extração OCR convencional e regras)
     const mockFetch: typeof fetch = async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('accounts:lookup')) {
@@ -448,7 +456,8 @@ describe('Central Inteligente de Coleta e Importação de Dados Reais — IPCA-C
       enableVite: false,
       enableStaticDist: false,
       fetchImpl: mockFetch,
-      smartImportAiProvider: mockAiProvider,
+      smartImportOcrProvider: mockOcrProvider,
+      smartImportPdfTextExtractor: scannedPdfExtractor,
       apiRateLimitMax: 100,
     });
 
@@ -501,7 +510,7 @@ describe('Central Inteligente de Coleta e Importação de Dados Reais — IPCA-C
       const okBody = (await okRes.json()) as { result: { products: unknown[] } };
       expect(okBody.result.products.length).toBe(3);
 
-      // 4) Sugestão de categorias com IA autenticada -> 200
+      // 4) Classificação determinística de categorias por regras autenticada -> 200 (zero IA)
       const sugRes = await fetch(`${baseUrl}/api/smart-import/suggest-categories`, {
         method: 'POST',
         headers: {
@@ -509,12 +518,12 @@ describe('Central Inteligente de Coleta e Importação de Dados Reais — IPCA-C
           Authorization: 'Bearer valid.mock.token',
         },
         body: JSON.stringify({
-          expenses: [{ id: 'exp_1', description: 'MANUTENCAO ELETRICA', amount: 180 }],
+          expenses: [{ id: 'exp_1', description: 'SUPERMERCADO CARREFOUR EXPRESS', amount: 180 }],
         }),
       });
       expect(sugRes.status).toBe(200);
       const sugBody = (await sugRes.json()) as { suggestions: Array<{ category: string }> };
-      expect(sugBody.suggestions[0].category).toBe('Serviços');
+      expect(sugBody.suggestions[0].category).toBe('Supermercado');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -699,9 +708,242 @@ describe('Central Inteligente de Coleta e Importação de Dados Reais — IPCA-C
     const rulesText = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
     expect(rulesText).toContain('match /importedDocuments/{docId}');
     expect(rulesText).toContain('function isValidImportedDocument');
+    expect(rulesText).toContain('function isValidImportedDocumentReceiptMetadata');
     expect(rulesText).toContain("'brand'");
     const bpText = fs.readFileSync(path.resolve('firebase-blueprint.json'), 'utf8');
     expect(bpText).toContain('/users/{userId}/importedDocuments/{docId}');
     expect(bpText).toContain('"ImportedDocument"');
   });
+
+  it('6. Registra nota fiscal de R$ 47,00 como UMA ÚNICA transação (zero duplicidade) e atualiza histórico de preços dos 5 itens', () => {
+    const products = [
+      { id: 'p1', sourceDocId: 'doc_cupom_47', sourceFileName: 'cupom.jpg', name: 'Arroz Tipo 1 5kg', brand: '', quantity: 1, unit: 'pct', packageSize: 5, packageUnit: 'kg', unitPrice: 25, lineTotal: 25, purchaseDate: '2026-03-14', establishment: 'Supermercado Modelo', category: 'Supermercado' as const, confidence: 'alta' as const, missingFields: [], warnings: [], isPossibleDuplicate: false, duplicateAction: 'create_new' as const, included: true },
+      { id: 'p2', sourceDocId: 'doc_cupom_47', sourceFileName: 'cupom.jpg', name: 'Feijão Carioca 1kg', brand: '', quantity: 1, unit: 'kg', packageSize: 1, packageUnit: 'kg', unitPrice: 9, lineTotal: 9, purchaseDate: '2026-03-14', establishment: 'Supermercado Modelo', category: 'Supermercado' as const, confidence: 'alta' as const, missingFields: [], warnings: [], isPossibleDuplicate: false, duplicateAction: 'create_new' as const, included: true },
+      { id: 'p3', sourceDocId: 'doc_cupom_47', sourceFileName: 'cupom.jpg', name: 'Leite Integral 1L', brand: '', quantity: 1, unit: 'L', packageSize: 1, packageUnit: 'L', unitPrice: 6, lineTotal: 6, purchaseDate: '2026-03-14', establishment: 'Supermercado Modelo', category: 'Supermercado' as const, confidence: 'alta' as const, missingFields: [], warnings: [], isPossibleDuplicate: false, duplicateAction: 'create_new' as const, included: true },
+      { id: 'p4', sourceDocId: 'doc_cupom_47', sourceFileName: 'cupom.jpg', name: 'Sabonete 90g', brand: '', quantity: 1, unit: 'un', packageSize: 90, packageUnit: 'g', unitPrice: 4, lineTotal: 4, purchaseDate: '2026-03-14', establishment: 'Supermercado Modelo', category: 'Compras' as const, confidence: 'alta' as const, missingFields: [], warnings: [], isPossibleDuplicate: false, duplicateAction: 'create_new' as const, included: true },
+      { id: 'p5', sourceDocId: 'doc_cupom_47', sourceFileName: 'cupom.jpg', name: 'Detergente Líquido 500ml', brand: '', quantity: 1, unit: 'un', packageSize: 500, packageUnit: 'ml', unitPrice: 3, lineTotal: 3, purchaseDate: '2026-03-14', establishment: 'Supermercado Modelo', category: 'Compras' as const, confidence: 'alta' as const, missingFields: [], warnings: [], isPossibleDuplicate: false, duplicateAction: 'create_new' as const, included: true },
+    ];
+
+    const receipt = buildConsolidatedReceiptTransaction({
+      sourceDocId: 'doc_cupom_47',
+      sourceFileName: 'cupom.jpg',
+      establishment: 'Supermercado Modelo',
+      cnpj: '12.345.678/0001-90',
+      purchaseDate: '2026-03-14',
+      purchaseTime: '18:14',
+      documentTotal: 47,
+      discountTotal: 2.5,
+      paymentMethod: 'PIX',
+      products,
+    });
+
+    expect(receipt).not.toBeNull();
+    expect(receipt!.totalAmount).toBe(47);
+    expect(receipt!.items).toHaveLength(5);
+    expect(receipt!.categoryBreakdown.reduce((acc, b) => acc + b.amount, 0)).toBe(47);
+
+    const bundle = buildSmartImportAreaCommitBundle({
+      baseProfile: BASE_PROFILE,
+      mode: 'pessoal',
+      receipts: [receipt!],
+      expenses: [],
+      recurrences: [],
+      inflows: [],
+      crossMatches: [],
+      documents: [
+        {
+          id: 'doc_cupom_47',
+          fileName: 'cupom.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 120000,
+          fileHash: 'hash_47',
+          documentType: 'nota_fiscal_imagem',
+          status: 'processado',
+          processingStatus: 'concluido',
+          extractedProductsCount: 5,
+          extractedExpensesCount: 1,
+          extractedSalariesCount: 0,
+          movementsCount: 1,
+          establishmentOrInstitution: 'Supermercado Modelo',
+          documentDate: '2026-03-14',
+          documentTotal: 47,
+          warnings: [],
+        },
+      ],
+      storagePathsByDocId: {
+        doc_cupom_47: 'users/uid_test/importedDocuments/doc_cupom_47/cupom.jpg',
+      },
+      existingItems: [],
+      existingGroups: [],
+      defaultGroupsForMode: getDefaultGroupsForMode('pessoal'),
+    });
+
+    // EXATAMENTE 1 transação de gasto no valor de R$ 47,00 (ZERO soma duplicada dos produtos!)
+    expect(bundle.itemsToSave).toHaveLength(1);
+    expect(bundle.itemsToSave[0].monthlySpend).toBe(47);
+    expect(bundle.stats.consolidatedReceiptsCount).toBe(1);
+
+    // 5 cotações individuais no histórico de preços IPCA-Casa (sem inflar gastos!)
+    expect(bundle.priceRecordsToSave).toHaveLength(5);
+    expect(bundle.priceRecordsToSave.every((pr) => pr.itemId === bundle.itemsToSave[0].id)).toBe(true);
+
+    // Motor econômico soma EXATAMENTE R$ 47,00
+    const econ = processBasketEconomics(bundle.itemsToSave, 4.5, null, null, '2025-03-14', '2026-03-14', '12M', {
+      priceHistory: bundle.priceRecordsToSave,
+    });
+    expect(econ.totalMonthlySpend).toBe(47);
+
+    // Metadados completos da nota + storagePath privado preservados
+    expect(bundle.importedDocuments).toHaveLength(1);
+    expect(bundle.importedDocuments[0].storagePath).toBe(
+      'users/uid_test/importedDocuments/doc_cupom_47/cupom.jpg'
+    );
+    expect(bundle.importedDocuments[0].receiptMetadata?.itemsSummary).toHaveLength(5);
+  });
+
+  it('7. Concilia duplicidade Extrato ↔ Nota Fiscal em 1 despesa enriquecida e confirma entradas bancárias sob demanda', () => {
+    const receipt = buildConsolidatedReceiptTransaction({
+      sourceDocId: 'doc_nota_dup',
+      sourceFileName: 'cupom_supermercado.xml',
+      establishment: 'Supermercado Modelo',
+      cnpj: '12.345.678/0001-90',
+      purchaseDate: '2026-03-14',
+      purchaseTime: '18:14',
+      documentTotal: 47,
+      paymentMethod: 'PIX',
+      products: [
+        { id: 'dp1', sourceDocId: 'doc_nota_dup', sourceFileName: 'cupom_supermercado.xml', name: 'Arroz 5kg', brand: '', quantity: 1, unit: 'pct', packageSize: 5, packageUnit: 'kg', unitPrice: 25, lineTotal: 25, purchaseDate: '2026-03-14', establishment: 'Supermercado Modelo', category: 'Supermercado' as const, confidence: 'alta' as const, missingFields: [], warnings: [], isPossibleDuplicate: false, duplicateAction: 'create_new' as const, included: true },
+        { id: 'dp2', sourceDocId: 'doc_nota_dup', sourceFileName: 'cupom_supermercado.xml', name: 'Feijão 1kg', brand: '', quantity: 1, unit: 'kg', packageSize: 1, packageUnit: 'kg', unitPrice: 22, lineTotal: 22, purchaseDate: '2026-03-14', establishment: 'Supermercado Modelo', category: 'Supermercado' as const, confidence: 'alta' as const, missingFields: [], warnings: [], isPossibleDuplicate: false, duplicateAction: 'create_new' as const, included: true },
+      ],
+    })!;
+
+    const statementExpenses = [
+      {
+        id: 'exp_stmt_47',
+        sourceDocId: 'doc_extrato_dup',
+        sourceFileName: 'extrato.csv',
+        description: 'COMPRA PIX SUPERMERCADO MODELO',
+        amount: 47,
+        date: '2026-03-14',
+        movementType: 'debito' as const,
+        paymentChannel: 'PIX' as const,
+        institution: 'Banco Exemplo',
+        category: 'Supermercado' as const,
+        categoryConfidence: 'alta' as const,
+        isAiSuggestion: false,
+        needsReview: false,
+        isInternalTransfer: false,
+        isCardBillPayment: false,
+        isPossibleDuplicate: false,
+        missingFields: [],
+        included: true,
+      },
+      {
+        id: 'exp_stmt_cred_sal',
+        sourceDocId: 'doc_extrato_dup',
+        sourceFileName: 'extrato.csv',
+        description: 'CREDITO SALARIO EMPRESA TESTE',
+        amount: 5500,
+        date: '2026-03-05',
+        movementType: 'credito' as const,
+        paymentChannel: 'Transferência' as const,
+        institution: 'Banco Exemplo',
+        category: 'Outros' as const,
+        categoryConfidence: 'baixa' as const,
+        isAiSuggestion: false,
+        needsReview: false,
+        isInternalTransfer: false,
+        isCardBillPayment: false,
+        isPossibleDuplicate: false,
+        missingFields: [],
+        included: false,
+      },
+    ];
+
+    const matches = detectCrossDocumentMatches(statementExpenses, [receipt]);
+    expect(matches).toHaveLength(1);
+    expect(matches[0].resolution).toBe('merge_enrich');
+
+    const inflows = extractBankInflowsFromExpenses(statementExpenses);
+    expect(inflows).toHaveLength(1);
+    expect(inflows[0].confirmed).toBe(false); // Não soma renda antes da confirmação!
+
+    // Caso A: entrada NÃO confirmada -> 0 incomeRecordsToSave; Extrato+Nota fundidos -> 1 gasto de R$ 47,00
+    const bundleUnconfirmed = buildSmartImportAreaCommitBundle({
+      baseProfile: BASE_PROFILE,
+      mode: 'pessoal',
+      receipts: [receipt],
+      expenses: statementExpenses,
+      recurrences: [],
+      inflows,
+      crossMatches: matches,
+      documents: [
+        { id: 'doc_nota_dup', fileName: 'cupom_supermercado.xml', mimeType: 'application/xml', sizeBytes: 1500, fileHash: 'h1', documentType: 'nota_fiscal_xml', status: 'processado', processingStatus: 'concluido', extractedProductsCount: 2, extractedExpensesCount: 1, extractedSalariesCount: 0, warnings: [] },
+        { id: 'doc_extrato_dup', fileName: 'extrato.csv', mimeType: 'text/csv', sizeBytes: 900, fileHash: 'h2', documentType: 'extrato_csv', status: 'processado', processingStatus: 'concluido', extractedProductsCount: 0, extractedExpensesCount: 2, extractedSalariesCount: 0, warnings: [] },
+      ],
+      existingItems: [],
+      existingGroups: [],
+      defaultGroupsForMode: getDefaultGroupsForMode('pessoal'),
+    });
+
+    expect(bundleUnconfirmed.itemsToSave).toHaveLength(1);
+    expect(bundleUnconfirmed.itemsToSave[0].monthlySpend).toBe(47);
+    expect(bundleUnconfirmed.stats.mergedDuplicatesCount).toBe(1);
+    expect(bundleUnconfirmed.priceRecordsToSave).toHaveLength(2);
+    expect(bundleUnconfirmed.incomeRecordsToSave).toHaveLength(0);
+
+    // Caso B: usuário confirma entrada de R$ 5.500,00 -> salva em incomeHistory
+    const bundleConfirmedInflow = buildSmartImportAreaCommitBundle({
+      baseProfile: BASE_PROFILE,
+      mode: 'pessoal',
+      receipts: [receipt],
+      expenses: statementExpenses,
+      recurrences: [],
+      inflows: inflows.map((i) => ({ ...i, confirmed: true })),
+      crossMatches: matches,
+      documents: [
+        { id: 'doc_extrato_dup', fileName: 'extrato.csv', mimeType: 'text/csv', sizeBytes: 900, fileHash: 'h2', documentType: 'extrato_csv', status: 'processado', processingStatus: 'concluido', extractedProductsCount: 0, extractedExpensesCount: 2, extractedSalariesCount: 0, warnings: [] },
+      ],
+      existingItems: [],
+      existingGroups: [],
+      defaultGroupsForMode: getDefaultGroupsForMode('pessoal'),
+    });
+
+    expect(bundleConfirmedInflow.incomeRecordsToSave).toHaveLength(1);
+    expect(bundleConfirmedInflow.incomeRecordsToSave[0].nominalIncome).toBe(5500);
+    expect(bundleConfirmedInflow.stats.confirmedInflowsCount).toBe(1);
+  });
+
+  it('8. Suporta extrato .xls (HTML tabular), protege storage.rules por usuário e valida rota /painel/importacao-inteligente', () => {
+    const htmlXls = `<html><body><table>
+      <tr><th>Data</th><th>Descrição</th><th>Valor</th></tr>
+      <tr><td>10/03/2026</td><td>PIX MERCADO BOM PRECO</td><td>-125,50</td></tr>
+      <tr><td>11/03/2026</td><td>BOLETO ENERGIA ELETRICA</td><td>-210,00</td></tr>
+    </table></body></html>`;
+    const parsedXls = parseLegacyXlsBuffer(Buffer.from(htmlXls, 'utf8'));
+    expect(parsedXls.rows.length).toBe(3);
+
+    const sheet = parseSpreadsheetMatrix({
+      rows: parsedXls.rows,
+      sourceDocId: 'doc_xls_1',
+      sourceFileName: 'extrato_banco.xls',
+      fileFormat: 'excel',
+    });
+    expect(sheet.expenses).toHaveLength(2);
+    expect(sheet.expenses[0].paymentChannel).toBe('PIX');
+    expect(sheet.expenses[1].paymentChannel).toBe('Boleto');
+
+    // Rota oficial válida
+    expect(parseValidDashboardTab('/painel/importacao-inteligente')).toBe('importacao-inteligente');
+    expect(isKnownAppRoute('/painel/importacao-inteligente')).toBe(true);
+
+    // Regras privadas do Firebase Storage
+    const storageRules = fs.readFileSync(path.resolve('storage.rules'), 'utf8');
+    expect(storageRules).toContain('match /users/{userId}/importedDocuments/{docId}/{fileName}');
+    expect(storageRules).toContain('request.auth.uid == userId');
+    expect(storageRules).toContain('email_verified == true');
+    expect(storageRules).toContain('8 * 1024 * 1024');
+    expect(storageRules).toContain('allow read, write: if false');
+  });
 });
+

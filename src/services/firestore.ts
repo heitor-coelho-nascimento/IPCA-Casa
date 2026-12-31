@@ -27,7 +27,9 @@ import { BLUEPRINT_LIMITS, sanitizeFirestoreId } from '../lib/firebaseConfig';
 import { assertCanWriteData } from './demoPermissions';
 import type {
   AccountingType,
+  BasketDetailLevel,
   BasketItem,
+  ClassificationSource,
   CompoundingFrequency,
   ConsentRecord,
   ConsumptionFrequency,
@@ -36,9 +38,12 @@ import type {
   DataOrigin,
   DepositTiming,
   EfficiencyPlanB,
+  EstablishmentDivisionId,
+  EstablishmentPreferenceRecord,
   EstudanteQuestionnaireAnswers,
   ExpenseNature,
   FamilyProfile,
+  ImportedDocumentReceiptMetadata,
   ImportedDocumentRecord,
   IncomePredictability,
   IncomeRecord,
@@ -53,11 +58,16 @@ import type {
   PriceRecord,
   PrivacyRequestRecord,
   PrivacyRightType,
+  ProductStandardizationRecord,
+  ProductStandardizationSource,
   ProfileMode,
   QuestionnaireDataPayload,
   QuestionnaireItemEntry,
+  ReconciliationAuditEntry,
   RecurrenceType,
   SmartImportDocumentType,
+  SmartImportProcessingMethod,
+  SmartImportProcessingStatus,
   StrategyStatus,
   SubstitutePlanA,
   SurplusFrequency,
@@ -1108,6 +1118,126 @@ export function buildBasketItemWritePayload(
   }
   const origin = sanitizeDataOrigin(item.dataOrigin);
   if (origin) mutable.dataOrigin = origin;
+  if (item.detailLevel === 'detailed_product' || item.detailLevel === 'general_purchase') {
+    mutable.detailLevel = item.detailLevel;
+  }
+  const validDivisions: EstablishmentDivisionId[] = [
+    'supermercado_alimentacao',
+    'farmacia_saude',
+    'transporte_combustivel',
+    'moradia_utilidades',
+    'vestuario',
+    'educacao',
+    'alimentacao_fora_casa',
+    'lazer_entretenimento',
+    'outros_consumos',
+    'lazer_outros',
+    'nao_identificado',
+  ];
+  if (item.establishmentDivision && validDivisions.includes(item.establishmentDivision)) {
+    mutable.establishmentDivision = item.establishmentDivision;
+  }
+  if (typeof item.productCategory === 'string' && item.productCategory.trim()) {
+    mutable.productCategory = item.productCategory.trim().slice(0, 120);
+  }
+  if (typeof item.canonicalProductKey === 'string' && item.canonicalProductKey.trim()) {
+    mutable.canonicalProductKey = item.canonicalProductKey.trim().slice(0, 120);
+  }
+  if (typeof item.canonicalProductLabel === 'string' && item.canonicalProductLabel.trim()) {
+    mutable.canonicalProductLabel = item.canonicalProductLabel.trim().slice(0, 160);
+  }
+  if (typeof item.originalReceiptName === 'string' && item.originalReceiptName.trim()) {
+    mutable.originalReceiptName = item.originalReceiptName.trim().slice(0, 200);
+  }
+  if (typeof item.productVariant === 'string' && item.productVariant.trim()) {
+    mutable.productVariant = item.productVariant.trim().slice(0, 80);
+  }
+  if (typeof item.lastPromotionFlag === 'boolean') {
+    mutable.lastPromotionFlag = item.lastPromotionFlag;
+  }
+  if (
+    typeof item.lastDiscountAmount === 'number' &&
+    Number.isFinite(item.lastDiscountAmount) &&
+    item.lastDiscountAmount >= 0
+  ) {
+    mutable.lastDiscountAmount = nonNegativeNumber(item.lastDiscountAmount, 0);
+  }
+  if (typeof item.establishmentCnpj === 'string' && item.establishmentCnpj.trim()) {
+    mutable.establishmentCnpj = item.establishmentCnpj.trim().slice(0, 24);
+  }
+  if (
+    item.classificationConfidence === 'alta' ||
+    item.classificationConfidence === 'media' ||
+    item.classificationConfidence === 'baixa'
+  ) {
+    mutable.classificationConfidence = item.classificationConfidence;
+  }
+  const validSources: ClassificationSource[] = [
+    'user_learned',
+    'brasilapi_cnae',
+    'local_rules',
+    'ai_context',
+    'manual',
+    'unclassified',
+  ];
+  if (item.classificationSource && validSources.includes(item.classificationSource)) {
+    mutable.classificationSource = item.classificationSource;
+  }
+  if (typeof item.classificationConfirmed === 'boolean') {
+    mutable.classificationConfirmed = item.classificationConfirmed;
+  }
+  if (typeof item.externalTransactionId === 'string' && item.externalTransactionId.trim()) {
+    mutable.externalTransactionId = item.externalTransactionId.trim().slice(0, 128);
+  }
+  if (
+    typeof item.installmentCurrent === 'number' &&
+    Number.isFinite(item.installmentCurrent) &&
+    item.installmentCurrent >= 1
+  ) {
+    mutable.installmentCurrent = Math.min(240, Math.round(item.installmentCurrent));
+  }
+  if (
+    typeof item.installmentTotal === 'number' &&
+    Number.isFinite(item.installmentTotal) &&
+    item.installmentTotal >= 1
+  ) {
+    mutable.installmentTotal = Math.min(240, Math.round(item.installmentTotal));
+  }
+  if (Array.isArray(item.linkedDocumentIds) && item.linkedDocumentIds.length > 0) {
+    mutable.linkedDocumentIds = sanitizeStringArray(item.linkedDocumentIds, 10, 128);
+  }
+  if (typeof item.reconciledByDocId === 'string') {
+    mutable.reconciledByDocId = item.reconciledByDocId.trim().slice(0, 128);
+  }
+  if (item.reconciliationAudit && typeof item.reconciliationAudit === 'object') {
+    const a = item.reconciliationAudit;
+    const tier =
+      a.confidenceTier === 'muito_alta' || a.confidenceTier === 'media' || a.confidenceTier === 'baixa'
+        ? a.confidenceTier
+        : 'media';
+    const auditMap: Record<string, unknown> = {
+      reconciledAt: clampString(a.reconciledAt || new Date().toISOString(), 40),
+      reconciledByDocId: clampString(a.reconciledByDocId || 'doc', 128, 'doc'),
+      score: boundedNumber(a.score, 0, 100, 80),
+      confidenceTier: tier,
+      reason: clampString(a.reason || '', 260),
+      restorable: Boolean(a.restorable),
+    };
+    if (typeof a.replacedItemId === 'string' && a.replacedItemId.trim()) {
+      auditMap.replacedItemId = a.replacedItemId.trim().slice(0, 128);
+    }
+    if (typeof a.replacedItemName === 'string' && a.replacedItemName.trim()) {
+      auditMap.replacedItemName = a.replacedItemName.trim().slice(0, 160);
+    }
+    if (
+      typeof a.replacedMonthlySpend === 'number' &&
+      Number.isFinite(a.replacedMonthlySpend) &&
+      a.replacedMonthlySpend >= 0
+    ) {
+      auditMap.replacedMonthlySpend = nonNegativeNumber(a.replacedMonthlySpend, 0);
+    }
+    mutable.reconciliationAudit = auditMap;
+  }
   if (typeof item.notes === 'string') {
     mutable.notes = item.notes.trim().slice(0, BLUEPRINT_LIMITS.NOTES_MAX);
   }
@@ -1139,6 +1269,13 @@ export function buildPriceRecordWritePayload(
     supplierName?: string;
     packageSize?: number;
     packageUnit?: string;
+    sourceDocumentId?: string;
+    originalReceiptName?: string;
+    quantity?: number;
+    totalPaid?: number;
+    isPromotion?: boolean;
+    discountAmount?: number;
+    regularUnitPrice?: number;
     dataOrigin?: DataOrigin;
     comparabilityBroken?: boolean;
     notes?: string;
@@ -1181,6 +1318,35 @@ export function buildPriceRecordWritePayload(
   }
   if (typeof record.packageUnit === 'string') {
     mutable.packageUnit = clampString(record.packageUnit, BLUEPRINT_LIMITS.UNIT_MAX);
+  }
+  if (typeof record.sourceDocumentId === 'string' && record.sourceDocumentId.trim()) {
+    mutable.sourceDocumentId = record.sourceDocumentId.trim().slice(0, 128);
+  }
+  if (typeof record.originalReceiptName === 'string' && record.originalReceiptName.trim()) {
+    mutable.originalReceiptName = record.originalReceiptName.trim().slice(0, 200);
+  }
+  if (typeof record.quantity === 'number' && Number.isFinite(record.quantity) && record.quantity >= 0) {
+    mutable.quantity = nonNegativeNumber(record.quantity, 0);
+  }
+  if (typeof record.totalPaid === 'number' && Number.isFinite(record.totalPaid) && record.totalPaid >= 0) {
+    mutable.totalPaid = nonNegativeNumber(record.totalPaid, 0);
+  }
+  if (typeof record.isPromotion === 'boolean') {
+    mutable.isPromotion = record.isPromotion;
+  }
+  if (
+    typeof record.discountAmount === 'number' &&
+    Number.isFinite(record.discountAmount) &&
+    record.discountAmount >= 0
+  ) {
+    mutable.discountAmount = nonNegativeNumber(record.discountAmount, 0);
+  }
+  if (
+    typeof record.regularUnitPrice === 'number' &&
+    Number.isFinite(record.regularUnitPrice) &&
+    record.regularUnitPrice >= 0
+  ) {
+    mutable.regularUnitPrice = nonNegativeNumber(record.regularUnitPrice, 0);
   }
   const dataOrigin = sanitizeDataOrigin(record.dataOrigin);
   if (dataOrigin) mutable.dataOrigin = dataOrigin;
@@ -1935,6 +2101,71 @@ export class FirestoreService {
               comparabilityReason:
                 typeof raw.comparabilityReason === 'string' ? raw.comparabilityReason : undefined,
               dataOrigin: sanitizeDataOrigin(raw.dataOrigin),
+              detailLevel:
+                raw.detailLevel === 'general_purchase' || raw.detailLevel === 'detailed_product'
+                  ? (raw.detailLevel as BasketDetailLevel)
+                  : undefined,
+              establishmentDivision:
+                typeof raw.establishmentDivision === 'string'
+                  ? (raw.establishmentDivision as EstablishmentDivisionId)
+                  : undefined,
+              productCategory:
+                typeof raw.productCategory === 'string' ? raw.productCategory : undefined,
+              canonicalProductKey:
+                typeof raw.canonicalProductKey === 'string' ? raw.canonicalProductKey : undefined,
+              canonicalProductLabel:
+                typeof raw.canonicalProductLabel === 'string'
+                  ? raw.canonicalProductLabel
+                  : undefined,
+              originalReceiptName:
+                typeof raw.originalReceiptName === 'string' ? raw.originalReceiptName : undefined,
+              productVariant:
+                typeof raw.productVariant === 'string' ? raw.productVariant : undefined,
+              lastPromotionFlag:
+                typeof raw.lastPromotionFlag === 'boolean' ? raw.lastPromotionFlag : undefined,
+              lastDiscountAmount:
+                typeof raw.lastDiscountAmount === 'number' && Number.isFinite(raw.lastDiscountAmount)
+                  ? raw.lastDiscountAmount
+                  : undefined,
+              establishmentCnpj:
+                typeof raw.establishmentCnpj === 'string' ? raw.establishmentCnpj : undefined,
+              classificationConfidence:
+                raw.classificationConfidence === 'alta' ||
+                raw.classificationConfidence === 'media' ||
+                raw.classificationConfidence === 'baixa'
+                  ? raw.classificationConfidence
+                  : undefined,
+              classificationSource:
+                typeof raw.classificationSource === 'string'
+                  ? (raw.classificationSource as ClassificationSource)
+                  : undefined,
+              classificationConfirmed:
+                typeof raw.classificationConfirmed === 'boolean'
+                  ? raw.classificationConfirmed
+                  : undefined,
+              externalTransactionId:
+                typeof raw.externalTransactionId === 'string' && raw.externalTransactionId
+                  ? raw.externalTransactionId
+                  : undefined,
+              installmentCurrent:
+                typeof raw.installmentCurrent === 'number' && Number.isFinite(raw.installmentCurrent)
+                  ? raw.installmentCurrent
+                  : undefined,
+              installmentTotal:
+                typeof raw.installmentTotal === 'number' && Number.isFinite(raw.installmentTotal)
+                  ? raw.installmentTotal
+                  : undefined,
+              linkedDocumentIds: Array.isArray(raw.linkedDocumentIds)
+                ? raw.linkedDocumentIds.map((x) => String(x)).filter(Boolean)
+                : undefined,
+              reconciledByDocId:
+                typeof raw.reconciledByDocId === 'string' && raw.reconciledByDocId
+                  ? raw.reconciledByDocId
+                  : undefined,
+              reconciliationAudit:
+                raw.reconciliationAudit && typeof raw.reconciliationAudit === 'object'
+                  ? (raw.reconciliationAudit as ReconciliationAuditEntry)
+                  : undefined,
               notes: typeof raw.notes === 'string' ? raw.notes : undefined,
               active: raw.active !== false,
               isArchived: Boolean(raw.isArchived),
@@ -2081,6 +2312,17 @@ export class FirestoreService {
                 supplierName: typeof raw.supplierName === 'string' ? raw.supplierName : undefined,
                 packageSize: typeof raw.packageSize === 'number' ? raw.packageSize : undefined,
                 packageUnit: typeof raw.packageUnit === 'string' ? raw.packageUnit : undefined,
+                sourceDocumentId:
+                  typeof raw.sourceDocumentId === 'string' ? raw.sourceDocumentId : undefined,
+                originalReceiptName:
+                  typeof raw.originalReceiptName === 'string' ? raw.originalReceiptName : undefined,
+                quantity: typeof raw.quantity === 'number' ? raw.quantity : undefined,
+                totalPaid: typeof raw.totalPaid === 'number' ? raw.totalPaid : undefined,
+                isPromotion: typeof raw.isPromotion === 'boolean' ? raw.isPromotion : undefined,
+                discountAmount:
+                  typeof raw.discountAmount === 'number' ? raw.discountAmount : undefined,
+                regularUnitPrice:
+                  typeof raw.regularUnitPrice === 'number' ? raw.regularUnitPrice : undefined,
                 dataOrigin: sanitizeDataOrigin(raw.dataOrigin),
                 comparabilityBroken:
                   typeof raw.comparabilityBroken === 'boolean' ? raw.comparabilityBroken : undefined,
@@ -2436,6 +2678,8 @@ export class FirestoreService {
         strategiesSnap,
         closuresSnap,
         groupsSnap,
+        prefsSnap,
+        stdsSnap,
         profilesSnap,
       ] = await Promise.all([
         getDocs(query(collection(firestore, `users/${uid}/priceHistory`), where('userId', '==', uid))),
@@ -2444,6 +2688,12 @@ export class FirestoreService {
         getDocs(query(collection(firestore, `users/${uid}/strategies`), where('userId', '==', uid))),
         getDocs(query(collection(firestore, `users/${uid}/monthlyClosures`), where('userId', '==', uid))),
         getDocs(query(collection(firestore, `users/${uid}/consumptionGroups`), where('userId', '==', uid))),
+        getDocs(query(collection(firestore, `users/${uid}/establishmentPreferences`), where('userId', '==', uid))).catch(
+          () => ({ docs: [] as Array<{ ref: ReturnType<typeof doc> }> })
+        ),
+        getDocs(query(collection(firestore, `users/${uid}/productStandardizations`), where('userId', '==', uid))).catch(
+          () => ({ docs: [] as Array<{ ref: ReturnType<typeof doc> }> })
+        ),
         getDocs(query(collection(firestore, `users/${uid}/profiles`), where('userId', '==', uid))),
       ]);
 
@@ -2454,6 +2704,8 @@ export class FirestoreService {
       for (const d of strategiesSnap.docs) childDeleteOps.push((batch) => batch.delete(d.ref));
       for (const d of closuresSnap.docs) childDeleteOps.push((batch) => batch.delete(d.ref));
       for (const d of groupsSnap.docs) childDeleteOps.push((batch) => batch.delete(d.ref));
+      for (const d of prefsSnap.docs) childDeleteOps.push((batch) => batch.delete(d.ref));
+      for (const d of stdsSnap.docs) childDeleteOps.push((batch) => batch.delete(d.ref));
       await commitInChunks(childDeleteOps);
 
       const profileDeleteOps: Array<(batch: WriteBatch) => void> = profilesSnap.docs.map(
@@ -2555,6 +2807,7 @@ export class FirestoreService {
       const nextDate = extractIsoDatePrefix(item.currentPriceDate) || getTodayIsoDate();
       const shouldRecordPrice =
         recordInitialPrice &&
+        item.detailLevel !== 'general_purchase' &&
         nextPrice > 0 &&
         (!existingData ||
           existingData.currentPrice !== nextPrice ||
@@ -3371,6 +3624,87 @@ export class FirestoreService {
     }
   }
 
+  /**
+   * Persiste lote confirmado da área IMPORTAÇÃO INTELIGENTE sem sobrescrever flags de onboarding do perfil.
+   * Ordem estrita: consumptionGroups -> items -> priceRecords (requer itemExists) -> incomeRecords -> importedDocuments.
+   */
+  static async saveSmartImportBundle(params: {
+    userId: string;
+    profileId: string;
+    consumptionGroups?: ConsumptionGroup[];
+    items: BasketItem[];
+    priceRecords?: PriceRecord[];
+    incomeRecords?: IncomeRecord[];
+    importedDocuments?: ImportedDocumentRecord[];
+  }): Promise<void> {
+    assertCanWriteData('Salvar dados da Importação Inteligente no Firestore');
+    const { userId, profileId } = params;
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const cleanProfileId = sanitizeFirestoreId(profileId, 'prof');
+
+    if (params.consumptionGroups && params.consumptionGroups.length > 0) {
+      await Promise.all(
+        params.consumptionGroups
+          .filter((g) => g.isCustom)
+          .map((g) => this.saveConsumptionGroup(userId, g))
+      );
+    }
+
+    if (params.items.length > 0) {
+      await Promise.all(
+        params.items.map((item) =>
+          this.saveBasketItem(userId, { ...item, profileId: cleanProfileId }, false)
+        )
+      );
+    }
+
+    if (params.priceRecords && params.priceRecords.length > 0 && db) {
+      for (const pr of params.priceRecords) {
+        const priceId = sanitizeFirestoreId(pr.id, 'price');
+        const path = `users/${uid}/priceHistory/${priceId}`;
+        const ref = doc(db, path);
+        const snap = await getDoc(ref);
+        const payload = buildPriceRecordWritePayload(
+          { ...pr, id: priceId, profileId: cleanProfileId },
+          uid,
+          !snap.exists()
+        );
+        if (snap.exists()) {
+          await updateDoc(ref, payload);
+        } else {
+          await setDoc(ref, payload);
+        }
+      }
+    }
+
+    if (params.incomeRecords && params.incomeRecords.length > 0 && db) {
+      for (const rec of params.incomeRecords) {
+        const incId = sanitizeFirestoreId(rec.id, 'inc');
+        const path = `users/${uid}/incomeHistory/${incId}`;
+        const ref = doc(db, path);
+        const snap = await getDoc(ref);
+        const payload = buildIncomeRecordWritePayload(
+          { ...rec, id: incId, profileId: cleanProfileId },
+          uid,
+          !snap.exists()
+        );
+        if (snap.exists()) {
+          await updateDoc(ref, payload);
+        } else {
+          await setDoc(ref, payload);
+        }
+      }
+    }
+
+    if (params.importedDocuments && params.importedDocuments.length > 0) {
+      await Promise.all(
+        params.importedDocuments.map((docRec) =>
+          this.saveImportedDocument(userId, { ...docRec, profileId: cleanProfileId })
+        )
+      );
+    }
+  }
+
   static async saveImportedDocument(
     userId: string,
     record: ImportedDocumentRecord
@@ -3382,18 +3716,45 @@ export class FirestoreService {
     const profileId = sanitizeFirestoreId(record.profileId, 'prof');
     const path = `users/${uid}/importedDocuments/${docId}`;
 
+    const allowedDocTypes = new Set<string>([
+      'nota_fiscal_imagem',
+      'nota_fiscal_pdf',
+      'nota_fiscal_xml',
+      'extrato_ofx',
+      'extrato_csv',
+      'extrato_xls',
+      'extrato_xlsx',
+      'extrato_excel',
+      'extrato_pdf',
+      'extrato_imagem',
+      'contracheque_imagem',
+      'contracheque_pdf',
+      'contracheque_planilha',
+      'lista_produtos_csv',
+      'lista_produtos_excel',
+      'planilha_produtos_csv',
+      'planilha_produtos_xlsx',
+      'planilha_salarios_csv',
+      'planilha_salarios_xlsx',
+      'lista_produtos_texto',
+      'desconhecido',
+    ]);
+    const safeDocType = allowedDocTypes.has(record.documentType)
+      ? record.documentType
+      : 'desconhecido';
+
     const payload: Record<string, unknown> = {
       id: docId,
       userId: uid,
       profileId,
       fileName: clampString(record.fileName, BLUEPRINT_LIMITS.DOC_FILENAME_MAX, 'documento'),
       mimeType: clampString(record.mimeType, BLUEPRINT_LIMITS.DOC_MIME_MAX, 'application/octet-stream'),
-      sizeBytes: Math.max(0, Math.round(nonNegativeNumber(record.sizeBytes, 0))),
+      sizeBytes: Math.max(0, Math.min(10485760, Math.round(nonNegativeNumber(record.sizeBytes, 0)))),
       fileHash: clampString(record.fileHash, BLUEPRINT_LIMITS.DOC_HASH_MAX, 'hash'),
-      documentType: clampString(record.documentType, BLUEPRINT_LIMITS.DOC_TYPE_MAX, 'desconhecido'),
-      extractedProductsCount: Math.max(0, Math.round(nonNegativeNumber(record.extractedProductsCount, 0))),
-      extractedExpensesCount: Math.max(0, Math.round(nonNegativeNumber(record.extractedExpensesCount, 0))),
-      extractedSalariesCount: Math.max(0, Math.round(nonNegativeNumber(record.extractedSalariesCount, 0))),
+      documentType: safeDocType,
+      extractedProductsCount: Math.max(0, Math.min(2000, Math.round(nonNegativeNumber(record.extractedProductsCount, 0)))),
+      extractedExpensesCount: Math.max(0, Math.min(5000, Math.round(nonNegativeNumber(record.extractedExpensesCount, 0)))),
+      extractedSalariesCount: Math.max(0, Math.min(200, Math.round(nonNegativeNumber(record.extractedSalariesCount, 0)))),
       linkedItemIds: sanitizeStringArray(record.linkedItemIds, 200, BLUEPRINT_LIMITS.ID_MAX),
       linkedPriceIds: sanitizeStringArray(record.linkedPriceIds, 200, BLUEPRINT_LIMITS.ID_MAX),
       linkedIncomeIds: sanitizeStringArray(record.linkedIncomeIds, 50, BLUEPRINT_LIMITS.ID_MAX),
@@ -3410,6 +3771,102 @@ export class FirestoreService {
     }
     if (typeof record.documentDate === 'string' && record.documentDate.trim()) {
       payload.documentDate = clampString(record.documentDate, BLUEPRINT_LIMITS.DATE_MAX);
+    }
+    if (typeof record.periodStart === 'string' && record.periodStart.trim()) {
+      payload.periodStart = clampString(record.periodStart, BLUEPRINT_LIMITS.DATE_MAX);
+    }
+    if (typeof record.periodEnd === 'string' && record.periodEnd.trim()) {
+      payload.periodEnd = clampString(record.periodEnd, BLUEPRINT_LIMITS.DATE_MAX);
+    }
+    if (typeof record.statementBalance === 'number' && Number.isFinite(record.statementBalance)) {
+      payload.statementBalance = boundedNumber(
+        record.statementBalance,
+        MIN_FIRESTORE_SAVINGS,
+        MAX_FIRESTORE_NUMBER,
+        0
+      );
+    }
+    const allowedStatuses = new Set<string>([
+      'aguardando',
+      'processando',
+      'concluido',
+      'revisao',
+      'falha',
+    ]);
+    if (record.processingStatus && allowedStatuses.has(record.processingStatus)) {
+      payload.processingStatus = record.processingStatus;
+    }
+    const allowedMethods = new Set<string>([
+      'estruturado',
+      'pdf_texto',
+      'ocr_local',
+      'ocr_vision',
+      'ocr_ia',
+      'hibrido',
+    ]);
+    if (record.processingMethod && allowedMethods.has(record.processingMethod)) {
+      payload.processingMethod = record.processingMethod;
+    }
+    if (typeof record.aiCallsUsed === 'number' && Number.isFinite(record.aiCallsUsed) && record.aiCallsUsed >= 0) {
+      payload.aiCallsUsed = Math.min(100, Math.round(record.aiCallsUsed));
+    }
+    if (typeof record.estimatedCostBrl === 'number' && Number.isFinite(record.estimatedCostBrl) && record.estimatedCostBrl >= 0) {
+      payload.estimatedCostBrl = boundedNumber(record.estimatedCostBrl, 0, 10000, 0);
+    }
+    if (typeof record.hasTotalDivergence === 'boolean') {
+      payload.hasTotalDivergence = record.hasTotalDivergence;
+    }
+    if (typeof record.errorMessage === 'string' && record.errorMessage.trim()) {
+      payload.errorMessage = clampString(record.errorMessage, 400);
+    }
+    if (typeof record.reprocessedCount === 'number' && Number.isFinite(record.reprocessedCount) && record.reprocessedCount >= 0) {
+      payload.reprocessedCount = Math.min(100, Math.round(record.reprocessedCount));
+    }
+    if (typeof record.totalAmount === 'number' && Number.isFinite(record.totalAmount) && record.totalAmount >= 0) {
+      payload.totalAmount = nonNegativeNumber(record.totalAmount, 0);
+    }
+    if (typeof record.movementsCount === 'number' && Number.isFinite(record.movementsCount) && record.movementsCount >= 0) {
+      payload.movementsCount = Math.min(5000, Math.round(record.movementsCount));
+    }
+    if (typeof record.storagePath === 'string' && record.storagePath.trim()) {
+      payload.storagePath = clampString(record.storagePath, 400);
+    }
+    if (record.receiptMetadata) {
+      const meta: Record<string, unknown> = {
+        categoryBreakdown: (record.receiptMetadata.categoryBreakdown || []).slice(0, 20).map((b) => ({
+          category: clampString(b.category, 60, 'Outros'),
+          amount: nonNegativeNumber(b.amount, 0),
+          itemsCount: Math.max(0, Math.min(500, Math.round(nonNegativeNumber(b.itemsCount, 0)))),
+        })),
+        itemsSummary: (record.receiptMetadata.itemsSummary || []).slice(0, 60).map((it) => ({
+          name: clampString(it.name, 140, 'Item'),
+          quantity: nonNegativeNumber(it.quantity, 1),
+          unit: clampString(it.unit || 'un', 24, 'un'),
+          unitPrice: nonNegativeNumber(it.unitPrice, 0),
+          lineTotal: nonNegativeNumber(it.lineTotal, 0),
+          category: clampString(it.category, 60, 'Outros'),
+        })),
+      };
+      if (record.receiptMetadata.cnpj && record.receiptMetadata.cnpj.trim()) {
+        meta.cnpj = clampString(record.receiptMetadata.cnpj, 32);
+      }
+      if (record.receiptMetadata.purchaseDate && record.receiptMetadata.purchaseDate.trim()) {
+        meta.purchaseDate = clampString(record.receiptMetadata.purchaseDate, 32);
+      }
+      if (record.receiptMetadata.purchaseTime && record.receiptMetadata.purchaseTime.trim()) {
+        meta.purchaseTime = clampString(record.receiptMetadata.purchaseTime, 16);
+      }
+      if (
+        typeof record.receiptMetadata.discountTotal === 'number' &&
+        Number.isFinite(record.receiptMetadata.discountTotal) &&
+        record.receiptMetadata.discountTotal >= 0
+      ) {
+        meta.discountTotal = nonNegativeNumber(record.receiptMetadata.discountTotal, 0);
+      }
+      if (record.receiptMetadata.paymentMethod && record.receiptMetadata.paymentMethod.trim()) {
+        meta.paymentMethod = clampString(record.receiptMetadata.paymentMethod, 60);
+      }
+      payload.receiptMetadata = meta;
     }
 
     try {
@@ -3430,6 +3887,35 @@ export class FirestoreService {
       return snap.docs
         .map((d) => {
           const raw = d.data();
+          const rawMeta = raw.receiptMetadata && typeof raw.receiptMetadata === 'object'
+            ? (raw.receiptMetadata as Record<string, unknown>)
+            : null;
+          const receiptMetadata: ImportedDocumentReceiptMetadata | undefined = rawMeta
+            ? {
+                cnpj: typeof rawMeta.cnpj === 'string' ? rawMeta.cnpj : undefined,
+                purchaseDate: typeof rawMeta.purchaseDate === 'string' ? rawMeta.purchaseDate : undefined,
+                purchaseTime: typeof rawMeta.purchaseTime === 'string' ? rawMeta.purchaseTime : undefined,
+                discountTotal: typeof rawMeta.discountTotal === 'number' ? rawMeta.discountTotal : undefined,
+                paymentMethod: typeof rawMeta.paymentMethod === 'string' ? rawMeta.paymentMethod : undefined,
+                categoryBreakdown: Array.isArray(rawMeta.categoryBreakdown)
+                  ? rawMeta.categoryBreakdown.map((b: Record<string, unknown>) => ({
+                      category: String(b?.category || 'Outros') as NonNullable<ImportedDocumentReceiptMetadata['categoryBreakdown']>[number]['category'],
+                      amount: finiteNumber(b?.amount ?? b?.totalAmount, 0),
+                      itemsCount: finiteNumber(b?.itemsCount, 0),
+                    }))
+                  : [],
+                itemsSummary: Array.isArray(rawMeta.itemsSummary)
+                  ? rawMeta.itemsSummary.map((it: Record<string, unknown>) => ({
+                      name: String(it?.name || 'Item'),
+                      quantity: finiteNumber(it?.quantity, 1),
+                      unit: typeof it?.unit === 'string' ? it.unit : 'un',
+                      unitPrice: finiteNumber(it?.unitPrice, 0),
+                      lineTotal: finiteNumber(it?.lineTotal ?? it?.totalPrice, 0),
+                      category: typeof it?.category === 'string' ? it.category : 'Outros',
+                    }))
+                  : [],
+              }
+            : undefined;
           return {
             id: String(raw.id || d.id),
             userId: String(raw.userId || uid),
@@ -3444,6 +3930,38 @@ export class FirestoreService {
                 ? raw.establishmentOrInstitution
                 : undefined,
             documentDate: typeof raw.documentDate === 'string' ? raw.documentDate : undefined,
+            periodStart: typeof raw.periodStart === 'string' ? raw.periodStart : undefined,
+            periodEnd: typeof raw.periodEnd === 'string' ? raw.periodEnd : undefined,
+            statementBalance:
+              typeof raw.statementBalance === 'number' && Number.isFinite(raw.statementBalance)
+                ? raw.statementBalance
+                : undefined,
+            processingStatus:
+              typeof raw.processingStatus === 'string'
+                ? (raw.processingStatus as SmartImportProcessingStatus)
+                : 'concluido',
+            processingMethod:
+              typeof raw.processingMethod === 'string'
+                ? (raw.processingMethod as SmartImportProcessingMethod)
+                : undefined,
+            aiCallsUsed:
+              typeof raw.aiCallsUsed === 'number' ? finiteNumber(raw.aiCallsUsed, 0) : undefined,
+            estimatedCostBrl:
+              typeof raw.estimatedCostBrl === 'number'
+                ? finiteNumber(raw.estimatedCostBrl, 0)
+                : undefined,
+            hasTotalDivergence:
+              typeof raw.hasTotalDivergence === 'boolean' ? raw.hasTotalDivergence : undefined,
+            errorMessage: typeof raw.errorMessage === 'string' ? raw.errorMessage : undefined,
+            reprocessedCount:
+              typeof raw.reprocessedCount === 'number'
+                ? finiteNumber(raw.reprocessedCount, 0)
+                : undefined,
+            totalAmount: typeof raw.totalAmount === 'number' ? finiteNumber(raw.totalAmount, 0) : undefined,
+            movementsCount:
+              typeof raw.movementsCount === 'number' ? finiteNumber(raw.movementsCount, 0) : undefined,
+            storagePath: typeof raw.storagePath === 'string' ? raw.storagePath : undefined,
+            receiptMetadata,
             extractedProductsCount: finiteNumber(raw.extractedProductsCount, 0),
             extractedExpensesCount: finiteNumber(raw.extractedExpensesCount, 0),
             extractedSalariesCount: finiteNumber(raw.extractedSalariesCount, 0),
@@ -3510,6 +4028,234 @@ export class FirestoreService {
       await deleteDoc(docRef);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  }
+
+  static async listEstablishmentPreferences(
+    userId: string
+  ): Promise<EstablishmentPreferenceRecord[]> {
+    if (!db) return [];
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const path = `users/${uid}/establishmentPreferences`;
+    try {
+      const snap = await getDocs(
+        query(collection(db, path), where('userId', '==', uid), limit(300))
+      );
+      return snap.docs.map((d) => {
+        const raw = d.data();
+        return {
+          id: String(raw.id || d.id),
+          userId: String(raw.userId || uid),
+          matchKey: String(raw.matchKey || ''),
+          matchType: raw.matchType === 'cnpj' ? 'cnpj' : 'exact_name',
+          displayName: String(raw.displayName || ''),
+          establishmentDivision: String(
+            raw.establishmentDivision || 'lazer_outros'
+          ) as EstablishmentDivisionId,
+          confirmedByUser: Boolean(raw.confirmedByUser),
+          usageCount: typeof raw.usageCount === 'number' ? raw.usageCount : 1,
+          createdAt: timestampToIso(raw.createdAt),
+          updatedAt: timestampToIso(raw.updatedAt),
+        };
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  }
+
+  static async saveEstablishmentPreference(
+    userId: string,
+    pref: EstablishmentPreferenceRecord
+  ): Promise<void> {
+    assertCanWriteData('Salvar preferência de estabelecimento no Firestore');
+    if (!db) return;
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const prefId = sanitizeFirestoreId(pref.id, 'pref');
+    const path = `users/${uid}/establishmentPreferences/${prefId}`;
+    const ref = doc(db, path);
+
+    try {
+      const snap = await getDoc(ref);
+      const displayName = clampString(pref.displayName || pref.matchKey, 160, 'Estabelecimento');
+      const matchKey = clampString(pref.matchKey, 140, prefId);
+      const matchType: 'cnpj' | 'exact_name' = pref.matchType === 'cnpj' ? 'cnpj' : 'exact_name';
+      const usageCount = Math.max(
+        1,
+        Math.min(100000, Math.round(Number(pref.usageCount ?? 1) || 1))
+      );
+
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          displayName,
+          establishmentDivision: pref.establishmentDivision,
+          confirmedByUser: Boolean(pref.confirmedByUser),
+          usageCount,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          id: prefId,
+          userId: uid,
+          matchKey,
+          matchType,
+          displayName,
+          establishmentDivision: pref.establishmentDivision,
+          confirmedByUser: Boolean(pref.confirmedByUser),
+          usageCount,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+
+  static async deleteEstablishmentPreference(userId: string, prefId: string): Promise<void> {
+    assertCanWriteData('Excluir preferência de estabelecimento no Firestore');
+    if (!db) return;
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const cleanPrefId = sanitizeFirestoreId(prefId, 'pref');
+    const path = `users/${uid}/establishmentPreferences/${cleanPrefId}`;
+    try {
+      await deleteDoc(doc(db, path));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+
+  static async listProductStandardizations(
+    userId: string
+  ): Promise<ProductStandardizationRecord[]> {
+    if (!db) return [];
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const path = `users/${uid}/productStandardizations`;
+    try {
+      const snap = await getDocs(
+        query(collection(db, path), where('userId', '==', uid), limit(300))
+      );
+      return snap.docs.map((d) => {
+        const raw = d.data();
+        const rawSource = String(raw.source || 'user_alias');
+        const source: ProductStandardizationSource =
+          rawSource === 'user_alias' ||
+          rawSource === 'local_rules' ||
+          rawSource === 'ai_standardized'
+            ? rawSource
+            : 'user_alias';
+        return {
+          id: String(raw.id || d.id),
+          userId: String(raw.userId || uid),
+          rawPattern: String(raw.rawPattern || ''),
+          rawSample: String(raw.rawSample || ''),
+          standardizedName: String(raw.standardizedName || ''),
+          canonicalProductKey: String(raw.canonicalProductKey || ''),
+          canonicalProductLabel: String(raw.canonicalProductLabel || ''),
+          brand: typeof raw.brand === 'string' && raw.brand ? raw.brand : undefined,
+          productVariant:
+            typeof raw.productVariant === 'string' && raw.productVariant
+              ? raw.productVariant
+              : undefined,
+          establishmentDivision:
+            typeof raw.establishmentDivision === 'string'
+              ? (raw.establishmentDivision as EstablishmentDivisionId)
+              : undefined,
+          productCategory:
+            typeof raw.productCategory === 'string' && raw.productCategory
+              ? raw.productCategory
+              : undefined,
+          source,
+          usageCount: typeof raw.usageCount === 'number' ? raw.usageCount : 1,
+          createdAt: timestampToIso(raw.createdAt),
+          updatedAt: timestampToIso(raw.updatedAt),
+        };
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  }
+
+  static async saveProductStandardization(
+    userId: string,
+    record: ProductStandardizationRecord
+  ): Promise<void> {
+    assertCanWriteData('Salvar padronização de produto no Firestore');
+    if (!db) return;
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const stdId = sanitizeFirestoreId(record.id, 'pstd');
+    const path = `users/${uid}/productStandardizations/${stdId}`;
+    const ref = doc(db, path);
+
+    try {
+      const snap = await getDoc(ref);
+      const rawPattern = clampString(record.rawPattern, 160, stdId);
+      const rawSample = clampString(record.rawSample || record.standardizedName, 200, 'Produto');
+      const standardizedName = clampString(record.standardizedName, 200, 'Produto');
+      const canonicalProductKey = clampString(record.canonicalProductKey, 120, stdId);
+      const canonicalProductLabel = clampString(
+        record.canonicalProductLabel || standardizedName,
+        160,
+        standardizedName
+      );
+      const source: ProductStandardizationSource =
+        record.source === 'user_alias' ||
+        record.source === 'local_rules' ||
+        record.source === 'ai_standardized'
+          ? record.source
+          : 'user_alias';
+      const usageCount = Math.max(
+        1,
+        Math.min(100000, Math.round(Number(record.usageCount ?? 1) || 1))
+      );
+
+      const mutable: Record<string, unknown> = {
+        rawSample,
+        standardizedName,
+        canonicalProductKey,
+        canonicalProductLabel,
+        source,
+        usageCount,
+        updatedAt: serverTimestamp(),
+      };
+      if (typeof record.brand === 'string' && record.brand.trim()) {
+        mutable.brand = clampString(record.brand, 100);
+      }
+      if (typeof record.productVariant === 'string' && record.productVariant.trim()) {
+        mutable.productVariant = clampString(record.productVariant, 80);
+      }
+      if (record.establishmentDivision) {
+        mutable.establishmentDivision = record.establishmentDivision;
+      }
+      if (typeof record.productCategory === 'string' && record.productCategory.trim()) {
+        mutable.productCategory = clampString(record.productCategory, 120);
+      }
+
+      if (snap.exists()) {
+        await updateDoc(ref, mutable);
+      } else {
+        await setDoc(ref, {
+          id: stdId,
+          userId: uid,
+          rawPattern,
+          ...mutable,
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+
+  static async deleteProductStandardization(userId: string, stdId: string): Promise<void> {
+    assertCanWriteData('Excluir padronização de produto no Firestore');
+    if (!db) return;
+    const uid = sanitizeFirestoreId(userId, 'usr');
+    const cleanStdId = sanitizeFirestoreId(stdId, 'pstd');
+    const path = `users/${uid}/productStandardizations/${cleanStdId}`;
+    try {
+      await deleteDoc(doc(db, path));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
     }
   }
 
@@ -3801,6 +4547,8 @@ export class FirestoreService {
       priceHistory,
       incomeHistory,
       importedDocuments,
+      establishmentPreferences,
+      productStandardizations,
       strategies,
       monthlyClosures,
       consentRecords,
@@ -3815,6 +4563,8 @@ export class FirestoreService {
       safeDocs('priceHistory'),
       safeDocs('incomeHistory'),
       safeDocs('importedDocuments').catch(() => []),
+      safeDocs('establishmentPreferences').catch(() => []),
+      safeDocs('productStandardizations').catch(() => []),
       safeDocs('strategies'),
       safeDocs('monthlyClosures'),
       safeDocs('consentRecords'),
@@ -3846,6 +4596,10 @@ export class FirestoreService {
       priceHistory: priceHistory as unknown as PriceRecord[],
       incomeHistory: incomeHistory as unknown as IncomeRecord[],
       importedDocuments: importedDocuments as unknown as ImportedDocumentRecord[],
+      establishmentPreferences:
+        establishmentPreferences as unknown as EstablishmentPreferenceRecord[],
+      productStandardizations:
+        productStandardizations as unknown as ProductStandardizationRecord[],
       strategies: strategies as UserPrivacyExportBundle['strategies'],
       monthlyClosures: monthlyClosures as unknown as MonthlyClosure[],
       consentRecords: consentRecords as unknown as ConsentRecord[],

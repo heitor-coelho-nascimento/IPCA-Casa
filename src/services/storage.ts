@@ -8,12 +8,14 @@ import {
   BasketItem,
   ConsumptionGroup,
   EfficiencyPlanB,
+  EstablishmentPreferenceRecord,
   FamilyProfile,
   ImportedDocumentRecord,
   IncomeRecord,
   MonthlyClosure,
   OpportunityPlanC,
   PriceRecord,
+  ProductStandardizationRecord,
   ProfileMode,
   QuestionnaireDataPayload,
   SubstitutePlanA,
@@ -40,6 +42,8 @@ const STORAGE_KEYS = {
   DEMO_SEEDED_CLOSURES: 'ipca_casa_demo_seeded_closures_v1',
   QUESTIONNAIRE_DRAFT_PREFIX: 'ipca_casa_q_draft_v2_',
   IMPORTED_DOCUMENTS: 'ipca_casa_imported_documents_v1',
+  ESTABLISHMENT_PREFERENCES: 'ipca_casa_establishment_preferences_v1',
+  PRODUCT_STANDARDIZATIONS: 'ipca_casa_product_standardizations_v1',
 };
 
 export const DEFAULT_GROUPS: ConsumptionGroup[] = [
@@ -529,6 +533,58 @@ export const DEMO_BASKET_ITEMS: BasketItem[] = [
     active: true,
     createdAt: '2025-11-01',
     updatedAt: '2026-11-01',
+  },
+  {
+    id: 'item-21',
+    profileId: DEMO_PROFILE_ID,
+    name: 'COMPRA DE SUPERMERCADO — NÃO DETALHADA',
+    description: 'Exemplo de lançamento vindo de extrato bancário sem cupom fiscal anexado (Supermercado XYZ).',
+    group: 'Alimentação e bebidas',
+    subcategory: 'Compra geral de extrato',
+    classification: 'Essencial',
+    monthlySpend: 287.5,
+    oldPrice: 0,
+    currentPrice: 0,
+    oldPriceDate: '',
+    currentPriceDate: '2026-11-09',
+    unit: 'compra',
+    supplierName: 'Supermercado XYZ',
+    detailLevel: 'general_purchase',
+    establishmentDivision: 'supermercado_alimentacao',
+    classificationConfidence: 'alta',
+    classificationSource: 'local_rules',
+    classificationConfirmed: false,
+    dataOrigin: 'demonstrativo',
+    notes: 'Contabilizada no gasto total de Supermercado e Alimentação, sem inventar produtos individuais.',
+    active: true,
+    createdAt: '2026-11-09',
+    updatedAt: '2026-11-09',
+  },
+  {
+    id: 'item-22',
+    profileId: DEMO_PROFILE_ID,
+    name: 'COMPRA EM FARMÁCIA — NÃO DETALHADA',
+    description: 'Exemplo de compra registrada apenas via extrato bancário (Drogaria Modelo).',
+    group: 'Saúde e cuidados pessoais',
+    subcategory: 'Compra geral de extrato',
+    classification: 'Essencial',
+    monthlySpend: 112.4,
+    oldPrice: 0,
+    currentPrice: 0,
+    oldPriceDate: '',
+    currentPriceDate: '2026-11-06',
+    unit: 'compra',
+    supplierName: 'Drogaria Modelo',
+    detailLevel: 'general_purchase',
+    establishmentDivision: 'farmacia_saude',
+    classificationConfidence: 'alta',
+    classificationSource: 'local_rules',
+    classificationConfirmed: false,
+    dataOrigin: 'demonstrativo',
+    notes: 'Aguardando nota fiscal caso deseje acompanhar a variação de preço dos medicamentos.',
+    active: true,
+    createdAt: '2026-11-06',
+    updatedAt: '2026-11-06',
   },
 ];
 
@@ -2297,10 +2353,58 @@ export class StorageService {
         ...next,
         profileId: activeId,
         active: next.active !== false,
-        isArchived: false,
+        isArchived: Boolean(next.isArchived),
       });
     }
     safeStorage.setItem(STORAGE_KEYS.BASKET_ITEMS, JSON.stringify(Array.from(byId.values())));
+  }
+
+  static getEstablishmentPreferences(): EstablishmentPreferenceRecord[] {
+    return safeParseArray<EstablishmentPreferenceRecord>(
+      safeStorage.getItem(STORAGE_KEYS.ESTABLISHMENT_PREFERENCES)
+    );
+  }
+
+  static saveEstablishmentPreference(pref: EstablishmentPreferenceRecord): void {
+    assertCanWriteData('Salvar preferência de estabelecimento');
+    const all = this.getEstablishmentPreferences();
+    const idx = all.findIndex((p) => p.id === pref.id || (p.matchType === pref.matchType && p.matchKey === pref.matchKey));
+    if (idx >= 0) {
+      all[idx] = { ...all[idx], ...pref };
+    } else {
+      all.unshift(pref);
+    }
+    safeStorage.setItem(STORAGE_KEYS.ESTABLISHMENT_PREFERENCES, JSON.stringify(all));
+  }
+
+  static deleteEstablishmentPreference(prefId: string): void {
+    assertCanWriteData('Excluir preferência de estabelecimento');
+    const remaining = this.getEstablishmentPreferences().filter((p) => p.id !== prefId);
+    safeStorage.setItem(STORAGE_KEYS.ESTABLISHMENT_PREFERENCES, JSON.stringify(remaining));
+  }
+
+  static getProductStandardizations(): ProductStandardizationRecord[] {
+    return safeParseArray<ProductStandardizationRecord>(
+      safeStorage.getItem(STORAGE_KEYS.PRODUCT_STANDARDIZATIONS)
+    );
+  }
+
+  static saveProductStandardization(record: ProductStandardizationRecord): void {
+    assertCanWriteData('Salvar padronização de produto');
+    const all = this.getProductStandardizations();
+    const idx = all.findIndex((p) => p.id === record.id || p.rawPattern === record.rawPattern);
+    if (idx >= 0) {
+      all[idx] = { ...all[idx], ...record };
+    } else {
+      all.unshift(record);
+    }
+    safeStorage.setItem(STORAGE_KEYS.PRODUCT_STANDARDIZATIONS, JSON.stringify(all));
+  }
+
+  static deleteProductStandardization(stdId: string): void {
+    assertCanWriteData('Excluir padronização de produto');
+    const remaining = this.getProductStandardizations().filter((p) => p.id !== stdId);
+    safeStorage.setItem(STORAGE_KEYS.PRODUCT_STANDARDIZATIONS, JSON.stringify(remaining));
   }
 
   // ==========================================

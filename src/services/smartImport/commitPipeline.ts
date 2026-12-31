@@ -1,17 +1,24 @@
 import type {
+  AccountingType,
   BasketItem,
   ConsumptionGroup,
+  CrossDocumentDuplicateMatch,
   DetectedRecurrenceCandidate,
   ExtractedExpenseItem,
+  ExtractedInflowItem,
   ExtractedProductItem,
+  ExtractedReceiptTransaction,
   ExtractedSalaryEntry,
   FamilyProfile,
+  ImportedDocumentReceiptMetadata,
   ImportedDocumentRecord,
   IncomeRecord,
   IncomeRole,
   PriceRecord,
   ProcessedImportDocumentSummary,
   ProfileMode,
+  ReconciliationAuditEntry,
+  SmartImportProcessingStatus,
 } from '../../types';
 import {
   isEssentialSmartCategory,
@@ -19,6 +26,14 @@ import {
   normalizeTextKey,
   round2,
 } from './parsers';
+import {
+  buildGeneralPurchaseDisplayName,
+  buildStrictPriceComparisonKey,
+  classifyProductCategory,
+  mapSmartCategoryToEstablishmentDivision,
+  normalizeCanonicalProduct,
+  normalizeCnpjDigits,
+} from '../basketCatalog';
 
 export interface ConfirmedSmartImportBundle {
   profile: FamilyProfile;
@@ -35,6 +50,9 @@ export interface ConfirmedSmartImportBundle {
     confirmedRecurrencesCount: number;
     salaryRecordsCount: number;
     documentsRecordedCount: number;
+    consolidatedReceiptsCount?: number;
+    mergedDuplicatesCount?: number;
+    confirmedInflowsCount?: number;
   };
 }
 
@@ -181,6 +199,19 @@ export function buildConfirmedRealDataBundle(params: {
         const updatedItem: BasketItem = {
           ...existing,
           ...(prod.brand.trim() ? { brand: prod.brand.trim().slice(0, 100) } : {}),
+          ...(prod.originalReceiptName?.trim()
+            ? { originalReceiptName: prod.originalReceiptName.trim().slice(0, 180) }
+            : {}),
+          ...(prod.productVariant?.trim()
+            ? { productVariant: prod.productVariant.trim().slice(0, 80) }
+            : {}),
+          ...(prod.canonicalProductLabel?.trim()
+            ? { canonicalProductLabel: prod.canonicalProductLabel.trim().slice(0, 140) }
+            : {}),
+          ...(prod.isPromotion !== undefined ? { lastPromotionFlag: Boolean(prod.isPromotion) } : {}),
+          ...(prod.discountAmount && prod.discountAmount > 0
+            ? { lastDiscountAmount: round2(prod.discountAmount) }
+            : {}),
           ...(prod.establishment.trim()
             ? { supplierName: prod.establishment.trim().slice(0, 160) }
             : {}),
@@ -223,6 +254,16 @@ export function buildConfirmedRealDataBundle(params: {
           supplierName: prod.establishment.trim() || updatedItem.supplierName,
           packageSize: prod.packageSize ?? updatedItem.packageSize,
           packageUnit: prod.packageUnit || updatedItem.packageUnit,
+          ...(prod.sourceDocId ? { sourceDocumentId: prod.sourceDocId } : {}),
+          ...(prod.originalReceiptName?.trim()
+            ? { originalReceiptName: prod.originalReceiptName.trim().slice(0, 180) }
+            : {}),
+          ...(prod.quantity && prod.quantity > 0 ? { quantity: prod.quantity } : {}),
+          ...(prod.lineTotal && prod.lineTotal > 0 ? { totalPaid: round2(prod.lineTotal) } : {}),
+          ...(prod.isPromotion ? { isPromotion: true } : {}),
+          ...(prod.discountAmount && prod.discountAmount > 0
+            ? { discountAmount: round2(prod.discountAmount) }
+            : {}),
           source: `Importação real (${prod.sourceFileName})`,
           dataOrigin: 'usuario',
           createdAt: nowIso,
@@ -233,7 +274,15 @@ export function buildConfirmedRealDataBundle(params: {
       }
     }
 
-    const batchKey = `${normalizeTextKey(prod.name)}||${normalizeTextKey(prod.unit)}`;
+    const batchKey = buildStrictPriceComparisonKey({
+      name: prod.name,
+      canonicalProductKey: prod.canonicalProductKey,
+      productVariant: prod.productVariant,
+      brand: prod.brand,
+      packageSize: prod.packageSize,
+      packageUnit: prod.packageUnit,
+      unit: prod.unit,
+    });
     const list = newProductGroups.get(batchKey) || [];
     list.push(prod);
     newProductGroups.set(batchKey, list);
@@ -262,6 +311,16 @@ export function buildConfirmedRealDataBundle(params: {
       latest.lineTotal && latest.lineTotal > 0 ? round2(latest.lineTotal) : round2(latestUnitPrice * qty);
 
     const itemId = `item_real_${stamp}_${prodCounter}_${sanitizeIdPart(latest.name).slice(0, 18)}`;
+
+    const canonicalProd = normalizeCanonicalProduct(
+      latest.name,
+      latest.packageSize,
+      latest.packageUnit
+    );
+    const prodCategoryResolved = classifyProductCategory(
+      latest.name,
+      latest.establishmentDivision
+    );
 
     const newItem: BasketItem = {
       id: itemId,
@@ -296,6 +355,25 @@ export function buildConfirmedRealDataBundle(params: {
         ? { supplierName: latest.establishment.trim().slice(0, 160) }
         : {}),
       dataOrigin: 'usuario',
+      detailLevel: 'detailed_product',
+      establishmentDivision: latest.establishmentDivision || prodCategoryResolved.division,
+      productCategory: latest.productCategory || prodCategoryResolved.productCategory,
+      canonicalProductKey: latest.canonicalProductKey || canonicalProd.canonicalProductKey,
+      canonicalProductLabel: latest.canonicalProductLabel || canonicalProd.canonicalLabel,
+      ...(latest.originalReceiptName?.trim()
+        ? { originalReceiptName: latest.originalReceiptName.trim().slice(0, 180) }
+        : { originalReceiptName: latest.name.trim().slice(0, 180) }),
+      ...(latest.productVariant || canonicalProd.productVariant
+        ? { productVariant: (latest.productVariant || canonicalProd.productVariant).slice(0, 80) }
+        : {}),
+      ...(latest.isPromotion ? { lastPromotionFlag: true } : {}),
+      ...(latest.discountAmount && latest.discountAmount > 0
+        ? { lastDiscountAmount: round2(latest.discountAmount) }
+        : {}),
+      ...(latest.sourceDocId ? { linkedDocumentIds: [latest.sourceDocId] } : {}),
+      classificationConfidence: latest.confidence,
+      classificationSource: 'local_rules',
+      classificationConfirmed: true,
       notes: hasDistinctHistoricalDate
         ? `Histórico real construído com ${sorted.length} cotações importadas.`
         : 'Cadastrado com preço real via Central de Importação (sem preço histórico inventado).',
@@ -323,6 +401,16 @@ export function buildConfirmedRealDataBundle(params: {
         supplierName: quote.establishment.trim() || undefined,
         packageSize: quote.packageSize ?? undefined,
         packageUnit: quote.packageUnit || undefined,
+        ...(quote.sourceDocId ? { sourceDocumentId: quote.sourceDocId } : {}),
+        ...(quote.originalReceiptName?.trim()
+          ? { originalReceiptName: quote.originalReceiptName.trim().slice(0, 180) }
+          : { originalReceiptName: quote.name.trim().slice(0, 180) }),
+        ...(quote.quantity && quote.quantity > 0 ? { quantity: quote.quantity } : {}),
+        ...(quote.lineTotal && quote.lineTotal > 0 ? { totalPaid: round2(quote.lineTotal) } : {}),
+        ...(quote.isPromotion ? { isPromotion: true } : {}),
+        ...(quote.discountAmount && quote.discountAmount > 0
+          ? { discountAmount: round2(quote.discountAmount) }
+          : {}),
         source: `Importação real (${quote.sourceFileName})`,
         dataOrigin: 'usuario',
         createdAt: nowIso,
@@ -431,15 +519,18 @@ export function buildConfirmedRealDataBundle(params: {
       exp.recurrenceGroupKey && confirmedRecurrenceKeys.has(exp.recurrenceGroupKey)
     );
 
+    const resolvedExpDivision =
+      exp.establishmentDivision ||
+      mapSmartCategoryToEstablishmentDivision(exp.category, exp.description);
     const expId = `item_exp_${stamp}_${newExpensesCount}_${sanitizeIdPart(exp.description).slice(0, 18)}`;
     const expItem: BasketItem = {
       id: expId,
       profileId,
       profileMode: mode,
-      name: exp.description.trim().slice(0, 180),
+      name: buildGeneralPurchaseDisplayName(resolvedExpDivision, exp.description.trim()),
       description: exp.institution
-        ? `Despesa real importada (${exp.institution}).`
-        : 'Despesa real importada de extrato/planilha.',
+        ? `Compra geral não detalhada importada de extrato (${exp.institution}).`
+        : 'Compra geral não detalhada importada de extrato/planilha.',
       group: groupName,
       subcategory: exp.category,
       classification: isEssentialSmartCategory(exp.category) ? 'Essencial' : 'Discricionário',
@@ -455,9 +546,16 @@ export function buildConfirmedRealDataBundle(params: {
       expenseNature: isConfirmedRec ? 'Fixa' : 'Variável',
       recurrenceType: isConfirmedRec ? 'Recorrente' : 'Eventual',
       accountingType: 'Consumo',
-      ...(exp.institution ? { supplierName: exp.institution.slice(0, 160) } : {}),
+      supplierName: (exp.description.trim() || exp.institution || '').slice(0, 160) || undefined,
       dataOrigin: 'usuario',
-      notes: exp.categoryReason || `Importada de ${exp.sourceFileName}.`,
+      detailLevel: 'general_purchase',
+      establishmentDivision: resolvedExpDivision,
+      productCategory: 'Compra geral não detalhada',
+      ...(exp.establishmentCnpj ? { establishmentCnpj: normalizeCnpjDigits(exp.establishmentCnpj) } : {}),
+      classificationConfidence: exp.categoryConfidence,
+      classificationSource: exp.classificationSource || 'local_rules',
+      classificationConfirmed: Boolean(exp.classificationConfirmed),
+      notes: exp.categoryReason || `Compra geral não detalhada importada de ${exp.sourceFileName}.`,
       active: true,
       isArchived: false,
       createdAt: nowIso,
@@ -466,23 +564,6 @@ export function buildConfirmedRealDataBundle(params: {
 
     itemsToSaveMap.set(expId, expItem);
     registerDocLink(exp.sourceDocId, 'itemIds', expId);
-
-    const prId = `pr_exp_${stamp}_${priceRecordsToSave.length + 1}`;
-    priceRecordsToSave.push({
-      id: prId,
-      profileId,
-      itemId: expId,
-      itemName: expItem.name,
-      price: round2(exp.amount!),
-      referenceDate: exp.date || nowIso.slice(0, 10),
-      unit: 'lançamento',
-      supplierName: exp.institution || undefined,
-      source: `Extrato real (${exp.sourceFileName})`,
-      dataOrigin: 'usuario',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
-    registerDocLink(exp.sourceDocId, 'priceIds', prId);
   }
 
   // --------------------------------------------------------------------------
@@ -604,4 +685,894 @@ export function buildConfirmedRealDataBundle(params: {
       documentsRecordedCount: importedDocuments.length,
     },
   };
+}
+
+function resolveAccountingTypeForCategory(category: string): AccountingType {
+  if (category === 'Investimentos') return 'Aplicação financeira';
+  if (category === 'Transferências') return 'Transferência';
+  return 'Consumo';
+}
+
+function formatReceiptBreakdownSummary(receipt: ExtractedReceiptTransaction): string {
+  if (receipt.categoryBreakdown.length === 0) {
+    return receipt.items.length > 0 ? `${receipt.items.length} produto(s) identificados` : 'Transação única';
+  }
+  return receipt.categoryBreakdown
+    .slice(0, 5)
+    .map((b) => `${b.category}: R$ ${b.amount.toFixed(2).replace('.', ',')}`)
+    .join(' · ');
+}
+
+/**
+ * Pipeline dedicado da área "IMPORTAÇÃO INTELIGENTE":
+ * 1) Registra cada nota/cupom fiscal como UMA ÚNICA transação consolidada (jamais soma itens duplicados no total de gastos).
+ * 2) Atualiza automaticamente o histórico de preços (`priceHistory`) com os produtos internos da nota sem somar gasto mensal extra.
+ * 3) Concilia duplicidades entre Extrato Bancário ↔ Nota Fiscal (mantendo 1 única despesa enriquecida quando vinculadas).
+ * 4) Registra entradas/créditos bancários somente após confirmação rápida do cliente em `incomeHistory`.
+ * 5) Preserva vínculo com documento privado no Firebase Storage e metadados completos da nota para auditoria e visualização posterior.
+ */
+export function buildSmartImportAreaCommitBundle(params: {
+  baseProfile: FamilyProfile;
+  mode: ProfileMode;
+  receipts: ExtractedReceiptTransaction[];
+  expenses: ExtractedExpenseItem[];
+  recurrences: DetectedRecurrenceCandidate[];
+  inflows: ExtractedInflowItem[];
+  crossMatches: CrossDocumentDuplicateMatch[];
+  documents: ProcessedImportDocumentSummary[];
+  storagePathsByDocId?: Record<string, string>;
+  existingItems: BasketItem[];
+  existingGroups: ConsumptionGroup[];
+  defaultGroupsForMode: ConsumptionGroup[];
+}): ConfirmedSmartImportBundle {
+  const nowIso = new Date().toISOString();
+  const stamp = Date.now();
+  const profileId = params.baseProfile.id;
+  const mode = params.mode;
+
+  const existingItemsById = new Map<string, BasketItem>();
+  for (const item of params.existingItems) {
+    existingItemsById.set(item.id, item);
+  }
+
+  const groupsMap = new Map<string, ConsumptionGroup>();
+  for (const g of params.defaultGroupsForMode) {
+    groupsMap.set(g.name.toLowerCase(), { ...g, profileMode: mode });
+  }
+  for (const g of params.existingGroups) {
+    if (!g.profileMode || g.profileMode === mode) {
+      groupsMap.set(g.name.toLowerCase(), { ...g, profileMode: mode });
+    }
+  }
+
+  const ensureGroup = (groupName: string) => {
+    const key = groupName.toLowerCase();
+    if (!groupsMap.has(key)) {
+      const style = SMART_GROUP_STYLES[groupName] || { color: '#006a61', icon: 'Tag' };
+      groupsMap.set(key, {
+        id: `grp_${mode}_${sanitizeIdPart(groupName)}`,
+        name: groupName,
+        description: `Categoria estruturada a partir de documentos reais (${mode}).`,
+        color: style.color,
+        icon: style.icon,
+        profileMode: mode,
+        isCustom: true,
+        active: true,
+      });
+    }
+  };
+
+  const docLinks = new Map<
+    string,
+    { itemIds: Set<string>; priceIds: Set<string>; incomeIds: Set<string>; totalAmount: number; movementsCount: number }
+  >();
+  const ensureDocBucket = (docId: string) => {
+    let bucket = docLinks.get(docId);
+    if (!bucket) {
+      bucket = {
+        itemIds: new Set(),
+        priceIds: new Set(),
+        incomeIds: new Set(),
+        totalAmount: 0,
+        movementsCount: 0,
+      };
+      docLinks.set(docId, bucket);
+    }
+    return bucket;
+  };
+  const registerDocLink = (
+    docId: string | undefined,
+    kind: 'itemIds' | 'priceIds' | 'incomeIds',
+    recordId: string
+  ) => {
+    if (!docId) return;
+    ensureDocBucket(docId)[kind].add(recordId);
+  };
+
+  const itemsToSaveMap = new Map<string, BasketItem>();
+  const priceRecordsToSave: PriceRecord[] = [];
+  const incomeRecordsToSave: IncomeRecord[] = [];
+
+  // Mapear conciliações Extrato <-> Nota Fiscal (intra-lote + retroativa contra Compra Geral existente na Cesta)
+  const mergedReceiptByExpenseId = new Map<string, ExtractedReceiptTransaction>();
+  const matchMetaByExpenseId = new Map<string, CrossDocumentDuplicateMatch>();
+  const retroactiveGeneralByReceiptId = new Map<string, BasketItem>();
+  const matchMetaByReceiptId = new Map<string, CrossDocumentDuplicateMatch>();
+  const mergedReceiptIds = new Set<string>();
+  const skippedReceiptIds = new Set<string>();
+  let mergedDuplicatesCount = 0;
+
+  for (const match of params.crossMatches) {
+    const rec = params.receipts.find((r) => r.id === match.receiptId);
+    if (!rec) continue;
+    if (match.resolution === 'merge_enrich') {
+      if (match.isRetroactiveBasketMatch && match.existingGeneralItemId) {
+        const existingGeneral = existingItemsById.get(match.existingGeneralItemId);
+        if (existingGeneral) {
+          retroactiveGeneralByReceiptId.set(rec.id, existingGeneral);
+          matchMetaByReceiptId.set(rec.id, match);
+          mergedDuplicatesCount += 1;
+        }
+      } else {
+        mergedReceiptByExpenseId.set(match.statementExpenseId, rec);
+        matchMetaByExpenseId.set(match.statementExpenseId, match);
+        mergedReceiptIds.add(rec.id);
+        mergedDuplicatesCount += 1;
+      }
+    } else if (match.resolution === 'skip_receipt') {
+      skippedReceiptIds.add(rec.id);
+      mergedDuplicatesCount += 1;
+    }
+  }
+
+  // Helper para registrar cotações de produtos da nota no histórico de preços SEM somar gasto duplicado
+  const recordReceiptItemsPriceHistory = (
+    receipt: ExtractedReceiptTransaction,
+    anchorItemId: string
+  ) => {
+    const quoteDate = receipt.purchaseDate || nowIso.slice(0, 10);
+    for (const prod of receipt.items) {
+      if (!prod.updatePriceHistory) continue;
+      if (prod.unitPrice === null || prod.unitPrice <= 0) continue;
+
+      const unitPrice = round2(prod.unitPrice);
+      let targetItemId = anchorItemId;
+      let targetItemName = prod.name;
+
+      // Se o produto já existe na cesta do usuário, atualiza apenas o preço unitário e registra cotação (sem duplicar gasto mensal!)
+      if (prod.matchedExistingItemId) {
+        const existing =
+          itemsToSaveMap.get(prod.matchedExistingItemId) ||
+          existingItemsById.get(prod.matchedExistingItemId);
+        if (existing) {
+          const isNewerThanCurrent =
+            !existing.currentPriceDate || quoteDate >= existing.currentPriceDate;
+          const isOlderThanCurrent =
+            Boolean(existing.currentPriceDate) && quoteDate < existing.currentPriceDate;
+
+          const updatedItem: BasketItem = {
+            ...existing,
+            ...(prod.brand?.trim() ? { brand: prod.brand.trim().slice(0, 100) } : {}),
+            ...(prod.originalReceiptName?.trim()
+              ? { originalReceiptName: prod.originalReceiptName.trim().slice(0, 180) }
+              : {}),
+            ...(prod.productVariant?.trim()
+              ? { productVariant: prod.productVariant.trim().slice(0, 80) }
+              : {}),
+            ...(prod.canonicalProductLabel?.trim()
+              ? { canonicalProductLabel: prod.canonicalProductLabel.trim().slice(0, 140) }
+              : {}),
+            ...(prod.isPromotion !== undefined ? { lastPromotionFlag: Boolean(prod.isPromotion) } : {}),
+            ...(prod.discountAmount && prod.discountAmount > 0
+              ? { lastDiscountAmount: round2(prod.discountAmount) }
+              : {}),
+            ...(receipt.establishment.trim()
+              ? { supplierName: receipt.establishment.trim().slice(0, 160) }
+              : {}),
+            oldPrice: isNewerThanCurrent
+              ? existing.oldPrice > 0
+                ? existing.oldPrice
+                : existing.currentPrice
+              : isOlderThanCurrent && (existing.oldPrice <= 0 || quoteDate < existing.oldPriceDate)
+                ? unitPrice
+                : existing.oldPrice,
+            oldPriceDate: isNewerThanCurrent
+              ? existing.oldPrice > 0
+                ? existing.oldPriceDate
+                : existing.currentPriceDate
+              : isOlderThanCurrent && (existing.oldPrice <= 0 || quoteDate < existing.oldPriceDate)
+                ? quoteDate
+                : existing.oldPriceDate,
+            currentPrice: isNewerThanCurrent ? unitPrice : existing.currentPrice,
+            currentPriceDate: isNewerThanCurrent ? quoteDate : existing.currentPriceDate,
+            dataOrigin: 'usuario',
+            updatedAt: nowIso,
+          };
+          itemsToSaveMap.set(updatedItem.id, updatedItem);
+          targetItemId = updatedItem.id;
+          targetItemName = updatedItem.name;
+          registerDocLink(receipt.sourceDocId, 'itemIds', updatedItem.id);
+        }
+      }
+
+      const duplicateQuoteInBatch = priceRecordsToSave.some(
+        (existingPr) =>
+          existingPr.sourceDocumentId === receipt.sourceDocId &&
+          existingPr.itemId === targetItemId &&
+          existingPr.referenceDate === quoteDate &&
+          Math.abs(existingPr.price - unitPrice) < 0.005
+      );
+      if (duplicateQuoteInBatch) continue;
+
+      const priceId = `pr_nf_${stamp}_${priceRecordsToSave.length + 1}`;
+      priceRecordsToSave.push({
+        id: priceId,
+        profileId,
+        itemId: targetItemId,
+        itemName: targetItemName.slice(0, 180),
+        price: unitPrice,
+        referenceDate: quoteDate,
+        unit: prod.unit || 'un',
+        brand: prod.brand?.trim() || undefined,
+        supplierName: receipt.establishment.trim() || undefined,
+        packageSize: prod.packageSize ?? undefined,
+        packageUnit: prod.packageUnit || undefined,
+        sourceDocumentId: receipt.sourceDocId,
+        originalReceiptName: (prod.originalReceiptName || prod.name).slice(0, 180),
+        ...(prod.quantity && prod.quantity > 0 ? { quantity: prod.quantity } : {}),
+        ...(prod.lineTotal && prod.lineTotal > 0 ? { totalPaid: round2(prod.lineTotal) } : {}),
+        ...(prod.isPromotion || (prod.discountAmount && prod.discountAmount > 0)
+          ? { isPromotion: true }
+          : {}),
+        ...(prod.discountAmount && prod.discountAmount > 0
+          ? { discountAmount: round2(prod.discountAmount) }
+          : {}),
+        source: `Nota fiscal (${receipt.sourceFileName})`,
+        notes: `Produto da nota fiscal: ${prod.name.slice(0, 100)} (${prod.category}) — atualizado no histórico de preços sem somar gasto duplicado.`,
+        dataOrigin: 'usuario',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      registerDocLink(receipt.sourceDocId, 'priceIds', priceId);
+    }
+  };
+
+  // --------------------------------------------------------------------------
+  // 1. NOTAS FISCAIS CONSOLIDADAS (1 ÚNICA TRANSAÇÃO POR NOTA NÃO MESCLADA)
+  // --------------------------------------------------------------------------
+  let consolidatedReceiptsCount = 0;
+  const receiptByDocId = new Map<string, ExtractedReceiptTransaction>();
+
+  for (const receipt of params.receipts) {
+    receiptByDocId.set(receipt.sourceDocId, receipt);
+    if (!receipt.included || skippedReceiptIds.has(receipt.id)) continue;
+    if (mergedReceiptIds.has(receipt.id)) {
+      // Será vinculada e enriquecida na transação correspondente do extrato bancário (sem duplicar gasto!)
+      continue;
+    }
+    if (receipt.totalAmount === null || receipt.totalAmount <= 0) continue;
+
+    consolidatedReceiptsCount += 1;
+    const groupName = mapSmartCategoryToPlatformGroup(receipt.dominantCategory, mode);
+    ensureGroup(groupName);
+
+    const receiptTotal = round2(receipt.totalAmount);
+    const receiptItemId = `item_nf_${stamp}_${consolidatedReceiptsCount}_${sanitizeIdPart(receipt.establishment || receipt.sourceFileName).slice(0, 16)}`;
+    const breakdownText = formatReceiptBreakdownSummary(receipt);
+    const detailParts = [
+      receipt.cnpj ? `CNPJ ${receipt.cnpj}` : '',
+      receipt.purchaseTime ? `às ${receipt.purchaseTime}` : '',
+      receipt.paymentMethod ? `Pagamento: ${receipt.paymentMethod}` : '',
+      receipt.discountTotal && receipt.discountTotal > 0
+        ? `Desconto: R$ ${receipt.discountTotal.toFixed(2).replace('.', ',')}`
+        : '',
+    ].filter(Boolean);
+
+    const retroactiveGeneral = retroactiveGeneralByReceiptId.get(receipt.id);
+    const resolvedReceiptDivision =
+      receipt.establishmentDivision ||
+      mapSmartCategoryToEstablishmentDivision(receipt.dominantCategory, receipt.establishment);
+    const cleanReceiptCnpj = normalizeCnpjDigits(receipt.cnpj);
+
+    // Se houver compra geral anterior correspondente na cesta, arquiva-a para substituir pelo detalhamento sem somar 2x
+    if (retroactiveGeneral) {
+      itemsToSaveMap.set(retroactiveGeneral.id, {
+        ...retroactiveGeneral,
+        active: false,
+        isArchived: true,
+        reconciledByDocId: receipt.sourceDocId,
+        notes: [
+          retroactiveGeneral.notes || '',
+          `Substituída retroativamente pelo detalhamento da nota fiscal (${receipt.sourceFileName}) sem duplicar o total de gastos.`,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .slice(0, 980),
+        updatedAt: nowIso,
+      });
+    }
+
+    const retroactiveMatch = matchMetaByReceiptId.get(receipt.id);
+    const retroactiveAudit: ReconciliationAuditEntry | undefined = retroactiveGeneral
+      ? {
+          reconciledAt: nowIso,
+          reconciledByDocId: receipt.sourceDocId,
+          score: retroactiveMatch?.score ?? 85,
+          confidenceTier:
+            retroactiveMatch?.confidenceTier ||
+            ((retroactiveMatch?.score ?? 85) >= 90 ? 'muito_alta' : 'media'),
+          reason: (
+            retroactiveMatch?.reason ||
+            'Compra geral substituída retroativamente por nota fiscal detalhada.'
+          ).slice(0, 260),
+          replacedItemId: retroactiveGeneral.id,
+          replacedItemName: retroactiveGeneral.name.slice(0, 160),
+          replacedMonthlySpend: round2(retroactiveGeneral.monthlySpend),
+          restorable: true,
+        }
+      : undefined;
+    const receiptLinkedDocIds = Array.from(
+      new Set(
+        [
+          receipt.sourceDocId,
+          ...(retroactiveGeneral?.linkedDocumentIds || []),
+          retroactiveGeneral?.reconciledByDocId || '',
+        ].filter(Boolean)
+      )
+    ).slice(0, 10);
+
+    const receiptItem: BasketItem = {
+      id: receiptItemId,
+      profileId,
+      profileMode: mode,
+      name: (receipt.establishment || `Compra em nota (${receipt.sourceFileName})`).slice(0, 180),
+      description: `Nota fiscal consolidada (${receipt.items.length} item(ns): ${breakdownText}).`.slice(0, 480),
+      group: groupName,
+      subcategory: receipt.dominantCategory,
+      classification: isEssentialSmartCategory(receipt.dominantCategory) ? 'Essencial' : 'Discricionário',
+      monthlySpend: receiptTotal,
+      oldPrice: 0, // Regra absoluta: nunca inventar preço anterior
+      currentPrice: receiptTotal,
+      oldPriceDate: receipt.purchaseDate || nowIso.slice(0, 10),
+      currentPriceDate: receipt.purchaseDate || nowIso.slice(0, 10),
+      unit: 'compra',
+      quantity: 1,
+      baseQuantity: 1,
+      consumptionFrequency: 'mensal',
+      expenseNature: 'Variável',
+      recurrenceType: 'Eventual',
+      accountingType: 'Consumo',
+      ...(receipt.establishment ? { supplierName: receipt.establishment.slice(0, 160) } : {}),
+      dataOrigin: 'usuario',
+      detailLevel: 'detailed_product',
+      establishmentDivision: resolvedReceiptDivision,
+      productCategory: receipt.items.length > 0 ? 'Compra detalhada por nota fiscal' : 'Compra detalhada',
+      ...(cleanReceiptCnpj ? { establishmentCnpj: cleanReceiptCnpj } : {}),
+      classificationConfidence: receipt.classificationConfidence || receipt.confidence,
+      classificationSource: receipt.classificationSource || 'local_rules',
+      classificationConfirmed: resolvedReceiptDivision !== 'nao_identificado',
+      ...(receipt.accessKey ? { externalTransactionId: receipt.accessKey.slice(0, 128) } : {}),
+      ...(receiptLinkedDocIds.length > 0 ? { linkedDocumentIds: receiptLinkedDocIds } : {}),
+      ...(retroactiveGeneral ? { reconciledByDocId: receipt.sourceDocId } : {}),
+      ...(retroactiveAudit ? { reconciliationAudit: retroactiveAudit } : {}),
+      notes: [
+        `Transação única de nota fiscal (${receipt.sourceFileName}).`,
+        retroactiveGeneral
+          ? `Conciliada retroativamente substituindo compra geral anterior (${retroactiveGeneral.name}).`
+          : '',
+        breakdownText ? `Detalhamento: ${breakdownText}.` : '',
+        detailParts.length > 0 ? detailParts.join(' · ') : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .slice(0, 980),
+      active: true,
+      isArchived: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    itemsToSaveMap.set(receiptItemId, receiptItem);
+    registerDocLink(receipt.sourceDocId, 'itemIds', receiptItemId);
+    const docBucket = ensureDocBucket(receipt.sourceDocId);
+    docBucket.totalAmount = round2(docBucket.totalAmount + receiptTotal);
+    docBucket.movementsCount += 1;
+
+    // Atualiza histórico de preços dos produtos internos SEM adicionar gasto duplicado
+    recordReceiptItemsPriceHistory(receipt, receiptItemId);
+  }
+
+  // --------------------------------------------------------------------------
+  // 2. RECORRÊNCIAS CONFIRMADAS + DESPESAS DE EXTRATOS BANCÁRIOS
+  // --------------------------------------------------------------------------
+  const confirmedRecurrenceKeys = new Set(
+    params.recurrences.filter((r) => r.confirmed).map((r) => r.groupKey)
+  );
+  const coveredByRecurrence = new Set<string>();
+  let confirmedRecurrencesCount = 0;
+
+  for (const rec of params.recurrences) {
+    if (!rec.confirmed) continue;
+    const groupName = mapSmartCategoryToPlatformGroup(rec.category, mode);
+    ensureGroup(groupName);
+    confirmedRecurrencesCount += 1;
+
+    const linkedExps = params.expenses.filter((e) => rec.expenseIds.includes(e.id));
+    linkedExps.forEach((e) => coveredByRecurrence.add(e.id));
+
+    const sortedDates = [...rec.dates].sort();
+    const earliestDate = sortedDates[0] || nowIso.slice(0, 10);
+    const latestDate = sortedDates[sortedDates.length - 1] || nowIso.slice(0, 10);
+    const hasTwoRealPoints = rec.amounts.length >= 2 && earliestDate !== latestDate;
+
+    const recItemId = `item_rec_${stamp}_${confirmedRecurrencesCount}_${sanitizeIdPart(rec.label).slice(0, 18)}`;
+    const recItem: BasketItem = {
+      id: recItemId,
+      profileId,
+      profileMode: mode,
+      name: rec.label.slice(0, 180),
+      description: `Despesa recorrente confirmada (${rec.frequencyLabel}).`,
+      group: groupName,
+      subcategory: rec.category,
+      classification: isEssentialSmartCategory(rec.category) ? 'Essencial' : 'Discricionário',
+      monthlySpend: round2(rec.latestAmount),
+      oldPrice: hasTwoRealPoints ? round2(rec.amounts[0]) : 0,
+      currentPrice: round2(rec.latestAmount),
+      oldPriceDate: earliestDate,
+      currentPriceDate: latestDate,
+      unit: 'mês',
+      quantity: 1,
+      baseQuantity: 1,
+      consumptionFrequency: 'mensal',
+      expenseNature: 'Fixa',
+      recurrenceType: 'Recorrente',
+      accountingType: resolveAccountingTypeForCategory(rec.category),
+      ...(rec.institution ? { supplierName: rec.institution.slice(0, 160) } : {}),
+      dataOrigin: 'usuario',
+      notes: `Confirmada como recorrente com base em ${rec.occurrencesCount} lançamento(s) real(is).`,
+      active: true,
+      isArchived: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    itemsToSaveMap.set(recItemId, recItem);
+    for (const exp of linkedExps) {
+      registerDocLink(exp.sourceDocId, 'itemIds', recItemId);
+      const b = ensureDocBucket(exp.sourceDocId);
+      b.movementsCount += 1;
+      if (exp.amount && exp.amount > 0) {
+        b.totalAmount = round2(b.totalAmount + exp.amount);
+      }
+      if (exp.amount && exp.amount > 0 && exp.date) {
+        const prId = `pr_rec_${stamp}_${priceRecordsToSave.length + 1}`;
+        priceRecordsToSave.push({
+          id: prId,
+          profileId,
+          itemId: recItemId,
+          itemName: recItem.name,
+          price: round2(exp.amount),
+          referenceDate: exp.date,
+          unit: 'mês',
+          supplierName: exp.institution || undefined,
+          source: `Extrato bancário (${exp.sourceFileName})`,
+          dataOrigin: 'usuario',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        registerDocLink(exp.sourceDocId, 'priceIds', prId);
+      }
+    }
+  }
+
+  let newExpensesCount = 0;
+  const standaloneExpenses = params.expenses.filter(
+    (e) =>
+      e.included &&
+      !e.isInternalTransfer &&
+      !e.isCardBillPayment &&
+      e.movementType !== 'credito' &&
+      !coveredByRecurrence.has(e.id) &&
+      e.amount !== null &&
+      e.amount > 0
+  );
+
+  for (const exp of standaloneExpenses) {
+    newExpensesCount += 1;
+    const enrichedReceipt = mergedReceiptByExpenseId.get(exp.id);
+    const effectiveCategory = enrichedReceipt ? enrichedReceipt.dominantCategory : exp.category;
+    const groupName = mapSmartCategoryToPlatformGroup(effectiveCategory, mode);
+    ensureGroup(groupName);
+    const isConfirmedRec = Boolean(
+      exp.recurrenceGroupKey && confirmedRecurrenceKeys.has(exp.recurrenceGroupKey)
+    );
+
+    const expId = `item_exp_${stamp}_${newExpensesCount}_${sanitizeIdPart(
+      enrichedReceipt?.establishment || exp.description
+    ).slice(0, 18)}`;
+
+    const breakdownText = enrichedReceipt ? formatReceiptBreakdownSummary(enrichedReceipt) : '';
+    const expAmount = round2(exp.amount!);
+    const resolvedStandaloneDivision =
+      (enrichedReceipt?.establishmentDivision &&
+        enrichedReceipt.establishmentDivision !== 'nao_identificado'
+        ? enrichedReceipt.establishmentDivision
+        : exp.establishmentDivision) ||
+      mapSmartCategoryToEstablishmentDivision(
+        effectiveCategory,
+        enrichedReceipt?.establishment || exp.description
+      );
+    const cleanStandaloneCnpj = normalizeCnpjDigits(
+      enrichedReceipt?.cnpj || exp.establishmentCnpj
+    );
+    const standaloneEstablishment = (
+      enrichedReceipt?.establishment ||
+      exp.description.trim() ||
+      exp.institution
+    ).slice(0, 160);
+
+    const crossMatchMeta = matchMetaByExpenseId.get(exp.id);
+    const expLinkedDocIds = Array.from(
+      new Set([exp.sourceDocId, enrichedReceipt?.sourceDocId || ''].filter(Boolean))
+    ).slice(0, 10);
+    const expReconciliationAudit: ReconciliationAuditEntry | undefined = enrichedReceipt
+      ? {
+          reconciledAt: nowIso,
+          reconciledByDocId: enrichedReceipt.sourceDocId,
+          score: crossMatchMeta?.score ?? 90,
+          confidenceTier:
+            crossMatchMeta?.confidenceTier ||
+            ((crossMatchMeta?.score ?? 90) >= 90 ? 'muito_alta' : 'media'),
+          reason: (
+            crossMatchMeta?.reason ||
+            'Extrato bancário conciliado com nota fiscal correspondente sem duplicidade.'
+          ).slice(0, 260),
+          restorable: true,
+        }
+      : undefined;
+    const installmentSuffix =
+      exp.installmentCurrent && exp.installmentTotal
+        ? ` (Parcela ${exp.installmentCurrent}/${exp.installmentTotal})`
+        : '';
+
+    const expItem: BasketItem = {
+      id: expId,
+      profileId,
+      profileMode: mode,
+      name: enrichedReceipt
+        ? (enrichedReceipt.establishment || exp.description).trim().slice(0, 180)
+        : buildGeneralPurchaseDisplayName(resolvedStandaloneDivision, exp.description.trim()),
+      description: enrichedReceipt
+        ? `Extrato vinculado à nota fiscal (${enrichedReceipt.items.length} item(ns): ${breakdownText})${installmentSuffix}.`.slice(
+            0,
+            480
+          )
+        : exp.institution
+          ? `Compra geral não detalhada importada do extrato (${exp.institution}${exp.paymentChannel ? ` · ${exp.paymentChannel}` : ''})${installmentSuffix}.`
+          : `Compra geral não detalhada importada do extrato${exp.paymentChannel ? ` (${exp.paymentChannel})` : ''}${installmentSuffix}.`,
+      group: groupName,
+      subcategory: effectiveCategory,
+      classification: isEssentialSmartCategory(effectiveCategory) ? 'Essencial' : 'Discricionário',
+      monthlySpend: expAmount,
+      oldPrice: 0,
+      currentPrice: expAmount,
+      oldPriceDate: exp.date || nowIso.slice(0, 10),
+      currentPriceDate: exp.date || nowIso.slice(0, 10),
+      unit: enrichedReceipt ? 'compra' : 'lançamento',
+      quantity: 1,
+      baseQuantity: 1,
+      consumptionFrequency: 'mensal',
+      expenseNature: isConfirmedRec ? 'Fixa' : 'Variável',
+      recurrenceType: isConfirmedRec ? 'Recorrente' : 'Eventual',
+      accountingType: resolveAccountingTypeForCategory(effectiveCategory),
+      ...(standaloneEstablishment ? { supplierName: standaloneEstablishment } : {}),
+      dataOrigin: 'usuario',
+      detailLevel: enrichedReceipt ? 'detailed_product' : 'general_purchase',
+      establishmentDivision: resolvedStandaloneDivision,
+      productCategory: enrichedReceipt
+        ? 'Compra detalhada por nota fiscal'
+        : 'Compra geral não detalhada',
+      ...(cleanStandaloneCnpj ? { establishmentCnpj: cleanStandaloneCnpj } : {}),
+      classificationConfidence: enrichedReceipt
+        ? enrichedReceipt.classificationConfidence || enrichedReceipt.confidence
+        : exp.categoryConfidence,
+      classificationSource: enrichedReceipt
+        ? enrichedReceipt.classificationSource || 'local_rules'
+        : exp.classificationSource || 'local_rules',
+      classificationConfirmed: enrichedReceipt
+        ? resolvedStandaloneDivision !== 'nao_identificado'
+        : Boolean(exp.classificationConfirmed),
+      ...(exp.externalTransactionId
+        ? { externalTransactionId: exp.externalTransactionId.slice(0, 128) }
+        : enrichedReceipt?.accessKey
+          ? { externalTransactionId: enrichedReceipt.accessKey.slice(0, 128) }
+          : {}),
+      ...(typeof exp.installmentCurrent === 'number' && exp.installmentCurrent > 0
+        ? { installmentCurrent: exp.installmentCurrent }
+        : {}),
+      ...(typeof exp.installmentTotal === 'number' && exp.installmentTotal > 0
+        ? { installmentTotal: exp.installmentTotal }
+        : {}),
+      ...(expLinkedDocIds.length > 0 ? { linkedDocumentIds: expLinkedDocIds } : {}),
+      ...(enrichedReceipt ? { reconciledByDocId: enrichedReceipt.sourceDocId } : {}),
+      ...(expReconciliationAudit ? { reconciliationAudit: expReconciliationAudit } : {}),
+      notes: enrichedReceipt
+        ? `Conciliado automaticamente (Extrato + Nota ${enrichedReceipt.sourceFileName}) sem duplicidade. ${breakdownText}.`.slice(
+            0,
+            980
+          )
+        : (exp.categoryReason || `Compra geral não detalhada importada de ${exp.sourceFileName}.`).slice(0, 980),
+      active: true,
+      isArchived: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    itemsToSaveMap.set(expId, expItem);
+    registerDocLink(exp.sourceDocId, 'itemIds', expId);
+    const expBucket = ensureDocBucket(exp.sourceDocId);
+    expBucket.totalAmount = round2(expBucket.totalAmount + expAmount);
+    expBucket.movementsCount += 1;
+
+    if (enrichedReceipt) {
+      consolidatedReceiptsCount += 1;
+      registerDocLink(enrichedReceipt.sourceDocId, 'itemIds', expId);
+      const recBucket = ensureDocBucket(enrichedReceipt.sourceDocId);
+      recBucket.totalAmount = round2(recBucket.totalAmount + (enrichedReceipt.totalAmount || expAmount));
+      recBucket.movementsCount += 1;
+      // Atualiza histórico de preços dos itens internos da nota vinculada sem criar despesa duplicada
+      recordReceiptItemsPriceHistory(enrichedReceipt, expId);
+    }
+    // REGRA FUNDAMENTAL: compras gerais não detalhadas de extrato entram em GASTOS,
+    // mas NUNCA poluem o histórico individual de preços de produtos!
+  }
+
+  // --------------------------------------------------------------------------
+  // 3. ENTRADAS / RECEITAS DE EXTRATOS (SOMENTE AS CONFIRMADAS PELO CLIENTE)
+  // --------------------------------------------------------------------------
+  let confirmedInflowsCount = 0;
+  const incomeRole = getIncomeRoleForMode(mode);
+
+  for (const inf of params.inflows) {
+    if (!inf.confirmed || inf.amount === null || inf.amount <= 0) continue;
+    confirmedInflowsCount += 1;
+    const incId = `inc_imp_${stamp}_${confirmedInflowsCount}_${sanitizeIdPart(inf.description).slice(0, 16)}`;
+    const nominal = round2(inf.amount);
+    const kindLabel =
+      inf.inflowKind === 'salario'
+        ? 'Salário / Remuneração'
+        : inf.inflowKind === 'rendimento'
+          ? 'Rendimento'
+          : inf.inflowKind === 'reembolso'
+            ? 'Reembolso'
+            : inf.inflowKind === 'pix_recebido'
+              ? 'PIX recebido'
+              : 'Entrada bancária';
+
+    const record: IncomeRecord = {
+      id: incId,
+      profileId,
+      profileMode: mode,
+      referenceDate: inf.date || nowIso.slice(0, 10),
+      nominalIncome: nominal,
+      netIncome: nominal,
+      incomeType: 'liquido',
+      source: `${inf.description.trim().slice(0, 180)}${inf.institution ? ` (${inf.institution})` : ''}`,
+      incomeRole,
+      dataOrigin: 'usuario',
+      notes: `${kindLabel} confirmada via Importação Inteligente (${inf.sourceFileName}).`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    incomeRecordsToSave.push(record);
+    registerDocLink(inf.sourceDocId, 'incomeIds', incId);
+    const docBucket = ensureDocBucket(inf.sourceDocId);
+    docBucket.movementsCount += 1;
+  }
+
+  // --------------------------------------------------------------------------
+  // 4. HISTÓRICO DE DOCUMENTOS IMPORTADOS (COM METADADOS DA NOTA & STORAGE)
+  // --------------------------------------------------------------------------
+  const importedDocuments: ImportedDocumentRecord[] = params.documents
+    .filter((doc) => doc.status !== 'erro')
+    .map((doc) => {
+      const links = docLinks.get(doc.id);
+      const receipt = receiptByDocId.get(doc.id);
+      const storagePath = params.storagePathsByDocId?.[doc.id];
+
+      let receiptMetadata: ImportedDocumentReceiptMetadata | undefined;
+      if (receipt) {
+        receiptMetadata = {
+          ...(receipt.cnpj ? { cnpj: receipt.cnpj.slice(0, 24) } : {}),
+          ...(receipt.purchaseDate ? { purchaseDate: receipt.purchaseDate.slice(0, 32) } : {}),
+          ...(receipt.purchaseTime ? { purchaseTime: receipt.purchaseTime.slice(0, 10) } : {}),
+          ...(receipt.discountTotal !== null && receipt.discountTotal > 0
+            ? { discountTotal: round2(receipt.discountTotal) }
+            : {}),
+          ...(receipt.paymentMethod ? { paymentMethod: receipt.paymentMethod.slice(0, 60) } : {}),
+          ...(receipt.categoryBreakdown.length > 0
+            ? { categoryBreakdown: receipt.categoryBreakdown.slice(0, 20) }
+            : {}),
+          ...(receipt.items.length > 0
+            ? {
+                itemsSummary: receipt.items.slice(0, 60).map((it) => ({
+                  name: it.name.slice(0, 140),
+                  ...(it.quantity !== null ? { quantity: it.quantity } : {}),
+                  ...(it.unit ? { unit: it.unit.slice(0, 32) } : {}),
+                  ...(it.unitPrice !== null ? { unitPrice: round2(it.unitPrice) } : {}),
+                  ...(it.lineTotal !== null ? { lineTotal: round2(it.lineTotal) } : {}),
+                  category: it.category,
+                })),
+              }
+            : {}),
+        };
+      }
+
+      const resolvedStatus: SmartImportProcessingStatus =
+        doc.processingStatus ||
+        (doc.status === 'processado' ? 'concluido' : doc.status === 'parcial' ? 'revisao' : 'falha');
+
+      const resolvedTotal =
+        receipt?.totalAmount ??
+        doc.documentTotal ??
+        (links && links.totalAmount > 0 ? links.totalAmount : undefined);
+
+      const resolvedMovements =
+        doc.movementsCount ??
+        (links && links.movementsCount > 0
+          ? links.movementsCount
+          : doc.extractedExpensesCount + (receipt ? 1 : doc.extractedProductsCount));
+
+      return {
+        id: doc.id,
+        profileId,
+        fileName: doc.fileName.slice(0, 180),
+        mimeType: doc.mimeType.slice(0, 100),
+        sizeBytes: Math.max(0, Math.round(doc.sizeBytes)),
+        fileHash: doc.fileHash.slice(0, 128),
+        documentType: doc.documentType,
+        processingStatus: resolvedStatus,
+        ...(doc.processingMethod ? { processingMethod: doc.processingMethod } : {}),
+        ...(typeof doc.aiCallsUsed === 'number' && Number.isFinite(doc.aiCallsUsed)
+          ? { aiCallsUsed: Math.max(0, Math.round(doc.aiCallsUsed)) }
+          : {}),
+        ...(typeof doc.estimatedCostBrl === 'number' && Number.isFinite(doc.estimatedCostBrl)
+          ? { estimatedCostBrl: Math.max(0, Number(doc.estimatedCostBrl.toFixed(4))) }
+          : {}),
+        ...(doc.hasTotalDivergence ? { hasTotalDivergence: true } : {}),
+        ...(doc.errorMessage ? { errorMessage: doc.errorMessage.slice(0, 400) } : {}),
+        ...(doc.establishmentOrInstitution
+          ? { establishmentOrInstitution: doc.establishmentOrInstitution.slice(0, 160) }
+          : {}),
+        ...(doc.documentDate ? { documentDate: doc.documentDate.slice(0, 32) } : {}),
+        ...(doc.periodStart ? { periodStart: doc.periodStart.slice(0, 32) } : {}),
+        ...(doc.periodEnd ? { periodEnd: doc.periodEnd.slice(0, 32) } : {}),
+        ...(typeof doc.statementBalance === 'number' && Number.isFinite(doc.statementBalance)
+          ? { statementBalance: round2(doc.statementBalance) }
+          : {}),
+        ...(typeof resolvedTotal === 'number' && Number.isFinite(resolvedTotal) && resolvedTotal >= 0
+          ? { totalAmount: round2(resolvedTotal) }
+          : {}),
+        movementsCount: Math.max(0, Math.round(resolvedMovements)),
+        ...(storagePath ? { storagePath: storagePath.slice(0, 400) } : {}),
+        ...(receiptMetadata ? { receiptMetadata } : {}),
+        extractedProductsCount: doc.extractedProductsCount,
+        extractedExpensesCount: doc.extractedExpensesCount,
+        extractedSalariesCount: doc.extractedSalariesCount,
+        linkedItemIds: links ? Array.from(links.itemIds).slice(0, 200) : [],
+        linkedPriceIds: links ? Array.from(links.priceIds).slice(0, 200) : [],
+        linkedIncomeIds: links ? Array.from(links.incomeIds).slice(0, 50) : [],
+        importedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+    });
+
+  return {
+    profile: {
+      ...params.baseProfile,
+      updatedAt: nowIso,
+    },
+    consumptionGroups: Array.from(groupsMap.values()),
+    itemsToSave: Array.from(itemsToSaveMap.values()),
+    priceRecordsToSave,
+    incomeRecordsToSave,
+    importedDocuments,
+    stats: {
+      newProductsCount: 0,
+      updatedProductsCount: 0,
+      newPriceQuotesCount: priceRecordsToSave.length,
+      newExpensesCount,
+      confirmedRecurrencesCount,
+      salaryRecordsCount: incomeRecordsToSave.length,
+      documentsRecordedCount: importedDocuments.length,
+      consolidatedReceiptsCount,
+      mergedDuplicatesCount,
+      confirmedInflowsCount,
+    },
+  };
+}
+
+/**
+ * Desfaz uma conciliação sem destruir o histórico:
+ * - Restaura a compra geral original arquivada (se houver) como ativa na cesta;
+ * - Arquiva (ou desvincula) o item conciliado mantendo trilha de auditoria clara nas notas.
+ */
+export function buildUndoReconciliationItems(
+  reconciledItem: BasketItem,
+  archivedOriginalItem?: BasketItem | null
+): BasketItem[] {
+  const nowIso = new Date().toISOString();
+  const updated: BasketItem[] = [];
+
+  if (archivedOriginalItem) {
+    updated.push({
+      ...archivedOriginalItem,
+      active: true,
+      isArchived: false,
+      reconciledByDocId: '',
+      notes: [
+        archivedOriginalItem.notes || '',
+        `Restaurada manualmente ao desfazer conciliação em ${nowIso.slice(0, 10)}.`,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .slice(0, 980),
+      updatedAt: nowIso,
+    });
+
+    updated.push({
+      ...reconciledItem,
+      active: false,
+      isArchived: true,
+      reconciliationAudit: reconciledItem.reconciliationAudit
+        ? {
+            ...reconciledItem.reconciliationAudit,
+            restorable: false,
+            reason: `${reconciledItem.reconciliationAudit.reason} (Conciliação desfeita em ${nowIso.slice(0, 10)})`.slice(
+              0,
+              260
+            ),
+          }
+        : undefined,
+      notes: [
+        reconciledItem.notes || '',
+        `Conciliação desfeita manualmente em ${nowIso.slice(0, 10)}; compra geral original restaurada.`,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .slice(0, 980),
+      updatedAt: nowIso,
+    });
+  } else {
+    // Conciliação intra-lote (extrato + nota no mesmo lançamento): desvincula a nota mantendo o gasto como compra geral
+    updated.push({
+      ...reconciledItem,
+      detailLevel: 'general_purchase',
+      productCategory: 'Compra geral não detalhada',
+      reconciledByDocId: '',
+      linkedDocumentIds: reconciledItem.linkedDocumentIds?.slice(0, 1),
+      reconciliationAudit: reconciledItem.reconciliationAudit
+        ? {
+            ...reconciledItem.reconciliationAudit,
+            restorable: false,
+            reason: `${reconciledItem.reconciliationAudit.reason} (Vínculo desfeito em ${nowIso.slice(0, 10)})`.slice(
+              0,
+              260
+            ),
+          }
+        : undefined,
+      notes: [
+        reconciledItem.notes || '',
+        `Vínculo de conciliação desfeito manualmente em ${nowIso.slice(0, 10)}.`,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .slice(0, 980),
+      updatedAt: nowIso,
+    });
+  }
+
+  return updated;
 }

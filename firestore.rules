@@ -56,6 +56,26 @@ service cloud.firestore {
       return val in ['quase_sempre', 'as_vezes', 'raramente', 'nunca', 'sem_renda_propria', 'nao_sei'];
     }
 
+    function isValidEstablishmentDivision(val) {
+      return val in [
+        'supermercado_alimentacao',
+        'farmacia_saude',
+        'transporte_combustivel',
+        'moradia_utilidades',
+        'vestuario',
+        'educacao',
+        'alimentacao_fora_casa',
+        'lazer_entretenimento',
+        'outros_consumos',
+        'lazer_outros',
+        'nao_identificado'
+      ];
+    }
+
+    function isValidClassificationSource(val) {
+      return val in ['user_learned', 'brasilapi_cnae', 'local_rules', 'ai_context', 'manual', 'unclassified'];
+    }
+
     function isStringList(val, maxSize) {
       return val is list && val.size() <= maxSize && (val.size() == 0 || val[0] is string);
     }
@@ -332,6 +352,24 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidReconciliationAudit(audit) {
+      return audit is map &&
+        audit.keys().hasAll(['reconciledAt', 'reconciledByDocId', 'score', 'confidenceTier', 'reason', 'restorable']) &&
+        audit.keys().hasOnly([
+          'reconciledAt', 'reconciledByDocId', 'score', 'confidenceTier', 'reason',
+          'replacedItemId', 'replacedItemName', 'replacedMonthlySpend', 'restorable'
+        ]) &&
+        isBoundedString(audit.reconciledAt, 1, 40) &&
+        isBoundedString(audit.reconciledByDocId, 1, 128) &&
+        isBoundedNumber(audit.score, 0, 100) &&
+        audit.confidenceTier in ['muito_alta', 'media', 'baixa'] &&
+        isBoundedString(audit.reason, 0, 260) &&
+        (!('replacedItemId' in audit) || isBoundedString(audit.replacedItemId, 0, 128)) &&
+        (!('replacedItemName' in audit) || isBoundedString(audit.replacedItemName, 0, 160)) &&
+        (!('replacedMonthlySpend' in audit) || isNonNegativeNumber(audit.replacedMonthlySpend)) &&
+        audit.restorable is bool;
+    }
+
     function isValidBasketItem(data, userId, itemId) {
       return data.keys().hasAll([
           'id', 'userId', 'profileId', 'name', 'group', 'classification',
@@ -345,6 +383,11 @@ service cloud.firestore {
           'consumptionFrequency', 'frequencyDays', 'expenseNature', 'recurrenceType',
           'accountingType', 'supplierName', 'paidDirectly',
           'comparabilityBroken', 'comparabilityReason', 'dataOrigin',
+          'detailLevel', 'establishmentDivision', 'productCategory', 'canonicalProductKey',
+          'canonicalProductLabel', 'originalReceiptName', 'productVariant', 'lastPromotionFlag', 'lastDiscountAmount',
+          'establishmentCnpj', 'classificationConfidence', 'classificationSource',
+          'classificationConfirmed', 'externalTransactionId', 'installmentCurrent', 'installmentTotal',
+          'linkedDocumentIds', 'reconciledByDocId', 'reconciliationAudit',
           'notes', 'active', 'isArchived', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -380,6 +423,25 @@ service cloud.firestore {
         (!('comparabilityBroken' in data) || data.comparabilityBroken is bool) &&
         (!('comparabilityReason' in data) || isBoundedString(data.comparabilityReason, 0, 250)) &&
         (!('dataOrigin' in data) || isValidDataOrigin(data.dataOrigin)) &&
+        (!('detailLevel' in data) || data.detailLevel in ['detailed_product', 'general_purchase']) &&
+        (!('establishmentDivision' in data) || isValidEstablishmentDivision(data.establishmentDivision)) &&
+        (!('productCategory' in data) || isBoundedString(data.productCategory, 0, 120)) &&
+        (!('canonicalProductKey' in data) || isBoundedString(data.canonicalProductKey, 0, 120)) &&
+        (!('canonicalProductLabel' in data) || isBoundedString(data.canonicalProductLabel, 0, 160)) &&
+        (!('originalReceiptName' in data) || isBoundedString(data.originalReceiptName, 0, 200)) &&
+        (!('productVariant' in data) || isBoundedString(data.productVariant, 0, 80)) &&
+        (!('lastPromotionFlag' in data) || data.lastPromotionFlag is bool) &&
+        (!('lastDiscountAmount' in data) || isNonNegativeNumber(data.lastDiscountAmount)) &&
+        (!('establishmentCnpj' in data) || isBoundedString(data.establishmentCnpj, 0, 24)) &&
+        (!('classificationConfidence' in data) || data.classificationConfidence in ['alta', 'media', 'baixa']) &&
+        (!('classificationSource' in data) || isValidClassificationSource(data.classificationSource)) &&
+        (!('classificationConfirmed' in data) || data.classificationConfirmed is bool) &&
+        (!('externalTransactionId' in data) || isBoundedString(data.externalTransactionId, 0, 128)) &&
+        (!('installmentCurrent' in data) || (data.installmentCurrent is int && data.installmentCurrent >= 1 && data.installmentCurrent <= 240)) &&
+        (!('installmentTotal' in data) || (data.installmentTotal is int && data.installmentTotal >= 1 && data.installmentTotal <= 240)) &&
+        (!('linkedDocumentIds' in data) || isStringList(data.linkedDocumentIds, 10)) &&
+        (!('reconciledByDocId' in data) || isBoundedString(data.reconciledByDocId, 0, 128)) &&
+        (!('reconciliationAudit' in data) || isValidReconciliationAudit(data.reconciliationAudit)) &&
         (!('notes' in data) || isBoundedString(data.notes, 0, 1000)) &&
         data.active is bool &&
         data.isArchived is bool &&
@@ -391,7 +453,10 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'userId', 'itemId', 'price', 'referenceDate', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
           'id', 'userId', 'profileId', 'itemId', 'price', 'referenceDate', 'unit', 'source',
-          'origin', 'region', 'brand', 'supplierName', 'packageSize', 'packageUnit', 'dataOrigin', 'comparabilityBroken',
+          'origin', 'region', 'brand', 'supplierName', 'packageSize', 'packageUnit',
+          'sourceDocumentId', 'originalReceiptName', 'quantity', 'totalPaid',
+          'isPromotion', 'discountAmount', 'regularUnitPrice',
+          'dataOrigin', 'comparabilityBroken',
           'notes', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -410,6 +475,13 @@ service cloud.firestore {
         (!('supplierName' in data) || isBoundedString(data.supplierName, 0, 160)) &&
         (!('packageSize' in data) || isNonNegativeNumber(data.packageSize)) &&
         (!('packageUnit' in data) || isBoundedString(data.packageUnit, 0, 40)) &&
+        (!('sourceDocumentId' in data) || isBoundedString(data.sourceDocumentId, 0, 128)) &&
+        (!('originalReceiptName' in data) || isBoundedString(data.originalReceiptName, 0, 200)) &&
+        (!('quantity' in data) || isNonNegativeNumber(data.quantity)) &&
+        (!('totalPaid' in data) || isNonNegativeNumber(data.totalPaid)) &&
+        (!('isPromotion' in data) || data.isPromotion is bool) &&
+        (!('discountAmount' in data) || isNonNegativeNumber(data.discountAmount)) &&
+        (!('regularUnitPrice' in data) || isNonNegativeNumber(data.regularUnitPrice)) &&
         (!('dataOrigin' in data) || isValidDataOrigin(data.dataOrigin)) &&
         (!('comparabilityBroken' in data) || data.comparabilityBroken is bool) &&
         (!('notes' in data) || isBoundedString(data.notes, 0, 500)) &&
@@ -680,6 +752,29 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidImportedDocumentReceiptMetadata(meta) {
+      return meta is map &&
+        meta.keys().hasOnly([
+          'cnpj', 'purchaseDate', 'purchaseTime', 'discountTotal',
+          'paymentMethod', 'categoryBreakdown', 'itemsSummary'
+        ]) &&
+        (!('cnpj' in meta) || isBoundedString(meta.cnpj, 0, 32)) &&
+        (!('purchaseDate' in meta) || isBoundedString(meta.purchaseDate, 0, 32)) &&
+        (!('purchaseTime' in meta) || isBoundedString(meta.purchaseTime, 0, 16)) &&
+        (!('discountTotal' in meta) || isNonNegativeNumber(meta.discountTotal)) &&
+        (!('paymentMethod' in meta) || isBoundedString(meta.paymentMethod, 0, 60)) &&
+        (!('categoryBreakdown' in meta) || (
+          meta.categoryBreakdown is list &&
+          meta.categoryBreakdown.size() <= 20 &&
+          (meta.categoryBreakdown.size() == 0 || meta.categoryBreakdown[0] is map)
+        )) &&
+        (!('itemsSummary' in meta) || (
+          meta.itemsSummary is list &&
+          meta.itemsSummary.size() <= 60 &&
+          (meta.itemsSummary.size() == 0 || meta.itemsSummary[0] is map)
+        ));
+    }
+
     function isValidImportedDocument(data, userId, docId) {
       return data.keys().hasAll([
           'id', 'userId', 'profileId', 'fileName', 'mimeType', 'sizeBytes', 'fileHash',
@@ -688,7 +783,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'userId', 'profileId', 'fileName', 'mimeType', 'sizeBytes', 'fileHash',
-          'documentType', 'establishmentOrInstitution', 'documentDate',
+          'documentType', 'establishmentOrInstitution', 'documentDate', 'periodStart', 'periodEnd', 'statementBalance',
+          'processingStatus', 'processingMethod', 'aiCallsUsed', 'estimatedCostBrl', 'hasTotalDivergence', 'errorMessage', 'reprocessedCount',
+          'totalAmount', 'movementsCount', 'storagePath', 'receiptMetadata',
           'extractedProductsCount', 'extractedExpensesCount', 'extractedSalariesCount',
           'linkedItemIds', 'linkedPriceIds', 'linkedIncomeIds', 'importedAt', 'createdAt', 'updatedAt'
         ]) &&
@@ -706,14 +803,33 @@ service cloud.firestore {
         isBoundedString(data.fileHash, 1, 128) &&
         data.documentType in [
           'nota_fiscal_imagem', 'nota_fiscal_pdf', 'nota_fiscal_xml',
-          'extrato_ofx', 'extrato_csv', 'extrato_xlsx', 'extrato_pdf',
-          'contracheque_imagem', 'contracheque_pdf',
+          'extrato_ofx', 'extrato_csv', 'extrato_xls', 'extrato_xlsx', 'extrato_excel',
+          'extrato_pdf', 'extrato_imagem',
+          'contracheque_imagem', 'contracheque_pdf', 'contracheque_planilha',
+          'lista_produtos_csv', 'lista_produtos_excel',
           'planilha_produtos_csv', 'planilha_produtos_xlsx',
           'planilha_salarios_csv', 'planilha_salarios_xlsx',
           'lista_produtos_texto', 'desconhecido'
         ] &&
         (!('establishmentOrInstitution' in data) || isBoundedString(data.establishmentOrInstitution, 0, 160)) &&
         (!('documentDate' in data) || isBoundedString(data.documentDate, 0, 32)) &&
+        (!('periodStart' in data) || isBoundedString(data.periodStart, 0, 32)) &&
+        (!('periodEnd' in data) || isBoundedString(data.periodEnd, 0, 32)) &&
+        (!('statementBalance' in data) || isBoundedNumber(data.statementBalance, -1000000000, 10000000000)) &&
+        (!('processingStatus' in data) || data.processingStatus in ['aguardando', 'processando', 'concluido', 'revisao', 'falha']) &&
+        (!('processingMethod' in data) || data.processingMethod in ['estruturado', 'pdf_texto', 'ocr_local', 'ocr_vision', 'ocr_ia', 'hibrido']) &&
+        (!('aiCallsUsed' in data) || (data.aiCallsUsed is int && data.aiCallsUsed >= 0 && data.aiCallsUsed <= 100)) &&
+        (!('estimatedCostBrl' in data) || isBoundedNumber(data.estimatedCostBrl, 0, 10000)) &&
+        (!('hasTotalDivergence' in data) || data.hasTotalDivergence is bool) &&
+        (!('errorMessage' in data) || isBoundedString(data.errorMessage, 0, 400)) &&
+        (!('reprocessedCount' in data) || (data.reprocessedCount is int && data.reprocessedCount >= 0 && data.reprocessedCount <= 100)) &&
+        (!('totalAmount' in data) || isNonNegativeNumber(data.totalAmount)) &&
+        (!('movementsCount' in data) || (data.movementsCount is int && data.movementsCount >= 0 && data.movementsCount <= 5000)) &&
+        (!('storagePath' in data) || (
+          isBoundedString(data.storagePath, 1, 400) &&
+          data.storagePath.matches('^users/' + userId + '/importedDocuments/[a-zA-Z0-9_-]+/[^/]+$')
+        )) &&
+        (!('receiptMetadata' in data) || isValidImportedDocumentReceiptMetadata(data.receiptMetadata)) &&
         data.extractedProductsCount is int &&
         data.extractedProductsCount >= 0 &&
         data.extractedProductsCount <= 2000 &&
@@ -727,6 +843,59 @@ service cloud.firestore {
         isStringList(data.linkedPriceIds, 200) &&
         isStringList(data.linkedIncomeIds, 50) &&
         isBoundedString(data.importedAt, 1, 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEstablishmentPreference(data, userId, prefId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'matchKey', 'matchType', 'displayName',
+          'establishmentDivision', 'confirmedByUser', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'matchKey', 'matchType', 'displayName',
+          'establishmentDivision', 'confirmedByUser', 'usageCount', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == prefId &&
+        data.userId == request.auth.uid &&
+        data.userId == userId &&
+        isBoundedString(data.matchKey, 1, 140) &&
+        data.matchType in ['cnpj', 'exact_name'] &&
+        isBoundedString(data.displayName, 1, 160) &&
+        isValidEstablishmentDivision(data.establishmentDivision) &&
+        data.confirmedByUser is bool &&
+        (!('usageCount' in data) || (data.usageCount is int && data.usageCount >= 0 && data.usageCount <= 100000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProductStandardization(data, userId, stdId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'rawPattern', 'rawSample', 'standardizedName',
+          'canonicalProductKey', 'canonicalProductLabel', 'source', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'rawPattern', 'rawSample', 'standardizedName',
+          'canonicalProductKey', 'canonicalProductLabel', 'brand', 'productVariant',
+          'establishmentDivision', 'productCategory', 'source', 'usageCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == stdId &&
+        data.userId == request.auth.uid &&
+        data.userId == userId &&
+        isBoundedString(data.rawPattern, 1, 160) &&
+        isBoundedString(data.rawSample, 1, 200) &&
+        isBoundedString(data.standardizedName, 1, 200) &&
+        isBoundedString(data.canonicalProductKey, 1, 120) &&
+        isBoundedString(data.canonicalProductLabel, 1, 160) &&
+        (!('brand' in data) || isBoundedString(data.brand, 0, 100)) &&
+        (!('productVariant' in data) || isBoundedString(data.productVariant, 0, 80)) &&
+        (!('establishmentDivision' in data) || isValidEstablishmentDivision(data.establishmentDivision)) &&
+        (!('productCategory' in data) || isBoundedString(data.productCategory, 0, 120)) &&
+        data.source in ['user_alias', 'local_rules', 'ai_standardized'] &&
+        (!('usageCount' in data) || (data.usageCount is int && data.usageCount >= 0 && data.usageCount <= 100000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -829,6 +998,11 @@ service cloud.firestore {
             'consumptionFrequency', 'frequencyDays', 'expenseNature', 'recurrenceType',
             'accountingType', 'supplierName', 'paidDirectly',
             'comparabilityBroken', 'comparabilityReason', 'dataOrigin',
+            'detailLevel', 'establishmentDivision', 'productCategory', 'canonicalProductKey',
+            'canonicalProductLabel', 'originalReceiptName', 'productVariant', 'lastPromotionFlag', 'lastDiscountAmount',
+            'establishmentCnpj', 'classificationConfidence', 'classificationSource',
+            'classificationConfirmed', 'externalTransactionId', 'installmentCurrent', 'installmentTotal',
+            'linkedDocumentIds', 'reconciledByDocId', 'reconciliationAudit',
             'notes', 'active', 'isArchived', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(itemId) && userExists(userId);
@@ -856,7 +1030,9 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'price', 'referenceDate', 'unit', 'source', 'origin', 'region', 'brand', 'supplierName',
-            'packageSize', 'packageUnit', 'dataOrigin', 'comparabilityBroken', 'notes', 'updatedAt'
+            'packageSize', 'packageUnit', 'sourceDocumentId', 'originalReceiptName',
+            'quantity', 'totalPaid', 'isPromotion', 'discountAmount', 'regularUnitPrice',
+            'dataOrigin', 'comparabilityBroken', 'notes', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(priceId) && userExists(userId);
       }
@@ -1052,6 +1228,59 @@ service cloud.firestore {
           profileExists(userId, incoming().profileId);
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(docId) && userExists(userId);
+      }
+
+      // User-Learned Establishment Classification Preferences (exact CNPJ or exact normalized name)
+      match /establishmentPreferences/{prefId} {
+        allow get: if isOwner(userId) && isValidId(prefId) && userExists(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(prefId) &&
+          isValidEstablishmentPreference(incoming(), userId, prefId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          userExists(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(prefId) &&
+          userExists(userId) &&
+          isValidEstablishmentPreference(incoming(), userId, prefId) &&
+          incoming().id == existing().id &&
+          incoming().userId == existing().userId &&
+          incoming().matchKey == existing().matchKey &&
+          incoming().matchType == existing().matchType &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'establishmentDivision', 'confirmedByUser', 'usageCount', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(prefId) && userExists(userId);
+      }
+
+      // User-Learned Product Standardizations (private per authenticated user)
+      match /productStandardizations/{stdId} {
+        allow get: if isOwner(userId) && isValidId(stdId) && userExists(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(stdId) &&
+          isValidProductStandardization(incoming(), userId, stdId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          userExists(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(stdId) &&
+          userExists(userId) &&
+          isValidProductStandardization(incoming(), userId, stdId) &&
+          incoming().id == existing().id &&
+          incoming().userId == existing().userId &&
+          incoming().rawPattern == existing().rawPattern &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'rawSample', 'standardizedName', 'canonicalProductKey', 'canonicalProductLabel',
+            'brand', 'productVariant', 'establishmentDivision', 'productCategory',
+            'source', 'usageCount', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(stdId) && userExists(userId);
       }
 
       // Billing Subscription (Written exclusively by Backend Admin SDK, Owner read-only)

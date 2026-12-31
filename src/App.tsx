@@ -18,17 +18,33 @@ import {
   BillingSnapshot,
   ConsumptionGroup,
   EfficiencyPlanB,
+  EstablishmentDivisionId,
+  EstablishmentPreferenceRecord,
   FamilyProfile,
   ImportedDocumentRecord,
   IncomeRecord,
   MonthlyClosure,
   OpportunityPlanC,
   PriceRecord,
+  ProductStandardizationRecord,
   ProfileMode,
+  SmartImportJobSnapshot,
   SubstitutePlanA,
   ToastNotification,
   UserAccount,
 } from './types';
+import {
+  buildEstablishmentPreferenceId,
+  buildGeneralPurchaseDisplayName,
+  buildProductStandardizationId,
+  getDivisionDefinition,
+  normalizeCanonicalProduct,
+  normalizeCnpjDigits,
+  normalizeExactEstablishmentKey,
+  normalizeRawProductPattern,
+  resolveBasketItemDetailLevel,
+  resolveBasketItemDivision,
+} from './services/basketCatalog';
 import { StorageService, getDefaultGroupsForMode } from './services/storage';
 import { AuthService, LegacyLocalBundle, LegacyMigrationService } from './services/auth';
 import { processBasketEconomics } from './services/economics';
@@ -153,6 +169,9 @@ const PocketImpactView = lazy(() =>
 );
 const PixVsCardView = lazy(() =>
   import('./views/PixVsCardView').then((m) => ({ default: m.PixVsCardView }))
+);
+const SmartImportView = lazy(() =>
+  import('./views/SmartImportView').then((m) => ({ default: m.SmartImportView }))
 );
 const OfficialIPCAView = lazy(() =>
   import('./views/OfficialIPCAView').then((m) => ({ default: m.OfficialIPCAView }))
@@ -325,6 +344,18 @@ export default function App() {
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
   const [isOnboardingEditMode, setIsOnboardingEditMode] = useState(false);
   const [importedDocuments, setImportedDocuments] = useState<ImportedDocumentRecord[]>([]);
+  const [establishmentPreferences, setEstablishmentPreferences] = useState<
+    EstablishmentPreferenceRecord[]
+  >([]);
+  const [productStandardizations, setProductStandardizations] = useState<
+    ProductStandardizationRecord[]
+  >([]);
+  const [activeSmartImportJob, setActiveSmartImportJob] = useState<SmartImportJobSnapshot | null>(
+    null
+  );
+  const [activeSmartImportFiles, setActiveSmartImportFiles] = useState<File[]>([]);
+  const [smartImportJobError, setSmartImportJobError] = useState<string | null>(null);
+  const smartImportNotifiedJobRef = useRef<string | null>(null);
   const autoPromptedOnboardingRef = useRef<Set<string>>(new Set());
   const [isConfirmEmptyOpen, setIsConfirmEmptyOpen] = useState(false);
 
@@ -415,6 +446,9 @@ export default function App() {
       setIsImportExportOpen(false);
       setIsConfirmEmptyOpen(false);
       setIsOnboardingOpen(false);
+      setActiveSmartImportJob(null);
+      setActiveSmartImportFiles([]);
+      setSmartImportJobError(null);
     }
     return () => {
       setRuntimeDemoLock(false);
@@ -649,6 +683,9 @@ export default function App() {
             setCloudProfilesReady(false);
             setCloudItemsReady(false);
             setCloudIncomeReady(false);
+            setActiveSmartImportJob(null);
+            setActiveSmartImportFiles([]);
+            setSmartImportJobError(null);
             setCurrentUser(null);
             setPendingVerificationEmail(null);
             setIsAuthInitializing(false);
@@ -1874,13 +1911,13 @@ export default function App() {
     handleSelectDashboardTab,
   ]);
 
-  // Carrega metadados de documentos importados quando a Central abre ou conta muda
+  // Carrega metadados de documentos importados quando a Central ou Importação Inteligente abre
   useEffect(() => {
     if (isDemo) {
       setImportedDocuments([]);
       return;
     }
-    if (!isOnboardingOpen) return;
+    if (!isOnboardingOpen && activeTab !== 'importacao-inteligente') return;
     let cancelled = false;
     if (isFirebaseMode && firebaseUid) {
       void import('./services/firestore')
@@ -1897,13 +1934,170 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isDemo, isOnboardingOpen, isFirebaseMode, firebaseUid, activeProfile.id]);
+  }, [isDemo, isOnboardingOpen, activeTab, isFirebaseMode, firebaseUid, activeProfile.id]);
 
-  // Exclusão controlada de documento importado pelo usuário
+  // Carrega preferências aprendidas de classificação de estabelecimentos e padronizações de produtos (privadas por usuário)
+  useEffect(() => {
+    if (isDemo) {
+      setEstablishmentPreferences([]);
+      setProductStandardizations([]);
+      return;
+    }
+    let cancelled = false;
+    if (isFirebaseMode && firebaseUid) {
+      void import('./services/firestore')
+        .then(({ FirestoreService }) =>
+          Promise.all([
+            FirestoreService.listEstablishmentPreferences(firebaseUid).catch(() => []),
+            FirestoreService.listProductStandardizations(firebaseUid).catch(() => []),
+          ])
+        )
+        .then(([prefs, stds]) => {
+          if (!cancelled) {
+            setEstablishmentPreferences(prefs);
+            setProductStandardizations(stds);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setEstablishmentPreferences([]);
+            setProductStandardizations([]);
+          }
+        });
+    } else {
+      setEstablishmentPreferences(StorageService.getEstablishmentPreferences());
+      setProductStandardizations(StorageService.getProductStandardizations());
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemo, isFirebaseMode, firebaseUid, activeProfile.id]);
+
+  // Confirmação / correção pelo usuário da divisão de um estabelecimento (escopo estrito por CNPJ ou nome exato)
+  const handleConfirmEstablishmentClassification = useCallback(
+    async (
+      item: BasketItem,
+      nextDivision: EstablishmentDivisionId,
+      applyToSameEstablishment = true
+    ) => {
+      if (guardDemoReadOnly('Confirmar ou corrigir classificação de estabelecimento')) return;
+      const nowIso = new Date().toISOString();
+      const divDef = getDivisionDefinition(nextDivision);
+      const rawEstablishment = (item.supplierName || item.name || '').trim();
+      const cleanCnpj = normalizeCnpjDigits(item.establishmentCnpj);
+      const exactNameKey = normalizeExactEstablishmentKey(rawEstablishment);
+
+      const matchType: 'cnpj' | 'exact_name' | null = cleanCnpj
+        ? 'cnpj'
+        : exactNameKey.length >= 3
+        ? 'exact_name'
+        : null;
+      const matchKey = cleanCnpj || exactNameKey;
+
+      let savedPref: EstablishmentPreferenceRecord | null = null;
+      if (matchType && matchKey) {
+        const prefId = buildEstablishmentPreferenceId(matchType, matchKey);
+        const existingPref = establishmentPreferences.find((p) => p.id === prefId);
+        savedPref = {
+          id: prefId,
+          userId: firebaseUid || undefined,
+          matchKey,
+          matchType,
+          displayName: rawEstablishment.slice(0, 160) || divDef.label,
+          establishmentDivision: nextDivision,
+          confirmedByUser: true,
+          usageCount: (existingPref?.usageCount || 0) + 1,
+          createdAt: existingPref?.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+      }
+
+      const updateItemForDivision = (target: BasketItem): BasketItem => {
+        const isGeneral = resolveBasketItemDetailLevel(target) === 'general_purchase';
+        return {
+          ...target,
+          name: isGeneral ? buildGeneralPurchaseDisplayName(nextDivision) : target.name,
+          group: divDef.defaultIbgeGroup,
+          establishmentDivision: nextDivision,
+          classificationConfirmed: true,
+          classificationSource: 'user_learned',
+          classificationConfidence: 'alta',
+          updatedAt: nowIso,
+        };
+      };
+
+      const itemsToUpdate: BasketItem[] = [updateItemForDivision(item)];
+      if (applyToSameEstablishment && matchType && matchKey) {
+        for (const candidate of items) {
+          if (candidate.id === item.id || !candidate.active || candidate.isArchived) continue;
+          if (resolveBasketItemDetailLevel(candidate) !== 'general_purchase') continue;
+          const candCnpj = normalizeCnpjDigits(candidate.establishmentCnpj);
+          const candNameKey = normalizeExactEstablishmentKey(
+            candidate.supplierName || candidate.name
+          );
+          const isExactMatch =
+            (matchType === 'cnpj' && candCnpj !== '' && candCnpj === matchKey) ||
+            (matchType === 'exact_name' && candNameKey !== '' && candNameKey === matchKey);
+          if (isExactMatch) {
+            itemsToUpdate.push(updateItemForDivision(candidate));
+          }
+        }
+      }
+
+      if (isFirebaseMode && firebaseUid) {
+        const { FirestoreService } = await import('./services/firestore');
+        if (savedPref) {
+          await FirestoreService.saveEstablishmentPreference(firebaseUid, savedPref);
+        }
+        await Promise.all(
+          itemsToUpdate.map((updated) =>
+            FirestoreService.saveBasketItem(firebaseUid, updated, false)
+          )
+        );
+      } else {
+        if (savedPref) {
+          StorageService.saveEstablishmentPreference(savedPref);
+        }
+        StorageService.upsertItemsLocal(itemsToUpdate, activeProfile.id);
+        hydrateLocalState(activeProfile.id);
+      }
+
+      if (savedPref) {
+        setEstablishmentPreferences((prev) => {
+          const rest = prev.filter((p) => p.id !== savedPref!.id);
+          return [savedPref!, ...rest];
+        });
+      }
+
+      addToast(
+        'success',
+        itemsToUpdate.length > 1
+          ? `Classificação confirmada em "${divDef.label}" para ${itemsToUpdate.length} compras deste estabelecimento e memorizada para futuras importações.`
+          : `Classificação confirmada em "${divDef.label}"${savedPref ? ' e memorizada para futuras importações deste estabelecimento.' : '.'}`
+      );
+    },
+    [
+      guardDemoReadOnly,
+      establishmentPreferences,
+      firebaseUid,
+      items,
+      isFirebaseMode,
+      activeProfile.id,
+      hydrateLocalState,
+      addToast,
+    ]
+  );
+
+  // Exclusão controlada de documento importado pelo usuário (inclui remoção no Storage privado)
   const handleDeleteImportedDocument = useCallback(
     async (docId: string, deleteLinkedRecords: boolean) => {
       if (guardDemoReadOnly('Excluir documento importado')) return;
+      const targetDoc = importedDocuments.find((d) => d.id === docId);
       if (isFirebaseMode && firebaseUid) {
+        if (targetDoc?.storagePath) {
+          const { deletePrivateImportDocument } = await import('./services/documentStorage');
+          await deletePrivateImportDocument(firebaseUid, targetDoc.storagePath);
+        }
         const { FirestoreService } = await import('./services/firestore');
         await FirestoreService.deleteImportedDocument(firebaseUid, docId, deleteLinkedRecords);
         setImportedDocuments((prev) => prev.filter((d) => d.id !== docId));
@@ -1913,7 +2107,396 @@ export default function App() {
         hydrateLocalState(activeProfile.id);
       }
     },
-    [guardDemoReadOnly, isFirebaseMode, firebaseUid, activeProfile.id, hydrateLocalState]
+    [guardDemoReadOnly, importedDocuments, isFirebaseMode, firebaseUid, activeProfile.id, hydrateLocalState]
+  );
+
+  // Integração confirmada da área IMPORTAÇÃO INTELIGENTE (extratos + notas fiscais + entradas)
+  const handleCommitSmartImportArea = useCallback(
+    async (bundle: import('./services/smartImport/commitPipeline').ConfirmedSmartImportBundle) => {
+      if (guardDemoReadOnly('Integrar documentos da Importação Inteligente')) return;
+      if (isFirebaseMode && firebaseUid) {
+        const { FirestoreService } = await import('./services/firestore');
+        await FirestoreService.saveSmartImportBundle({
+          userId: firebaseUid,
+          profileId: activeProfile.id,
+          consumptionGroups: bundle.consumptionGroups,
+          items: bundle.itemsToSave,
+          priceRecords: bundle.priceRecordsToSave,
+          incomeRecords: bundle.incomeRecordsToSave,
+          importedDocuments: bundle.importedDocuments,
+        });
+        if (bundle.importedDocuments.length > 0) {
+          setImportedDocuments((prev) => [...bundle.importedDocuments, ...prev]);
+        }
+      } else {
+        if (bundle.consumptionGroups.length > 0) {
+          for (const g of bundle.consumptionGroups) {
+            if (g.isCustom) StorageService.saveGroup(g);
+          }
+        }
+        if (bundle.itemsToSave.length > 0) {
+          StorageService.upsertItemsLocal(bundle.itemsToSave, activeProfile.id);
+        }
+        if (bundle.priceRecordsToSave.length > 0) {
+          StorageService.mergePriceRecordsLocal(bundle.priceRecordsToSave);
+        }
+        if (bundle.incomeRecordsToSave.length > 0) {
+          for (const inc of bundle.incomeRecordsToSave) {
+            StorageService.addIncomeRecord(inc);
+          }
+        }
+        if (bundle.importedDocuments.length > 0) {
+          for (const docRec of bundle.importedDocuments) {
+            StorageService.saveImportedDocument(docRec);
+          }
+        }
+        hydrateLocalState(activeProfile.id);
+        setImportedDocuments(StorageService.getImportedDocuments(activeProfile.id));
+      }
+
+      const totalEntries =
+        (bundle.stats.consolidatedReceiptsCount || 0) +
+        bundle.stats.newExpensesCount +
+        bundle.stats.confirmedRecurrencesCount;
+      addToast(
+        'success',
+        `Importação concluída: ${totalEntries} gasto(s), ${bundle.stats.newPriceQuotesCount} preço(s) no histórico e ${bundle.stats.confirmedInflowsCount || 0} entrada(s).`
+      );
+    },
+    [guardDemoReadOnly, isFirebaseMode, firebaseUid, activeProfile.id, hydrateLocalState, addToast]
+  );
+
+  // Polling não-bloqueante da fila assíncrona da Importação Inteligente 2.0
+  useEffect(() => {
+    if (!activeSmartImportJob || isDemo) return;
+    const isRunning =
+      activeSmartImportJob.status === 'aguardando' ||
+      activeSmartImportJob.status === 'processando';
+    if (!isRunning) return;
+
+    let cancelled = false;
+    const jobId = activeSmartImportJob.jobId;
+
+    const pollOnce = async () => {
+      try {
+        const { getSmartImportJobStatusViaApi } = await import('./services/smartImport/client');
+        const nextSnap = await getSmartImportJobStatusViaApi(jobId);
+        if (cancelled) return;
+        setActiveSmartImportJob(nextSnap);
+        setSmartImportJobError(null);
+
+        const isDone =
+          nextSnap.status === 'concluido' ||
+          nextSnap.status === 'revisao' ||
+          nextSnap.status === 'falha';
+        if (isDone && smartImportNotifiedJobRef.current !== `${jobId}:${nextSnap.status}`) {
+          smartImportNotifiedJobRef.current = `${jobId}:${nextSnap.status}`;
+          if (activeTab !== 'importacao-inteligente') {
+            if (nextSnap.status === 'falha') {
+              addToast(
+                'error',
+                nextSnap.errorMessage ||
+                  'Falha ao processar o lote na Importação Inteligente. Abra a aba para tentar novamente.'
+              );
+            } else {
+              addToast(
+                'success',
+                'Documentos processados! Abra a Importação Inteligente para revisar e confirmar os lançamentos.'
+              );
+            }
+          }
+        }
+      } catch (err) {
+        if (cancelled) return;
+        const msg =
+          err instanceof Error ? err.message : 'Falha temporária ao consultar fila de importação.';
+        setSmartImportJobError(msg);
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void pollOnce();
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeSmartImportJob, isDemo, activeTab, addToast]);
+
+  const handleStartBackgroundImportJob = useCallback(
+    async (params: {
+      files: File[];
+      hint: 'auto' | 'produtos' | 'despesas' | 'salarios';
+      forceReprocessHashes?: string[];
+    }) => {
+      if (guardDemoReadOnly('Importar documentos na Importação Inteligente')) return null;
+      setSmartImportJobError(null);
+      try {
+        const { enqueueSmartImportJobViaApi } = await import('./services/smartImport/client');
+        const snapshot = await enqueueSmartImportJobViaApi({
+          files: params.files,
+          hint: params.hint,
+          existingItems: items,
+          existingPrices: activePriceHistory,
+          establishmentPreferences,
+          productStandardizations,
+          existingDocumentHashes: importedDocuments
+            .filter((d) => Boolean(d.fileHash))
+            .map((d) => ({
+              id: d.id,
+              fileName: d.fileName,
+              fileHash: d.fileHash,
+              importedAt: d.importedAt,
+            })),
+          forceReprocessHashes: params.forceReprocessHashes,
+        });
+        smartImportNotifiedJobRef.current = null;
+        setActiveSmartImportFiles(params.files);
+        setActiveSmartImportJob(snapshot);
+        return snapshot;
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível iniciar o processamento dos documentos.';
+        setSmartImportJobError(msg);
+        throw err;
+      }
+    },
+    [
+      guardDemoReadOnly,
+      items,
+      activePriceHistory,
+      establishmentPreferences,
+      productStandardizations,
+      importedDocuments,
+    ]
+  );
+
+  const handleRetryBackgroundImportJob = useCallback(
+    async (jobId: string) => {
+      if (guardDemoReadOnly('Reprocessar fila de importação')) return null;
+      setSmartImportJobError(null);
+      try {
+        const { retrySmartImportJobViaApi } = await import('./services/smartImport/client');
+        const nextSnap = await retrySmartImportJobViaApi(jobId);
+        smartImportNotifiedJobRef.current = null;
+        setActiveSmartImportJob(nextSnap);
+        return nextSnap;
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Não foi possível reenviar o lote para a fila.';
+        setSmartImportJobError(msg);
+        throw err;
+      }
+    },
+    [guardDemoReadOnly]
+  );
+
+  const handleClearBackgroundImportJob = useCallback(() => {
+    setActiveSmartImportJob(null);
+    setActiveSmartImportFiles([]);
+    setSmartImportJobError(null);
+    smartImportNotifiedJobRef.current = null;
+  }, []);
+
+  // Memoriza a classificação de um estabelecimento diretamente durante a Revisão Simplificada
+  const handleLearnEstablishmentPreference = useCallback(
+    async (params: {
+      displayName: string;
+      cnpj?: string;
+      nextDivision: EstablishmentDivisionId;
+    }) => {
+      if (guardDemoReadOnly('Salvar classificação de estabelecimento')) return;
+      const nowIso = new Date().toISOString();
+      const divDef = getDivisionDefinition(params.nextDivision);
+      const rawName = params.displayName.trim();
+      const cleanCnpj = normalizeCnpjDigits(params.cnpj);
+      const exactNameKey = normalizeExactEstablishmentKey(rawName);
+      const matchType: 'cnpj' | 'exact_name' | null = cleanCnpj
+        ? 'cnpj'
+        : exactNameKey.length >= 3
+        ? 'exact_name'
+        : null;
+      const matchKey = cleanCnpj || exactNameKey;
+      if (!matchType || !matchKey) return;
+
+      const prefId = buildEstablishmentPreferenceId(matchType, matchKey);
+      const existingPref = establishmentPreferences.find((p) => p.id === prefId);
+      const savedPref: EstablishmentPreferenceRecord = {
+        id: prefId,
+        userId: firebaseUid || undefined,
+        matchKey,
+        matchType,
+        displayName: rawName.slice(0, 160) || divDef.label,
+        establishmentDivision: params.nextDivision,
+        confirmedByUser: true,
+        usageCount: (existingPref?.usageCount || 0) + 1,
+        createdAt: existingPref?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      if (isFirebaseMode && firebaseUid) {
+        const { FirestoreService } = await import('./services/firestore');
+        await FirestoreService.saveEstablishmentPreference(firebaseUid, savedPref);
+      } else {
+        StorageService.saveEstablishmentPreference(savedPref);
+      }
+
+      setEstablishmentPreferences((prev) => [savedPref, ...prev.filter((p) => p.id !== savedPref.id)]);
+    },
+    [guardDemoReadOnly, establishmentPreferences, firebaseUid, isFirebaseMode]
+  );
+
+  // Padronização confirmada pelo usuário para um produto (atualiza item e memoriza alias privado do usuário)
+  const handleStandardizeBasketProduct = useCallback(
+    async (
+      item: BasketItem,
+      updates: {
+        standardizedName: string;
+        brand?: string;
+        productVariant?: string;
+        establishmentDivision?: EstablishmentDivisionId;
+        productCategory?: string;
+      }
+    ) => {
+      if (guardDemoReadOnly('Padronizar nome ou categoria de produto')) return;
+      const nowIso = new Date().toISOString();
+      const cleanName = updates.standardizedName.trim().slice(0, 200);
+      if (!cleanName) return;
+
+      const nextDivision = updates.establishmentDivision || resolveBasketItemDivision(item);
+      const divDef = getDivisionDefinition(nextDivision);
+      const canonical = normalizeCanonicalProduct(
+        cleanName,
+        item.packageSize,
+        item.packageUnit || item.unit
+      );
+      const cleanBrand = (updates.brand ?? item.brand ?? '').trim().slice(0, 100);
+      const cleanVariant = (updates.productVariant ?? item.productVariant ?? canonical.productVariant ?? '')
+        .trim()
+        .slice(0, 80);
+      const cleanProductCategory = (updates.productCategory || item.productCategory || '').trim().slice(0, 120);
+      const rawSample = (item.originalReceiptName || item.name || cleanName).trim().slice(0, 200);
+      const rawPattern = normalizeRawProductPattern(rawSample);
+
+      const updatedItem: BasketItem = {
+        ...item,
+        name: cleanName,
+        brand: cleanBrand || undefined,
+        productVariant: cleanVariant || undefined,
+        canonicalProductKey: canonical.canonicalProductKey,
+        canonicalProductLabel: canonical.canonicalLabel,
+        originalReceiptName: item.originalReceiptName || item.name,
+        establishmentDivision: nextDivision,
+        group: divDef.defaultIbgeGroup,
+        productCategory: cleanProductCategory || item.productCategory,
+        updatedAt: nowIso,
+      };
+
+      let savedStd: ProductStandardizationRecord | null = null;
+      if (rawPattern.length >= 2) {
+        const stdId = buildProductStandardizationId(rawPattern);
+        const existingStd = productStandardizations.find((s) => s.id === stdId);
+        savedStd = {
+          id: stdId,
+          userId: firebaseUid || undefined,
+          rawPattern,
+          rawSample,
+          standardizedName: cleanName,
+          canonicalProductKey: canonical.canonicalProductKey,
+          canonicalProductLabel: canonical.canonicalLabel,
+          brand: cleanBrand || undefined,
+          productVariant: cleanVariant || undefined,
+          establishmentDivision: nextDivision,
+          productCategory: cleanProductCategory || undefined,
+          source: 'user_alias',
+          usageCount: (existingStd?.usageCount || 0) + 1,
+          createdAt: existingStd?.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+      }
+
+      if (isFirebaseMode && firebaseUid) {
+        const { FirestoreService } = await import('./services/firestore');
+        await FirestoreService.saveBasketItem(firebaseUid, updatedItem, false);
+        if (savedStd) {
+          await FirestoreService.saveProductStandardization(firebaseUid, savedStd);
+        }
+      } else {
+        StorageService.upsertItemsLocal([updatedItem], activeProfile.id);
+        if (savedStd) {
+          StorageService.saveProductStandardization(savedStd);
+        }
+        hydrateLocalState(activeProfile.id);
+      }
+
+      if (savedStd) {
+        setProductStandardizations((prev) => [
+          savedStd!,
+          ...prev.filter((s) => s.id !== savedStd!.id),
+        ]);
+      }
+
+      addToast(
+        'success',
+        `Produto padronizado como "${cleanName}"${savedStd ? ' e memorizado para futuras notas fiscais.' : '.'}`
+      );
+    },
+    [
+      guardDemoReadOnly,
+      productStandardizations,
+      firebaseUid,
+      isFirebaseMode,
+      activeProfile.id,
+      hydrateLocalState,
+      addToast,
+    ]
+  );
+
+  // Desfaz uma conciliação sem destruir o histórico (restaura compra geral original quando houver)
+  const handleUndoReconciliation = useCallback(
+    async (reconciledItemId: string) => {
+      if (guardDemoReadOnly('Desfazer conciliação de lançamento')) return;
+      const allProfileItems = isFirebaseMode
+        ? cloudItems.filter((i) => i.profileId === activeProfile.id)
+        : StorageService.getItems(activeProfile.id, true);
+
+      const reconciledItem = allProfileItems.find((i) => i.id === reconciledItemId);
+      if (!reconciledItem) {
+        addToast('error', 'Lançamento conciliado não encontrado.');
+        return;
+      }
+
+      const replacedId = reconciledItem.reconciliationAudit?.replacedItemId;
+      const archivedOriginal = replacedId
+        ? allProfileItems.find((i) => i.id === replacedId) || null
+        : null;
+
+      const { buildUndoReconciliationItems } = await import('./services/smartImport/commitPipeline');
+      const updatedItems = buildUndoReconciliationItems(reconciledItem, archivedOriginal);
+
+      if (isFirebaseMode && firebaseUid) {
+        const { FirestoreService } = await import('./services/firestore');
+        await Promise.all(
+          updatedItems.map((updated) =>
+            FirestoreService.saveBasketItem(firebaseUid, updated, false)
+          )
+        );
+      } else {
+        StorageService.upsertItemsLocal(updatedItems, activeProfile.id);
+        hydrateLocalState(activeProfile.id);
+      }
+
+      addToast(
+        'success',
+        archivedOriginal
+          ? `Conciliação desfeita: "${archivedOriginal.name}" foi restaurada na sua Cesta de Produtos.`
+          : 'Vínculo de conciliação desfeito mantendo o lançamento preservado.'
+      );
+    },
+    [guardDemoReadOnly, isFirebaseMode, cloudItems, activeProfile.id, firebaseUid, hydrateLocalState, addToast]
   );
 
   // Conclusão do Questionário Inicial / Central Inteligente de Dados Reais
@@ -3415,6 +3998,89 @@ export default function App() {
 
         {/* Visão Ativa (Estágio B: exibe skeleton progressivo enquanto dados essenciais hidratam ou questionário inicial prepara o perfil) */}
         <main className="flex-1 pb-16">
+          {activeSmartImportJob && !isDemo && activeTab !== 'importacao-inteligente' && (
+            <div className="px-4 sm:px-6 pt-3">
+              <div
+                role="status"
+                className={`rounded-xl border px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
+                  activeSmartImportJob.status === 'falha'
+                    ? 'bg-[#fff5f5] border-[#f5c2c0] text-[#93000a]'
+                    : activeSmartImportJob.status === 'concluido' ||
+                      activeSmartImportJob.status === 'revisao'
+                    ? 'bg-[#eefaf8] border-[#a7e3db] text-[#00514a]'
+                    : 'bg-[#0b1c30] border-[#1f3450] text-[#ffffff]'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className={`material-symbols-outlined text-[18px] shrink-0 ${
+                      activeSmartImportJob.status === 'processando' ||
+                      activeSmartImportJob.status === 'aguardando'
+                        ? 'animate-spin text-[#86f2e4]'
+                        : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {activeSmartImportJob.status === 'falha'
+                      ? 'error'
+                      : activeSmartImportJob.status === 'concluido' ||
+                        activeSmartImportJob.status === 'revisao'
+                      ? 'task_alt'
+                      : 'progress_activity'}
+                  </span>
+                  <div className="min-w-0">
+                    <span className="font-semibold">
+                      {activeSmartImportJob.status === 'falha'
+                        ? 'Falha na importação em segundo plano'
+                        : activeSmartImportJob.status === 'concluido' ||
+                          activeSmartImportJob.status === 'revisao'
+                        ? 'Importação pronta para sua revisão'
+                        : `Processando documentos em segundo plano (${activeSmartImportJob.processedFiles}/${activeSmartImportJob.totalFiles})`}
+                    </span>
+                    <span className="ml-2 opacity-80">
+                      {activeSmartImportJob.status === 'falha'
+                        ? activeSmartImportJob.errorMessage || 'Tente reprocessar o lote.'
+                        : activeSmartImportJob.status === 'concluido' ||
+                          activeSmartImportJob.status === 'revisao'
+                        ? `${activeSmartImportJob.totalFiles} arquivo(s) analisados — revise antes de integrar.`
+                        : 'Você pode continuar navegando normalmente.'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectDashboardTab('importacao-inteligente')}
+                    className={`min-h-[32px] px-3 rounded-lg font-semibold transition-colors cursor-pointer ${
+                      activeSmartImportJob.status === 'processando' ||
+                      activeSmartImportJob.status === 'aguardando'
+                        ? 'bg-[#006a61] hover:bg-[#00554d] text-[#ffffff]'
+                        : activeSmartImportJob.status === 'falha'
+                        ? 'bg-[#ba1a1a] hover:bg-[#93000a] text-[#ffffff]'
+                        : 'bg-[#006a61] hover:bg-[#00554d] text-[#ffffff]'
+                    }`}
+                  >
+                    {activeSmartImportJob.status === 'concluido' ||
+                    activeSmartImportJob.status === 'revisao'
+                      ? 'Abrir revisão'
+                      : 'Ver status'}
+                  </button>
+                  {(activeSmartImportJob.status === 'concluido' ||
+                    activeSmartImportJob.status === 'revisao' ||
+                    activeSmartImportJob.status === 'falha') && (
+                    <button
+                      type="button"
+                      onClick={handleClearBackgroundImportJob}
+                      aria-label="Dispensar aviso de importação"
+                      className="min-h-[32px] px-2 rounded-lg opacity-75 hover:opacity-100 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">close</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
           <ErrorBoundary fallbackTitle="Falha ao carregar a visão do painel">
             {isHydratingEssentialCloudData || isAwaitingInitialQuestionnaire ? (
               <DashboardContentSkeleton
@@ -3454,6 +4120,38 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'importacao-inteligente' && (
+              <SmartImportView
+                activeProfile={activeProfile}
+                profileMode={activeProfileMode}
+                firebaseUid={firebaseUid}
+                isDemo={isDemo}
+                existingItems={items}
+                allProfileItems={
+                  isFirebaseMode
+                    ? cloudItems.filter((i) => i.profileId === activeProfile.id)
+                    : items
+                }
+                existingPrices={activePriceHistory}
+                existingGroups={effectiveGroups}
+                importedDocuments={importedDocuments}
+                establishmentPreferences={establishmentPreferences}
+                productStandardizations={productStandardizations}
+                activeBackgroundJob={activeSmartImportJob}
+                activeBackgroundFiles={activeSmartImportFiles}
+                backgroundJobError={smartImportJobError}
+                onStartBackgroundImportJob={handleStartBackgroundImportJob}
+                onRetryBackgroundImportJob={handleRetryBackgroundImportJob}
+                onClearBackgroundImportJob={handleClearBackgroundImportJob}
+                onLearnEstablishmentPreference={handleLearnEstablishmentPreference}
+                onUndoReconciliation={handleUndoReconciliation}
+                onCommitSmartImportBundle={handleCommitSmartImportArea}
+                onDeleteImportedDocument={handleDeleteImportedDocument}
+                onDemoWriteBlocked={(action) => guardDemoReadOnly(action)}
+                onNavigateTab={handleSelectDashboardTab}
+              />
+            )}
+
             {activeTab === 'impacto-no-bolso' && (
               <PocketImpactView
                 summary={effectiveSummary}
@@ -3473,6 +4171,7 @@ export default function App() {
             {activeTab === 'minha-cesta-familiar' && (
               <BasketView
                 summary={effectiveSummary}
+                priceHistory={activePriceHistory}
                 onOpenNewItem={() => {
                   if (guardDemoReadOnly('Cadastrar novo item na cesta')) return;
                   setEditingItem(null);
@@ -3488,6 +4187,10 @@ export default function App() {
                   if (guardDemoReadOnly('Importar ou alterar dados da cesta')) return;
                   setIsImportExportOpen(true);
                 }}
+                onNavigateToSmartImport={() => handleSelectDashboardTab('importacao-inteligente')}
+                onConfirmEstablishmentClassification={handleConfirmEstablishmentClassification}
+                onStandardizeProduct={handleStandardizeBasketProduct}
+                onDemoWriteBlocked={(action) => guardDemoReadOnly(action)}
                 onViewPriceHistory={handleViewPriceHistory}
                 onRefreshData={() => {
                   if (isDemo) return;

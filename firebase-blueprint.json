@@ -116,6 +116,56 @@
         "comparabilityBroken": { "type": "boolean" },
         "comparabilityReason": { "type": "string", "maxLength": 250 },
         "dataOrigin": { "type": "string", "enum": ["usuario", "oficial_ibge", "demonstrativo", "estimado", "simulado", "cache"] },
+        "detailLevel": { "type": "string", "enum": ["detailed_product", "general_purchase"] },
+        "establishmentDivision": {
+          "type": "string",
+          "enum": [
+            "supermercado_alimentacao",
+            "farmacia_saude",
+            "transporte_combustivel",
+            "moradia_utilidades",
+            "vestuario",
+            "educacao",
+            "alimentacao_fora_casa",
+            "lazer_entretenimento",
+            "outros_consumos",
+            "lazer_outros",
+            "nao_identificado"
+          ]
+        },
+        "productCategory": { "type": "string", "maxLength": 120 },
+        "canonicalProductKey": { "type": "string", "maxLength": 120 },
+        "canonicalProductLabel": { "type": "string", "maxLength": 160 },
+        "originalReceiptName": { "type": "string", "maxLength": 200 },
+        "productVariant": { "type": "string", "maxLength": 80 },
+        "lastPromotionFlag": { "type": "boolean" },
+        "lastDiscountAmount": { "type": "number" },
+        "establishmentCnpj": { "type": "string", "maxLength": 24 },
+        "classificationConfidence": { "type": "string", "enum": ["alta", "media", "baixa"] },
+        "classificationSource": {
+          "type": "string",
+          "enum": ["user_learned", "brasilapi_cnae", "local_rules", "ai_context", "manual", "unclassified"]
+        },
+        "classificationConfirmed": { "type": "boolean" },
+        "externalTransactionId": { "type": "string", "maxLength": 128 },
+        "installmentCurrent": { "type": "integer" },
+        "installmentTotal": { "type": "integer" },
+        "linkedDocumentIds": { "type": "array", "items": { "type": "string", "maxLength": 128 } },
+        "reconciledByDocId": { "type": "string", "maxLength": 128 },
+        "reconciliationAudit": {
+          "type": "object",
+          "properties": {
+            "reconciledAt": { "type": "string", "maxLength": 40 },
+            "reconciledByDocId": { "type": "string", "maxLength": 128 },
+            "score": { "type": "number" },
+            "confidenceTier": { "type": "string", "enum": ["muito_alta", "media", "baixa"] },
+            "reason": { "type": "string", "maxLength": 260 },
+            "replacedItemId": { "type": "string", "maxLength": 128 },
+            "replacedItemName": { "type": "string", "maxLength": 160 },
+            "replacedMonthlySpend": { "type": "number" },
+            "restorable": { "type": "boolean" }
+          }
+        },
         "notes": { "type": "string", "maxLength": 1000 },
         "active": { "type": "boolean" },
         "isArchived": { "type": "boolean" },
@@ -160,6 +210,13 @@
         "supplierName": { "type": "string", "maxLength": 160 },
         "packageSize": { "type": "number" },
         "packageUnit": { "type": "string", "maxLength": 40 },
+        "sourceDocumentId": { "type": "string", "maxLength": 128 },
+        "originalReceiptName": { "type": "string", "maxLength": 200 },
+        "quantity": { "type": "number" },
+        "totalPaid": { "type": "number" },
+        "isPromotion": { "type": "boolean" },
+        "discountAmount": { "type": "number" },
+        "regularUnitPrice": { "type": "number" },
         "dataOrigin": { "type": "string", "enum": ["usuario", "oficial_ibge", "demonstrativo", "estimado", "simulado", "cache"] },
         "comparabilityBroken": { "type": "boolean" },
         "notes": { "type": "string", "maxLength": 500 },
@@ -431,7 +488,7 @@
     },
     "ImportedDocument": {
       "title": "Metadados de Documento Financeiro Importado",
-      "description": "Registro auditável e privado de documentos importados pelo titular (sem armazenamento público de arquivos brutos).",
+      "description": "Registro auditável e privado de documentos importados pelo titular, com armazenamento opcional privado no Firebase Storage e exclusão manual controlada.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
@@ -449,10 +506,16 @@
             "nota_fiscal_xml",
             "extrato_ofx",
             "extrato_csv",
+            "extrato_xls",
             "extrato_xlsx",
+            "extrato_excel",
             "extrato_pdf",
+            "extrato_imagem",
             "contracheque_imagem",
             "contracheque_pdf",
+            "contracheque_planilha",
+            "lista_produtos_csv",
+            "lista_produtos_excel",
             "planilha_produtos_csv",
             "planilha_produtos_xlsx",
             "planilha_salarios_csv",
@@ -463,6 +526,43 @@
         },
         "establishmentOrInstitution": { "type": "string", "maxLength": 160 },
         "documentDate": { "type": "string", "maxLength": 32 },
+        "periodStart": { "type": "string", "maxLength": 32 },
+        "periodEnd": { "type": "string", "maxLength": 32 },
+        "statementBalance": { "type": "number" },
+        "processingStatus": {
+          "type": "string",
+          "enum": ["aguardando", "processando", "concluido", "revisao", "falha"]
+        },
+        "processingMethod": {
+          "type": "string",
+          "enum": ["estruturado", "pdf_texto", "ocr_local", "ocr_vision", "ocr_ia", "hibrido"]
+        },
+        "aiCallsUsed": { "type": "integer" },
+        "estimatedCostBrl": { "type": "number" },
+        "hasTotalDivergence": { "type": "boolean" },
+        "errorMessage": { "type": "string", "maxLength": 400 },
+        "reprocessedCount": { "type": "integer" },
+        "totalAmount": { "type": "number" },
+        "movementsCount": { "type": "integer" },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "receiptMetadata": {
+          "type": "object",
+          "properties": {
+            "cnpj": { "type": "string", "maxLength": 32 },
+            "purchaseDate": { "type": "string", "maxLength": 32 },
+            "purchaseTime": { "type": "string", "maxLength": 16 },
+            "discountTotal": { "type": "number" },
+            "paymentMethod": { "type": "string", "maxLength": 60 },
+            "categoryBreakdown": {
+              "type": "array",
+              "items": { "type": "object" }
+            },
+            "itemsSummary": {
+              "type": "array",
+              "items": { "type": "object" }
+            }
+          }
+        },
         "extractedProductsCount": { "type": "integer" },
         "extractedExpensesCount": { "type": "integer" },
         "extractedSalariesCount": { "type": "integer" },
@@ -489,6 +589,98 @@
         "linkedPriceIds",
         "linkedIncomeIds",
         "importedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EstablishmentPreference": {
+      "title": "Preferência Aprendida de Classificação de Estabelecimento",
+      "description": "Classificação confirmada pelo usuário para um CNPJ exato ou nome exato normalizado de estabelecimento, usada em futuras importações.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "matchKey": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "matchType": { "type": "string", "enum": ["cnpj", "exact_name"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "establishmentDivision": {
+          "type": "string",
+          "enum": [
+            "supermercado_alimentacao",
+            "farmacia_saude",
+            "transporte_combustivel",
+            "moradia_utilidades",
+            "vestuario",
+            "educacao",
+            "alimentacao_fora_casa",
+            "lazer_entretenimento",
+            "outros_consumos",
+            "lazer_outros",
+            "nao_identificado"
+          ]
+        },
+        "confirmedByUser": { "type": "boolean" },
+        "usageCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "matchKey",
+        "matchType",
+        "displayName",
+        "establishmentDivision",
+        "confirmedByUser",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductStandardization": {
+      "title": "Padronização Aprendida de Produto",
+      "description": "Mapeamento privado por usuário de descrições abreviadas de cupons fiscais para nome padronizado, marca, variante e categoria.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "rawPattern": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "rawSample": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "standardizedName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "canonicalProductKey": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "canonicalProductLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "brand": { "type": "string", "maxLength": 100 },
+        "productVariant": { "type": "string", "maxLength": 80 },
+        "establishmentDivision": {
+          "type": "string",
+          "enum": [
+            "supermercado_alimentacao",
+            "farmacia_saude",
+            "transporte_combustivel",
+            "moradia_utilidades",
+            "vestuario",
+            "educacao",
+            "alimentacao_fora_casa",
+            "lazer_entretenimento",
+            "outros_consumos",
+            "lazer_outros",
+            "nao_identificado"
+          ]
+        },
+        "productCategory": { "type": "string", "maxLength": 120 },
+        "source": { "type": "string", "enum": ["user_alias", "local_rules", "ai_standardized"] },
+        "usageCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "rawPattern",
+        "rawSample",
+        "standardizedName",
+        "canonicalProductKey",
+        "canonicalProductLabel",
+        "source",
         "createdAt",
         "updatedAt"
       ]
@@ -846,6 +1038,14 @@
     "/users/{userId}/importedDocuments/{docId}": {
       "schema": { "$ref": "#/entities/ImportedDocument" },
       "description": "Metadados privados de documentos financeiros importados pelo titular (exclusão controlada pelo usuário)."
+    },
+    "/users/{userId}/establishmentPreferences/{prefId}": {
+      "schema": { "$ref": "#/entities/EstablishmentPreference" },
+      "description": "Preferências de classificação de estabelecimentos confirmadas pelo usuário por CNPJ ou nome exato."
+    },
+    "/users/{userId}/productStandardizations/{stdId}": {
+      "schema": { "$ref": "#/entities/ProductStandardization" },
+      "description": "Padronizações de nomes de produtos de cupons fiscais confirmadas pelo usuário (isoladas por titular)."
     },
     "/users/{userId}/billing/{docId}": {
       "schema": { "$ref": "#/entities/BillingSubscription" },

@@ -5,6 +5,7 @@ import { scrollToPageTop } from '../utils/scroll';
 
 export type NavTab =
   | 'visao-geral'
+  | 'importacao-inteligente'
   | 'impacto-no-bolso'
   | 'pix-ou-cartao'
   | 'ipca-oficial'
@@ -86,6 +87,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const navItems = [
     { id: 'visao-geral' as NavTab, label: 'Visão geral', icon: 'grid_view' },
+    { id: 'importacao-inteligente' as NavTab, label: 'IMPORTAÇÃO INTELIGENTE', icon: 'document_scanner', highlight: true },
     { id: 'impacto-no-bolso' as NavTab, label: 'Impacto no seu Bolso', icon: 'payments', highlight: true },
     { id: 'pix-ou-cartao' as NavTab, label: 'PIX OU CARTÃO?', icon: 'compare_arrows', highlight: true },
     { id: 'ipca-oficial' as NavTab, label: 'IPCA Oficial (IBGE)', icon: 'public' },

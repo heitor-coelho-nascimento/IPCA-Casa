@@ -3,6 +3,7 @@
  * Utiliza o banco Cloud Firestore provisionado em firebase-applet-config.json.
  */
 import { Firestore, doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { FirebaseStorage, getStorage } from 'firebase/storage';
 import {
   auth,
   firebaseApp,
@@ -52,6 +53,9 @@ export interface FirestoreErrorInfo {
 export const db: Firestore | null = firebaseApp
   ? getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId)
   : null;
+
+export const storage: FirebaseStorage | null =
+  firebaseApp && firebaseConfig.storageBucket ? getStorage(firebaseApp) : null;
 
 export function handleFirestoreError(
   error: unknown,

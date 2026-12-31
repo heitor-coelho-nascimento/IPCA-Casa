@@ -97,6 +97,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     calculatedItems,
     purchasingPower,
     timeframeLabel,
+    detailCoverage,
   } = summary;
 
   const [intPart, decPart] = formatCurrencyBR(totalMonthlySpend).split(',');
@@ -1185,6 +1186,106 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* 2.5 Gastos por Divisão de Consumo & Transparência de Detalhamento */}
+        {detailCoverage && detailCoverage.totalConsumptionSpend > 0 && (
+          <div className="bg-[#ffffff] rounded-xl p-5 sm:p-6 shadow-sm border border-[#eff4ff] flex flex-col gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base sm:text-lg font-semibold text-[#0b1c30]">
+                  Gastos por Divisão de Consumo e Cobertura de Detalhamento
+                </h2>
+                <p className="text-xs text-[#45464d] mt-0.5">
+                  Separação transparente entre produtos identificados (entram na inflação) e compras gerais de extrato (entram apenas nos gastos).
+                </p>
+              </div>
+              <div className="flex items-center gap-3 text-xs font-mono shrink-0">
+                <span className="text-[#006a61] font-semibold tabular-nums">
+                  {detailCoverage.detailedSpendPercent.toFixed(1).replace('.', ',')}% detalhado
+                </span>
+                <span className="text-[#c6c6cd]">·</span>
+                <span className="text-[#45464d] tabular-nums">
+                  {detailCoverage.generalSpendPercent.toFixed(1).replace('.', ',')}% compras gerais
+                </span>
+              </div>
+            </div>
+
+            {(detailCoverage.generalPurchasesCount > 0 || detailCoverage.hasInsufficientDetailCoverage) && (
+              <div
+                className={`rounded-lg px-4 py-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${
+                  detailCoverage.hasInsufficientDetailCoverage
+                    ? 'bg-[#fffbeb] border-[#f5d08a] text-[#92400e]'
+                    : 'bg-[#eff4ff] border-[#dce9ff] text-[#0b1c30]'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <span className="material-symbols-outlined text-[18px] shrink-0 mt-0.5">
+                    {detailCoverage.hasInsufficientDetailCoverage ? 'info' : 'verified'}
+                  </span>
+                  <span>{detailCoverage.coverageNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('minha-cesta-familiar')}
+                  className="text-xs font-mono font-semibold text-[#006a61] hover:underline shrink-0 cursor-pointer self-start sm:self-center"
+                >
+                  Ver Cesta por Divisões →
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {detailCoverage.divisions
+                .filter((d) => d.totalSpend > 0)
+                .sort((a, b) => b.totalSpend - a.totalSpend)
+                .slice(0, 8)
+                .map((div) => {
+                  const shareOfTotal =
+                    detailCoverage.totalConsumptionSpend > 0
+                      ? (div.totalSpend / detailCoverage.totalConsumptionSpend) * 100
+                      : 0;
+                  return (
+                    <div
+                      key={div.divisionId}
+                      className="rounded-lg bg-[#f8f9ff] border border-[#eff4ff] p-3.5 flex flex-col justify-between gap-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#0b1c30] leading-snug">
+                          {div.label}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#76777d] tabular-nums shrink-0">
+                          {shareOfTotal.toFixed(1).replace('.', ',')}%
+                        </span>
+                      </div>
+                      <div className="font-mono text-base font-bold text-[#0b1c30] tabular-nums">
+                        R$ {formatCurrencyBR(div.totalSpend)}
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-[#dce9ff] overflow-hidden flex">
+                        <div
+                          className="h-full bg-[#006a61]"
+                          style={{ width: `${Math.min(100, div.detailedPercent)}%` }}
+                          title={`Produtos detalhados: R$ ${formatCurrencyBR(div.detailedSpend)}`}
+                        />
+                        {div.generalSpend > 0 && (
+                          <div
+                            className="h-full bg-[#b45309]/70"
+                            style={{ width: `${Math.min(100, div.generalPercent)}%` }}
+                            title={`Compras gerais não detalhadas: R$ ${formatCurrencyBR(div.generalSpend)}`}
+                          />
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono text-[#5a5c64] truncate">
+                        {div.detailedItemsCount} produto(s)
+                        {div.generalPurchasesCount > 0
+                          ? ` · ${div.generalPurchasesCount} geral(is)`
+                          : ''}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        )}
 
         {/* 3. Concentração do Orçamento por Grupo & Vilões do Orçamento */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

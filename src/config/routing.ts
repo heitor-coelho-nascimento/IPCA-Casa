@@ -3,6 +3,7 @@ import { PUBLIC_ROUTES, normalizeRoutePath } from './seo.js';
 
 export const VALID_DASHBOARD_TABS: readonly NavTab[] = [
   'visao-geral',
+  'importacao-inteligente',
   'impacto-no-bolso',
   'pix-ou-cartao',
   'ipca-oficial',

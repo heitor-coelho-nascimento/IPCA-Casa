@@ -1,21 +1,38 @@
 import { unzipSync } from 'fflate';
 import type {
   BasketItem,
+  CrossDocumentDuplicateMatch,
   DetectedRecurrenceCandidate,
   ExpenseSmartCategory,
   ExtractedExpenseItem,
+  ExtractedInflowItem,
   ExtractedProductItem,
+  ExtractedReceiptTransaction,
   ExtractedSalaryEntry,
   PriceRecord,
   ProfileMode,
+  ReceiptCategoryBreakdownItem,
+  ReceiptProductSummaryItem,
   SalaryValueKind,
   SmartImportConfidence,
   SmartImportDocumentType,
 } from '../../types';
 import { parseCsvLine, parseLocalizedNumber } from '../../utils/csvImport';
+import {
+  areProductsStrictlyPriceComparable,
+  buildStrictPriceComparisonKey,
+  classifyEstablishmentLocally,
+  classifyProductCategory,
+  extractCnpjFromText,
+  normalizeCanonicalProduct,
+  normalizeCnpjDigits,
+  resolveBasketItemDetailLevel,
+  resolveBasketItemDivision,
+} from '../basketCatalog';
 
 export const SMART_EXPENSE_CATEGORIES: readonly ExpenseSmartCategory[] = [
   'Alimentação',
+  'Supermercado',
   'Moradia',
   'Transporte',
   'Saúde',
@@ -23,8 +40,29 @@ export const SMART_EXPENSE_CATEGORIES: readonly ExpenseSmartCategory[] = [
   'Lazer',
   'Vestuário',
   'Assinaturas',
+  'Compras',
+  'Contas e serviços',
   'Serviços',
+  'Investimentos',
+  'Transferências',
+  'Outros',
   'Outros gastos',
+] as const;
+
+export const SMART_IMPORT_PRIMARY_CATEGORIES: readonly ExpenseSmartCategory[] = [
+  'Alimentação',
+  'Supermercado',
+  'Moradia',
+  'Transporte',
+  'Saúde',
+  'Educação',
+  'Lazer',
+  'Assinaturas',
+  'Compras',
+  'Contas e serviços',
+  'Investimentos',
+  'Transferências',
+  'Outros',
 ] as const;
 
 export const MAX_XLSX_UNCOMPRESSED_BYTES = 15 * 1024 * 1024; // 15 MB zip-bomb guard
@@ -51,6 +89,7 @@ export function mapSmartCategoryToPlatformGroup(
   if (mode === 'negocio') {
     switch (category) {
       case 'Alimentação':
+      case 'Supermercado':
         return 'Matéria-prima e Insumos';
       case 'Moradia':
         return 'Infraestrutura e Aluguel';
@@ -58,11 +97,16 @@ export function mapSmartCategoryToPlatformGroup(
         return 'Logística e Entregas';
       case 'Assinaturas':
       case 'Serviços':
+      case 'Contas e serviços':
         return 'Serviços e Tecnologia';
       case 'Saúde':
       case 'Educação':
       case 'Vestuário':
       case 'Lazer':
+      case 'Compras':
+      case 'Investimentos':
+      case 'Transferências':
+      case 'Outros':
       case 'Outros gastos':
       default:
         return 'Custos Operacionais';
@@ -71,6 +115,7 @@ export function mapSmartCategoryToPlatformGroup(
   if (mode === 'estudante') {
     switch (category) {
       case 'Alimentação':
+      case 'Supermercado':
         return 'Alimentação';
       case 'Moradia':
         return 'Moradia Estudantil';
@@ -87,7 +132,12 @@ export function mapSmartCategoryToPlatformGroup(
       case 'Vestuário':
         return 'Vestuário';
       case 'Serviços':
+      case 'Contas e serviços':
         return 'Serviços';
+      case 'Compras':
+      case 'Investimentos':
+      case 'Transferências':
+      case 'Outros':
       case 'Outros gastos':
       default:
         return 'Outros Gastos';
@@ -95,6 +145,7 @@ export function mapSmartCategoryToPlatformGroup(
   }
   switch (category) {
     case 'Alimentação':
+    case 'Supermercado':
       return 'Alimentação e bebidas';
     case 'Moradia':
       return 'Habitação';
@@ -108,8 +159,15 @@ export function mapSmartCategoryToPlatformGroup(
       return 'Vestuário';
     case 'Assinaturas':
       return 'Comunicação';
+    case 'Compras':
+      return 'Artigos de residência';
+    case 'Contas e serviços':
+      return 'Habitação';
     case 'Lazer':
     case 'Serviços':
+    case 'Investimentos':
+    case 'Transferências':
+    case 'Outros':
     case 'Outros gastos':
     default:
       return 'Despesas pessoais';
@@ -119,10 +177,12 @@ export function mapSmartCategoryToPlatformGroup(
 export function isEssentialSmartCategory(category: ExpenseSmartCategory): boolean {
   return (
     category === 'Alimentação' ||
+    category === 'Supermercado' ||
     category === 'Moradia' ||
     category === 'Transporte' ||
     category === 'Saúde' ||
-    category === 'Educação'
+    category === 'Educação' ||
+    category === 'Contas e serviços'
   );
 }
 
@@ -574,15 +634,62 @@ export function isNfeXmlContent(text: string): boolean {
   );
 }
 
+function formatCnpjDisplay(raw: string): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length !== 14) return raw.trim();
+  return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`;
+}
+
+function mapNfePaymentCode(code: string): string {
+  const clean = String(code || '').trim();
+  switch (clean) {
+    case '01':
+      return 'Dinheiro';
+    case '02':
+      return 'Cheque';
+    case '03':
+      return 'Cartão de Crédito';
+    case '04':
+      return 'Cartão de Débito';
+    case '05':
+      return 'Crédito Loja';
+    case '10':
+      return 'Vale Alimentação';
+    case '11':
+      return 'Vale Refeição';
+    case '15':
+      return 'Boleto Bancário';
+    case '17':
+    case '20':
+      return 'PIX';
+    case '18':
+      return 'Transferência / Carteira Digital';
+    default:
+      return '';
+  }
+}
+
+function extractTimeFromIsoOrText(raw: string): string {
+  const match = String(raw || '').match(/\b(\d{2}:\d{2})(?::\d{2})?/);
+  return match ? match[1] : '';
+}
+
 export function parseNfeXml(params: {
   xmlText: string;
   sourceDocId: string;
   sourceFileName: string;
 }): {
   establishment: string;
+  cnpj: string;
+  accessKey: string;
   purchaseDate: string;
+  purchaseTime: string;
   documentTotal: number | null;
+  discountTotal: number | null;
+  feesTotal: number | null;
+  paymentMethod: string;
   products: ExtractedProductItem[];
+  receipt: ExtractedReceiptTransaction | null;
   warnings: string[];
 } {
   const warnings: string[] = [];
@@ -594,18 +701,35 @@ export function parseNfeXml(params: {
   const emitBlock = getXmlTagValue(params.xmlText, 'emit');
   const establishment =
     getXmlTagValue(emitBlock, 'xFant') || getXmlTagValue(emitBlock, 'xNome') || '';
+  const cnpj = formatCnpjDisplay(getXmlTagValue(emitBlock, 'CNPJ'));
+
+  const rawChNfe = getXmlTagValue(params.xmlText, 'chNFe');
+  const infNfeIdMatch = params.xmlText.match(/infNFe[^>]*\bId=["']NFe(\d{44})["']/i);
+  const accessKey = (rawChNfe.replace(/\D/g, '') || infNfeIdMatch?.[1] || '').slice(0, 44);
 
   const ideBlock = getXmlTagValue(params.xmlText, 'ide');
   const rawDate = getXmlTagValue(ideBlock, 'dhEmi') || getXmlTagValue(ideBlock, 'dEmi');
   const purchaseDate = parseFlexibleDate(rawDate);
+  const purchaseTime = extractTimeFromIsoOrText(rawDate);
 
   const icmsTotBlock = getXmlTagValue(params.xmlText, 'ICMSTot');
   const documentTotal = parseSignedLocalizedAmount(getXmlTagValue(icmsTotBlock, 'vNF'));
+  const totalXmlDiscount = parseSignedLocalizedAmount(getXmlTagValue(icmsTotBlock, 'vDesc'));
+  const vOutro = parseSignedLocalizedAmount(getXmlTagValue(icmsTotBlock, 'vOutro')) || 0;
+  const vFrete = parseSignedLocalizedAmount(getXmlTagValue(icmsTotBlock, 'vFrete')) || 0;
+  const vSeg = parseSignedLocalizedAmount(getXmlTagValue(icmsTotBlock, 'vSeg')) || 0;
+  const computedFees = round2(Math.max(0, vOutro) + Math.max(0, vFrete) + Math.max(0, vSeg));
+  const feesTotal = computedFees > 0 ? computedFees : null;
+
+  const pagBlock = getXmlTagValue(params.xmlText, 'pag');
+  const detPagBlock = getXmlTagValue(pagBlock, 'detPag') || pagBlock;
+  const paymentMethod = mapNfePaymentCode(getXmlTagValue(detPagBlock, 'tPag'));
 
   const detRegex = /<(?:[a-zA-Z0-9_]+:)?det\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?det>/gi;
   const products: ExtractedProductItem[] = [];
   let detMatch: RegExpExecArray | null;
   let index = 0;
+  let accumulatedItemDiscounts = 0;
 
   while ((detMatch = detRegex.exec(params.xmlText)) !== null) {
     index += 1;
@@ -618,6 +742,7 @@ export function parseNfeXml(params: {
     const vUnCom = parseSignedLocalizedAmount(getXmlTagValue(prodBlock, 'vUnCom'));
     const vProd = parseSignedLocalizedAmount(getXmlTagValue(prodBlock, 'vProd'));
     const vDesc = parseSignedLocalizedAmount(getXmlTagValue(prodBlock, 'vDesc')) || 0;
+    if (vDesc > 0) accumulatedItemDiscounts = round2(accumulatedItemDiscounts + vDesc);
 
     // Aplica desconto líquido da linha quando houver (ex.: promoção na nota)
     const effectiveLineTotal =
@@ -672,11 +797,44 @@ export function parseNfeXml(params: {
     warnings.push('Nenhum item (<det><prod>) encontrado neste XML de nota fiscal.');
   }
 
+  const resolvedDiscount =
+    totalXmlDiscount !== null && totalXmlDiscount > 0
+      ? round2(totalXmlDiscount)
+      : accumulatedItemDiscounts > 0
+        ? round2(accumulatedItemDiscounts)
+        : null;
+
+  const receipt =
+    products.length > 0 || (documentTotal !== null && documentTotal > 0)
+      ? buildConsolidatedReceiptTransaction({
+          sourceDocId: params.sourceDocId,
+          sourceFileName: params.sourceFileName,
+          establishment,
+          cnpj,
+          accessKey,
+          purchaseDate,
+          purchaseTime,
+          documentTotal,
+          discountTotal: resolvedDiscount,
+          feesTotal,
+          paymentMethod,
+          products,
+          warnings,
+        })
+      : null;
+
   return {
     establishment,
+    cnpj,
+    accessKey,
     purchaseDate,
+    purchaseTime,
     documentTotal,
+    discountTotal: resolvedDiscount,
+    feesTotal,
+    paymentMethod,
     products,
+    receipt,
     warnings,
   };
 }
@@ -706,6 +864,9 @@ export function parseOfxStatement(params: {
   sourceFileName: string;
 }): {
   institution: string;
+  periodStart: string;
+  periodEnd: string;
+  statementBalance: number | null;
   expenses: ExtractedExpenseItem[];
   warnings: string[];
 } {
@@ -713,6 +874,13 @@ export function parseOfxStatement(params: {
   const org = readOfxTag(params.ofxText, 'ORG');
   const bankId = readOfxTag(params.ofxText, 'BANKID');
   const institution = org || (bankId ? `Banco ${bankId}` : '');
+
+  const dtStartTag = parseFlexibleDate(readOfxTag(params.ofxText, 'DTSTART'));
+  const dtEndTag = parseFlexibleDate(readOfxTag(params.ofxText, 'DTEND'));
+  const ledgerBlockMatch = params.ofxText.match(/<(?:LEDGERBAL|AVAILBAL)>([\s\S]*?)(?:<\/(?:LEDGERBAL|AVAILBAL)>|$)/i);
+  const statementBalance = ledgerBlockMatch
+    ? parseSignedLocalizedAmount(readOfxTag(ledgerBlockMatch[1], 'BALAMT'))
+    : null;
 
   const expenses: ExtractedExpenseItem[] = [];
   const trnRegex = /<STMTTRN>([\s\S]*?)(?:<\/STMTTRN>|(?=<STMTTRN>|<\/BANKTRANLIST>|$))/gi;
@@ -724,6 +892,7 @@ export function parseOfxStatement(params: {
     const trnType = readOfxTag(block, 'TRNTYPE').toUpperCase();
     const dtPosted = parseFlexibleDate(readOfxTag(block, 'DTPOSTED'));
     const trnAmt = parseSignedLocalizedAmount(readOfxTag(block, 'TRNAMT'));
+    const fitId = readOfxTag(block, 'FITID').trim().slice(0, 100);
     const name = readOfxTag(block, 'NAME');
     const memo = readOfxTag(block, 'MEMO');
     const description = [name, memo]
@@ -751,16 +920,24 @@ export function parseOfxStatement(params: {
         date: dtPosted,
         rawMovementType: isCredit ? 'credito' : 'debito',
         institution,
+        externalTransactionId: fitId || undefined,
         missingFields,
       })
     );
   }
 
+  const dates = expenses
+    .map((e) => e.date)
+    .filter(Boolean)
+    .sort();
+  const periodStart = dtStartTag || dates[0] || '';
+  const periodEnd = dtEndTag || dates[dates.length - 1] || '';
+
   if (expenses.length === 0) {
     warnings.push('Nenhuma transação (<STMTTRN>) encontrada no arquivo OFX.');
   }
 
-  return { institution, expenses, warnings };
+  return { institution, periodStart, periodEnd, statementBalance, expenses, warnings };
 }
 
 // ============================================================================
@@ -1051,6 +1228,54 @@ export function classifyDescriptionDeterministic(
   };
 }
 
+export function detectPaymentChannel(
+  description: string
+): ExtractedExpenseItem['paymentChannel'] {
+  const norm = normalizeTextKey(description);
+  if (/\bpix\b/.test(norm)) return 'PIX';
+  if (/\bboleto\b|\btitulo\b|\bconv(?:enio)?\b|\btributo\b/.test(norm)) return 'Boleto';
+  if (/\bcartao\b|\bcredito\b|\bmastercard\b|\bvisa\b|\belo\b|\bfatura\b|\bcompra no cartao\b/.test(norm))
+    return 'Cartão';
+  if (/\bted\b|\bdoc\b|\btransferencia\b|\btransf\b/.test(norm)) return 'Transferência';
+  if (/\bdebito\b|\bdeb aut\b|\bcompra deb\b/.test(norm)) return 'Débito';
+  return 'Outro';
+}
+
+export function extractInstallmentInfo(
+  description: string
+): { current: number; total: number } | null {
+  const text = String(description || '');
+  // Formatos explícitos: "PARC 02/10", "PARCELA 3 DE 12", "PC 04/06", "2 DE 12"
+  const explicit = text.match(
+    /\b(?:parc(?:ela)?\.?|pc\.?)\s*0?(\d{1,2})\s*(?:\/|de)\s*0?(\d{1,2})\b/i
+  );
+  const byDe = !explicit
+    ? text.match(/\b0?(\d{1,2})\s+de\s+0?(\d{1,2})\s*(?:x|vezes|parcelas?)?\b/i)
+    : null;
+  // Formato de fatura de cartão no final da descrição: "LOJA XYZ 03/10" (evitando datas DD/MM comuns no início)
+  const trailingCard =
+    !explicit && !byDe
+      ? text.match(/(?:^|\s)[-*]?\s*0?(\d{1,2})\/0?(\d{1,2})\s*$/)
+      : null;
+
+  const match = explicit || byDe || trailingCard;
+  if (!match) return null;
+
+  const current = parseInt(match[1], 10);
+  const total = parseInt(match[2], 10);
+  if (
+    !Number.isFinite(current) ||
+    !Number.isFinite(total) ||
+    current < 1 ||
+    total < 2 ||
+    total > 72 ||
+    current > total
+  ) {
+    return null;
+  }
+  return { current, total };
+}
+
 export function buildClassifiedExpenseItem(params: {
   id: string;
   sourceDocId: string;
@@ -1062,10 +1287,14 @@ export function buildClassifiedExpenseItem(params: {
   institution: string;
   missingFields: string[];
   explicitCategory?: string;
+  externalTransactionId?: string;
+  balanceAfter?: number | null;
 }): ExtractedExpenseItem {
   const norm = normalizeTextKey(params.description);
   const isInternalTransfer = INTERNAL_TRANSFER_PATTERNS.some((re) => re.test(norm));
   const isCardBillPayment = CARD_BILL_PAYMENT_PATTERNS.some((re) => re.test(norm));
+  const paymentChannel = detectPaymentChannel(params.description);
+  const installment = extractInstallmentInfo(params.description);
 
   const movementType: ExtractedExpenseItem['movementType'] = isInternalTransfer
     ? 'transferencia'
@@ -1074,8 +1303,8 @@ export function buildClassifiedExpenseItem(params: {
       : params.rawMovementType;
 
   // Verifica se o arquivo já trouxe categoria explícita compatível
-  let category: ExpenseSmartCategory = 'Outros gastos';
-  let categoryConfidence: SmartImportConfidence = 'baixa';
+  let category: ExpenseSmartCategory = isInternalTransfer ? 'Transferências' : 'Outros gastos';
+  let categoryConfidence: SmartImportConfidence = isInternalTransfer ? 'alta' : 'baixa';
   let categoryReason: string | undefined;
 
   if (params.explicitCategory) {
@@ -1099,7 +1328,7 @@ export function buildClassifiedExpenseItem(params: {
 
   if (params.rawMovementType === 'credito' && !isInternalTransfer && !isCardBillPayment) {
     included = false;
-    exclusionReason = 'Entrada/crédito no extrato (não contabilizada como despesa).';
+    exclusionReason = 'Entrada/crédito no extrato (listada para confirmação rápida de renda).';
   } else if (isInternalTransfer) {
     included = false;
     exclusionReason = 'Transferência entre contas próprias ou aplicação (não é despesa).';
@@ -1114,6 +1343,21 @@ export function buildClassifiedExpenseItem(params: {
     (included && categoryConfidence === 'baixa') ||
     isCardBillPayment;
 
+  const extractedCnpj = extractCnpjFromText(params.description);
+  const estClass =
+    !isInternalTransfer && !isCardBillPayment && params.rawMovementType !== 'credito'
+      ? classifyEstablishmentLocally({
+          text: params.description,
+          establishment: params.institution,
+          cnpj: extractedCnpj,
+        })
+      : {
+          division: 'nao_identificado' as const,
+          confidence: 'baixa' as const,
+          source: 'unclassified' as const,
+          reason: '',
+        };
+
   return {
     id: params.id,
     sourceDocId: params.sourceDocId,
@@ -1122,7 +1366,21 @@ export function buildClassifiedExpenseItem(params: {
     amount: params.amount,
     date: params.date,
     movementType,
+    paymentChannel,
     institution: params.institution.slice(0, 120),
+    ...(params.externalTransactionId
+      ? { externalTransactionId: params.externalTransactionId.trim().slice(0, 100) }
+      : {}),
+    ...(installment
+      ? { installmentCurrent: installment.current, installmentTotal: installment.total }
+      : {}),
+    ...(typeof params.balanceAfter === 'number' && Number.isFinite(params.balanceAfter)
+      ? { balanceAfter: round2(params.balanceAfter) }
+      : {}),
+    ...(extractedCnpj ? { establishmentCnpj: extractedCnpj } : {}),
+    establishmentDivision: estClass.division,
+    classificationSource: estClass.source,
+    classificationConfirmed: false,
     category,
     categoryConfidence,
     isAiSuggestion: false,
@@ -1140,15 +1398,21 @@ export function buildClassifiedExpenseItem(params: {
 export function matchExplicitSmartCategory(raw: string): ExpenseSmartCategory | null {
   const norm = normalizeTextKey(raw);
   if (!norm) return null;
-  if (norm.includes('aliment') || norm.includes('mercado') || norm.includes('comida')) return 'Alimentação';
+  if (norm.includes('supermercado') || norm.includes('hipermercado') || norm.includes('atacad')) return 'Supermercado';
+  if (norm.includes('aliment') || norm.includes('mercado') || norm.includes('comida') || norm.includes('restaur')) return 'Alimentação';
   if (norm.includes('morad') || norm.includes('habit') || norm.includes('casa') || norm.includes('aluguel')) return 'Moradia';
   if (norm.includes('transp') || norm.includes('combust') || norm.includes('carro')) return 'Transporte';
-  if (norm.includes('saud') || norm.includes('farmac') || norm.includes('medic')) return 'Saúde';
+  if (norm.includes('saud') || norm.includes('farmac') || norm.includes('medic') || norm.includes('higien')) return 'Saúde';
   if (norm.includes('educ') || norm.includes('estud') || norm.includes('curso')) return 'Educação';
   if (norm.includes('lazer') || norm.includes('entret') || norm.includes('viag')) return 'Lazer';
   if (norm.includes('vest') || norm.includes('roupa') || norm.includes('calcad')) return 'Vestuário';
   if (norm.includes('assinat') || norm.includes('stream') || norm.includes('comunic') || norm.includes('internet')) return 'Assinaturas';
+  if (norm.includes('compr') || norm.includes('limpez') || norm.includes('loja') || norm.includes('varejo')) return 'Compras';
+  if (norm.includes('contas e servic') || norm.includes('conta de')) return 'Contas e serviços';
   if (norm.includes('servic')) return 'Serviços';
+  if (norm.includes('invest') || norm.includes('aplicac') || norm.includes('tesouro') || norm.includes('cdb')) return 'Investimentos';
+  if (norm.includes('transf') || norm.includes('pix propri')) return 'Transferências';
+  if (norm === 'outros') return 'Outros';
   if (norm.includes('outro') || norm.includes('divers')) return 'Outros gastos';
   return null;
 }
@@ -1248,33 +1512,95 @@ export function detectRecurringExpenses(
 }
 
 /**
- * Deduplica transações dentro do lote e contra lançamentos já cadastrados.
+ * Deduplica transações dentro do lote (inclusive entre extratos diferentes) e contra
+ * lançamentos já cadastrados usando:
+ * 1) Identificador único de transação bancária (FITID / código externo), quando disponível;
+ * 2) Assinatura contextual (descrição normalizada + canal + data + valor + parcela) — nunca
+ *    apenas valor e data, para preservar compras legítimas diferentes no mesmo dia.
  */
 export function deduplicateExpenses(
   expenses: ExtractedExpenseItem[],
   existingItems: BasketItem[] = []
 ): ExtractedExpenseItem[] {
-  const seenSignatures = new Set<string>();
-  const existingNameSpend = new Map<string, BasketItem>();
+  const seenExternalIds = new Map<string, string>();
+  const seenContextualSigs = new Map<string, { docId: string; fileName: string; countInSameDoc: number }>();
+  const existingByExternalId = new Map<string, BasketItem>();
+  const existingByContext = new Map<string, BasketItem>();
 
   for (const item of existingItems) {
     if (item.isArchived) continue;
-    existingNameSpend.set(normalizeRecurrenceKey(item.name), item);
+    if (item.externalTransactionId) {
+      existingByExternalId.set(item.externalTransactionId.trim(), item);
+    }
+    const ctxKey = normalizeRecurrenceKey(item.supplierName || item.name);
+    if (ctxKey) existingByContext.set(ctxKey, item);
+    const nameKey = normalizeRecurrenceKey(item.name);
+    if (nameKey) existingByContext.set(nameKey, item);
   }
 
   return expenses.map((exp) => {
-    const sig = `${normalizeTextKey(exp.description)}||${exp.date || 'nodate'}||${exp.amount ?? 'noamt'}||${exp.movementType}`;
-    if (seenSignatures.has(sig)) {
-      return {
-        ...exp,
-        isPossibleDuplicate: true,
-        included: false,
-        exclusionReason: 'Lançamento duplicado nos documentos enviados.',
-      };
+    const extId = exp.externalTransactionId?.trim();
+    if (extId) {
+      // 1a. FITID / ID bancário já registrado no banco de dados
+      const existingById = existingByExternalId.get(extId);
+      if (existingById) {
+        return {
+          ...exp,
+          isPossibleDuplicate: true,
+          matchedExistingItemId: existingById.id,
+          included: false,
+          duplicateReason: `Identificador bancário (${extId}) já importado anteriormente.`,
+          exclusionReason: `Transação já importada anteriormente (ID ${extId} — "${existingById.name}").`,
+        };
+      }
+      // 1b. FITID / ID bancário repetido dentro do mesmo lote ou em dois extratos enviados juntos
+      const priorSource = seenExternalIds.get(extId);
+      if (priorSource) {
+        return {
+          ...exp,
+          isPossibleDuplicate: true,
+          included: false,
+          duplicateReason: `Mesmo identificador bancário (${extId}) presente em "${priorSource}".`,
+          exclusionReason: `Transação duplicada detectada pelo identificador bancário (${extId}).`,
+        };
+      }
+      seenExternalIds.set(extId, exp.sourceFileName);
     }
-    seenSignatures.add(sig);
 
-    const existingMatch = existingNameSpend.get(normalizeRecurrenceKey(exp.description));
+    // 2. Comparação contextual (descrição + data + valor + tipo + canal + parcela)
+    const instPart = exp.installmentTotal
+      ? `${exp.installmentCurrent || 0}/${exp.installmentTotal}`
+      : 'avista';
+    const sig = `${normalizeTextKey(exp.description)}||${exp.date || 'nodate'}||${exp.amount ?? 'noamt'}||${exp.movementType}||${exp.paymentChannel || 'Outro'}||${instPart}`;
+
+    const seenCtx = seenContextualSigs.get(sig);
+    if (seenCtx) {
+      // Se tiver FITIDs diferentes explícitos, respeita os IDs bancários (duas compras distintas legítimas no mesmo dia!)
+      if (extId) {
+        // Já validado acima que extId é único -> NÃO marcar como duplicado!
+      } else {
+        const acrossDifferentDocs = seenCtx.docId !== exp.sourceDocId;
+        const reason = acrossDifferentDocs
+          ? `Movimentação já presente em outro extrato enviado ("${seenCtx.fileName}").`
+          : 'Lançamento repetido com mesma descrição, canal, data e valor no documento.';
+        return {
+          ...exp,
+          isPossibleDuplicate: true,
+          included: false,
+          duplicateReason: reason,
+          exclusionReason: reason,
+        };
+      }
+    } else {
+      seenContextualSigs.set(sig, {
+        docId: exp.sourceDocId,
+        fileName: exp.sourceFileName,
+        countInSameDoc: 1,
+      });
+    }
+
+    // 3. Comparação contextual contra lançamentos já cadastrados no perfil
+    const existingMatch = existingByContext.get(normalizeRecurrenceKey(exp.description));
     if (
       existingMatch &&
       exp.amount !== null &&
@@ -1282,12 +1608,22 @@ export function deduplicateExpenses(
       exp.date &&
       existingMatch.currentPriceDate === exp.date
     ) {
+      // Se ambos possuem IDs bancários distintos, são compras diferentes mesmo com mesmo valor/data
+      if (
+        extId &&
+        existingMatch.externalTransactionId &&
+        existingMatch.externalTransactionId !== extId
+      ) {
+        return exp;
+      }
+      const reason = `Já registrado anteriormente como "${existingMatch.name}" na mesma data e valor.`;
       return {
         ...exp,
         isPossibleDuplicate: true,
         matchedExistingItemId: existingMatch.id,
         included: false,
-        exclusionReason: `Já registrado anteriormente como "${existingMatch.name}" na mesma data e valor.`,
+        duplicateReason: reason,
+        exclusionReason: reason,
       };
     }
 
@@ -1304,16 +1640,24 @@ export function reconcileProductsWithExisting(
   existingItems: BasketItem[] = [],
   existingPrices: PriceRecord[] = []
 ): ExtractedProductItem[] {
-  const activeExisting = existingItems.filter((i) => !i.isArchived);
-  const existingByKey = new Map<string, BasketItem>();
+  // Ignora compras gerais não detalhadas e itens arquivados para nunca misturar compra geral com produto individual
+  const activeDetailedExisting = existingItems.filter(
+    (i) => !i.isArchived && resolveBasketItemDetailLevel(i) === 'detailed_product'
+  );
+  const existingByStrictKey = new Map<string, BasketItem>();
 
-  for (const item of activeExisting) {
-    const key = normalizeProductMatchKey(item.name, item.unit);
-    existingByKey.set(key, item);
-    // Também indexa só pelo nome normalizado para capturar variação de unidade/embalagem
-    const nameOnly = normalizeTextKey(item.name);
-    if (!existingByKey.has(nameOnly)) {
-      existingByKey.set(nameOnly, item);
+  for (const item of activeDetailedExisting) {
+    const strictKey = buildStrictPriceComparisonKey({
+      name: item.name,
+      canonicalProductKey: item.canonicalProductKey,
+      brand: item.brand,
+      productVariant: item.productVariant,
+      packageSize: item.packageSize,
+      packageUnit: item.packageUnit,
+      unit: item.unit,
+    });
+    if (!existingByStrictKey.has(strictKey)) {
+      existingByStrictKey.set(strictKey, item);
     }
   }
 
@@ -1326,51 +1670,99 @@ export function reconcileProductsWithExisting(
   const seenInBatch = new Set<string>();
 
   return products.map((prod) => {
-    const exactBatchSig = `${normalizeTextKey(prod.name)}||${normalizeTextKey(prod.brand)}||${prod.purchaseDate}||${prod.unitPrice ?? 'na'}||${prod.quantity ?? 'na'}||${normalizeTextKey(prod.establishment)}`;
+    const canonical = normalizeCanonicalProduct(prod.name, prod.packageSize, prod.packageUnit);
+    const estClass = classifyEstablishmentLocally({ establishment: prod.establishment });
+    const prodCat = classifyProductCategory(
+      prod.name,
+      estClass.division !== 'nao_identificado' ? estClass.division : undefined
+    );
+
+    const enrichedProd: ExtractedProductItem = {
+      ...prod,
+      canonicalProductKey: prod.canonicalProductKey || canonical.canonicalProductKey,
+      canonicalProductLabel: prod.canonicalProductLabel || canonical.canonicalLabel,
+      productVariant: prod.productVariant || canonical.productVariant,
+      establishmentDivision: prod.establishmentDivision || prodCat.division,
+      productCategory: prod.productCategory || prodCat.productCategory,
+    };
+
+    const exactBatchSig = `${normalizeTextKey(enrichedProd.name)}||${normalizeTextKey(enrichedProd.brand)}||${normalizeTextKey(enrichedProd.productVariant || '')}||${enrichedProd.purchaseDate}||${enrichedProd.unitPrice ?? 'na'}||${enrichedProd.quantity ?? 'na'}||${normalizeTextKey(enrichedProd.establishment)}`;
     if (seenInBatch.has(exactBatchSig)) {
       return {
-        ...prod,
+        ...enrichedProd,
         isPossibleDuplicate: true,
         duplicateAction: 'skip',
         included: false,
         warnings: [
-          ...prod.warnings,
+          ...enrichedProd.warnings,
           'Item idêntico duplicado neste mesmo lote de importação.',
         ],
       };
     }
     seenInBatch.add(exactBatchSig);
 
+    // Comparação estrita por produto canônico + variante + marca + embalagem/unidade (nunca mistura marcas, variantes ou tamanhos diferentes)
+    const strictKey = buildStrictPriceComparisonKey({
+      name: enrichedProd.name,
+      canonicalProductKey: enrichedProd.canonicalProductKey,
+      brand: enrichedProd.brand,
+      productVariant: enrichedProd.productVariant,
+      packageSize: enrichedProd.packageSize,
+      packageUnit: enrichedProd.packageUnit,
+      unit: enrichedProd.unit,
+    });
+
     const exactMatch =
-      existingByKey.get(normalizeProductMatchKey(prod.name, prod.unit)) ||
-      existingByKey.get(normalizeTextKey(prod.name));
+      existingByStrictKey.get(strictKey) ||
+      activeDetailedExisting.find((item) =>
+        areProductsStrictlyPriceComparable(
+          {
+            name: item.name,
+            canonicalProductKey: item.canonicalProductKey,
+            brand: item.brand,
+            productVariant: item.productVariant,
+            packageSize: item.packageSize,
+            packageUnit: item.packageUnit,
+            unit: item.unit,
+          },
+          {
+            name: enrichedProd.name,
+            canonicalProductKey: enrichedProd.canonicalProductKey,
+            brand: enrichedProd.brand,
+            productVariant: enrichedProd.productVariant,
+            packageSize: enrichedProd.packageSize,
+            packageUnit: enrichedProd.packageUnit,
+            unit: enrichedProd.unit,
+          }
+        )
+      );
 
     if (exactMatch) {
-      const quoteSig = `${exactMatch.id}||${prod.purchaseDate}||${prod.unitPrice !== null ? round2(prod.unitPrice) : 'na'}`;
+      const quoteSig = `${exactMatch.id}||${enrichedProd.purchaseDate}||${enrichedProd.unitPrice !== null ? round2(enrichedProd.unitPrice) : 'na'}`;
       const isExactSameQuote =
         existingQuoteSigs.has(quoteSig) ||
-        (prod.purchaseDate &&
-          exactMatch.currentPriceDate === prod.purchaseDate &&
-          prod.unitPrice !== null &&
-          Math.abs(exactMatch.currentPrice - prod.unitPrice) <= 0.01);
+        (enrichedProd.purchaseDate &&
+          exactMatch.currentPriceDate === enrichedProd.purchaseDate &&
+          enrichedProd.unitPrice !== null &&
+          Math.abs(exactMatch.currentPrice - enrichedProd.unitPrice) <= 0.01);
 
       return {
-        ...prod,
+        ...enrichedProd,
         isPossibleDuplicate: true,
         matchedExistingItemId: exactMatch.id,
         matchedExistingItemName: exactMatch.name,
         duplicateAction: isExactSameQuote ? 'skip' : 'update_price',
         included: !isExactSameQuote,
         warnings: [
-          ...prod.warnings,
+          ...enrichedProd.warnings,
           isExactSameQuote
             ? `Cotação já registrada para "${exactMatch.name}" nesta mesma data e valor.`
-            : `Produto já existe na cesta ("${exactMatch.name}") — ao confirmar, atualizará o histórico de preços sem duplicar o item.`,
+            : `Produto compatível já existe na cesta ("${exactMatch.name}") — ao confirmar, atualizará o histórico de preços mantendo a comparação estrita de marca e embalagem.`,
         ],
       };
     }
 
-    return prod;
+    return enrichedProd;
   });
 }
 
@@ -1413,6 +1805,9 @@ export function parseSpreadsheetMatrix(params: {
   products: ExtractedProductItem[];
   expenses: ExtractedExpenseItem[];
   salaries: ExtractedSalaryEntry[];
+  periodStart?: string;
+  periodEnd?: string;
+  statementBalance?: number | null;
   warnings: string[];
 } {
   const warnings: string[] = [];
@@ -1611,14 +2006,20 @@ export function parseSpreadsheetMatrix(params: {
   const colType = findHeaderIndex(headersNorm, ['tipo', 'natureza', 'movimentacao', 'operacao']);
   const colInst = findHeaderIndex(headersNorm, ['instituicao', 'banco', 'origem', 'conta', 'cartao']);
   const colCat = findHeaderIndex(headersNorm, ['categoria', 'grupo']);
+  const colBalance = findHeaderIndex(headersNorm, ['saldo', 'saldo final', 'saldo apos', 'balance']);
+  const colTxId = findHeaderIndex(headersNorm, ['identificador', 'fitid', 'codigo transacao', 'id transacao', 'autenticacao', 'nsu', 'documento']);
 
   const expenses: ExtractedExpenseItem[] = [];
+  let lastBalance: number | null = null;
   dataRows.forEach((row, idx) => {
     if (row.every((c) => !c.trim())) return;
     const desc = (colDesc >= 0 ? row[colDesc] : row[1] || row[0] || '').trim();
     const date = colDate >= 0 ? parseFlexibleDate(row[colDate]) : parseFlexibleDate(row[0]);
     const inst = (colInst >= 0 ? row[colInst] : '').trim();
     const explicitCat = colCat >= 0 ? row[colCat] : '';
+    const txId = colTxId >= 0 ? String(row[colTxId] || '').trim() : '';
+    const rowBalance = colBalance >= 0 ? parseSignedLocalizedAmount(row[colBalance]) : null;
+    if (rowBalance !== null) lastBalance = round2(rowBalance);
 
     let amount: number | null = null;
     let rawMovementType: 'debito' | 'credito' = 'debito';
@@ -1667,17 +2068,27 @@ export function parseSpreadsheetMatrix(params: {
         date,
         rawMovementType,
         institution: inst,
+        externalTransactionId: txId || undefined,
+        balanceAfter: rowBalance,
         missingFields,
         explicitCategory: explicitCat,
       })
     );
   });
 
+  const sortedDates = expenses
+    .map((e) => e.date)
+    .filter(Boolean)
+    .sort();
+
   return {
     documentType: params.fileFormat === 'excel' ? 'extrato_excel' : 'extrato_csv',
     products: [],
     expenses,
     salaries: [],
+    periodStart: sortedDates[0] || '',
+    periodEnd: sortedDates[sortedDates.length - 1] || '',
+    statementBalance: lastBalance,
     warnings,
   };
 }
@@ -1963,3 +2374,943 @@ export function assignExtractedSalariesToSlots(
     return { ...entry, slot: 'intermediario' };
   });
 }
+
+// ============================================================================
+// CONSOLIDAÇÃO DE NOTA FISCAL EM TRANSAÇÃO ÚNICA + DETALHAMENTO POR CATEGORIA
+// ============================================================================
+
+const HYGIENE_CLEANING_ITEM_PATTERNS = [
+  /\bsabonete\b/,
+  /\bshampoo\b/,
+  /\bcondicionador\b/,
+  /\bcreme dental\b/,
+  /\bpasta de dente\b/,
+  /\bdesodorante\b/,
+  /\bpapel higienico\b/,
+  /\bfralda\b/,
+  /\babsorvente\b/,
+];
+
+const HOME_CLEANING_ITEM_PATTERNS = [
+  /\bdetergente\b/,
+  /\bsabao em po\b/,
+  /\bsabao liquido\b/,
+  /\bamaciante\b/,
+  /\bagua sanitaria\b/,
+  /\bdesinfetante\b/,
+  /\besponja\b/,
+  /\balvejante\b/,
+  /\blimpa vidros\b/,
+  /\bsaco de lixo\b/,
+];
+
+export function classifyReceiptItemCategory(itemName: string): ExpenseSmartCategory {
+  const norm = normalizeTextKey(itemName);
+  if (HYGIENE_CLEANING_ITEM_PATTERNS.some((re) => re.test(norm))) {
+    return 'Saúde';
+  }
+  if (HOME_CLEANING_ITEM_PATTERNS.some((re) => re.test(norm))) {
+    return 'Compras';
+  }
+  return classifyDescriptionDeterministic(itemName, 'Alimentação').category;
+}
+
+export function buildConsolidatedReceiptTransaction(params: {
+  sourceDocId: string;
+  sourceFileName: string;
+  establishment: string;
+  cnpj?: string;
+  accessKey?: string;
+  purchaseDate: string;
+  purchaseTime?: string;
+  documentTotal: number | null;
+  discountTotal?: number | null;
+  feesTotal?: number | null;
+  paymentMethod?: string;
+  products: ExtractedProductItem[];
+  warnings?: string[];
+}): ExtractedReceiptTransaction {
+  const breakdownMap = new Map<ExpenseSmartCategory, { amount: number; itemsCount: number }>();
+
+  const estClass = classifyEstablishmentLocally({
+    establishment: params.establishment,
+    cnpj: params.cnpj,
+  });
+
+  const items: ReceiptProductSummaryItem[] = params.products.map((p) => {
+    const itemCategory = classifyReceiptItemCategory(p.name);
+    const canonical = normalizeCanonicalProduct(p.name, p.packageSize, p.packageUnit);
+    const prodCat = classifyProductCategory(
+      p.name,
+      estClass.division !== 'nao_identificado' ? estClass.division : undefined
+    );
+    const itemTotal =
+      p.lineTotal !== null && p.lineTotal > 0
+        ? round2(p.lineTotal)
+        : p.unitPrice !== null && p.unitPrice > 0
+          ? round2(p.unitPrice * (p.quantity && p.quantity > 0 ? p.quantity : 1))
+          : null;
+
+    if (itemTotal !== null && itemTotal > 0) {
+      const current = breakdownMap.get(itemCategory) || { amount: 0, itemsCount: 0 };
+      breakdownMap.set(itemCategory, {
+        amount: round2(current.amount + itemTotal),
+        itemsCount: current.itemsCount + 1,
+      });
+    }
+
+    return {
+      id: p.id,
+      name: p.name,
+      brand: p.brand || undefined,
+      quantity: p.quantity,
+      unit: p.unit,
+      packageSize: p.packageSize,
+      packageUnit: p.packageUnit || undefined,
+      unitPrice: p.unitPrice,
+      lineTotal: itemTotal,
+      category: itemCategory,
+      productCategory: p.productCategory || prodCat.productCategory,
+      canonicalProductKey: p.canonicalProductKey || canonical.canonicalProductKey,
+      updatePriceHistory: true,
+      matchedExistingItemId: p.matchedExistingItemId,
+      matchedExistingItemName: p.matchedExistingItemName,
+    };
+  });
+
+  const categoryBreakdown: ReceiptCategoryBreakdownItem[] = Array.from(breakdownMap.entries())
+    .map(([category, info]) => ({
+      category,
+      amount: round2(info.amount),
+      itemsCount: info.itemsCount,
+    }))
+    .sort((a, b) => b.amount - a.amount);
+
+  const itemsSum = round2(
+    items.reduce((acc, it) => acc + (it.lineTotal !== null && it.lineTotal > 0 ? it.lineTotal : 0), 0)
+  );
+  const discount =
+    params.discountTotal !== null &&
+    params.discountTotal !== undefined &&
+    Number.isFinite(params.discountTotal) &&
+    params.discountTotal > 0
+      ? round2(params.discountTotal)
+      : null;
+  const fees =
+    params.feesTotal !== null &&
+    params.feesTotal !== undefined &&
+    Number.isFinite(params.feesTotal) &&
+    params.feesTotal > 0
+      ? round2(params.feesTotal)
+      : null;
+
+  const totalAmount =
+    params.documentTotal !== null && Number.isFinite(params.documentTotal) && params.documentTotal > 0
+      ? round2(params.documentTotal)
+      : itemsSum > 0
+        ? round2(
+            Math.max(
+              0,
+              itemsSum - (discount && discount < itemsSum ? discount : 0) + (fees || 0)
+            )
+          )
+        : null;
+
+  const normEst = normalizeTextKey(params.establishment);
+  const isSupermarketEst = /\bsupermercado\b|\bmercado\b|\batacadao\b|\bassai\b|\bcarrefour\b|\bpao de acucar\b|\bextra\b|\bhipermercado\b|\bsacolao\b|\bhortifruti\b/.test(
+    normEst
+  );
+  const dominantCategory: ExpenseSmartCategory = isSupermarketEst
+    ? 'Supermercado'
+    : categoryBreakdown[0]?.category ||
+      classifyDescriptionDeterministic(params.establishment || '', 'Compras').category;
+
+  const resolvedDivision =
+    estClass.division !== 'nao_identificado'
+      ? estClass.division
+      : isSupermarketEst
+        ? 'supermercado_alimentacao'
+        : items[0]
+          ? classifyProductCategory(items[0].name).division
+          : 'nao_identificado';
+
+  const missingFields: string[] = [];
+  if (!params.establishment.trim()) missingFields.push('Estabelecimento');
+  if (!params.purchaseDate) missingFields.push('Data da compra');
+  if (totalAmount === null || totalAmount <= 0) missingFields.push('Valor total da nota');
+
+  // Validação matemática estrita da nota fiscal (tolerância R$ 0,05):
+  // Compara soma bruta dos itens, soma com desconto e soma com desconto + encargos contra o total oficial da nota.
+  // Se divergir, SINALIZA para revisão sem jamais alterar ou inventar valores arbitrariamente!
+  const warnings = [...(params.warnings || [])];
+  let hasTotalDivergence = false;
+  let divergenceAmount: number | null = null;
+
+  if (
+    params.documentTotal !== null &&
+    Number.isFinite(params.documentTotal) &&
+    params.documentTotal > 0 &&
+    itemsSum > 0
+  ) {
+    const rawDiff = round2(itemsSum - params.documentTotal);
+    const netExpected = round2(itemsSum - (discount || 0) + (fees || 0));
+    const netDiff = round2(netExpected - params.documentTotal);
+    const withFeesOnlyDiff = round2(itemsSum + (fees || 0) - params.documentTotal);
+    const minAbsDiff = Math.min(Math.abs(rawDiff), Math.abs(netDiff), Math.abs(withFeesOnlyDiff));
+
+    if (minAbsDiff > 0.05) {
+      hasTotalDivergence = true;
+      divergenceAmount = Math.abs(netDiff) <= Math.abs(rawDiff) ? netDiff : rawDiff;
+      warnings.push(
+        `Divergência detectada: soma dos produtos (${itemsSum.toFixed(2).replace('.', ',')}${
+          discount ? ` - desc. ${discount.toFixed(2).replace('.', ',')}` : ''
+        }${fees ? ` + enc. ${fees.toFixed(2).replace('.', ',')}` : ''}) difere em R$ ${Math.abs(
+          divergenceAmount
+        )
+          .toFixed(2)
+          .replace('.', ',')} do total da nota (R$ ${params.documentTotal
+          .toFixed(2)
+          .replace('.', ',')}). Nenhum valor foi corrigido automaticamente — revise antes de confirmar.`
+      );
+    }
+  }
+
+  return {
+    id: `${params.sourceDocId}_receipt`,
+    sourceDocId: params.sourceDocId,
+    sourceFileName: params.sourceFileName,
+    establishment: params.establishment.trim().slice(0, 160),
+    cnpj: String(params.cnpj || '').trim().slice(0, 24),
+    ...(params.accessKey ? { accessKey: String(params.accessKey).replace(/\D/g, '').slice(0, 44) } : {}),
+    purchaseDate: params.purchaseDate,
+    purchaseTime: String(params.purchaseTime || '').trim().slice(0, 10),
+    totalAmount,
+    discountTotal: discount,
+    feesTotal: fees,
+    itemsSumComputed: itemsSum > 0 ? itemsSum : null,
+    hasTotalDivergence,
+    divergenceAmount,
+    paymentMethod: String(params.paymentMethod || '').trim().slice(0, 60),
+    dominantCategory,
+    establishmentDivision: resolvedDivision,
+    classificationSource: estClass.source,
+    classificationConfidence: estClass.confidence,
+    categoryBreakdown,
+    items,
+    confidence: hasTotalDivergence ? 'baixa' : missingFields.length === 0 ? 'alta' : 'media',
+    missingFields,
+    warnings,
+    included: true,
+  };
+}
+
+// ============================================================================
+// EXTRAÇÃO DE ENTRADAS / RECEITAS DE EXTRATOS PARA CONFIRMAÇÃO RÁPIDA
+// ============================================================================
+
+export function extractBankInflowsFromExpenses(
+  expenses: ExtractedExpenseItem[]
+): ExtractedInflowItem[] {
+  const inflows: ExtractedInflowItem[] = [];
+  for (const exp of expenses) {
+    if (exp.movementType !== 'credito' || exp.isInternalTransfer || exp.isCardBillPayment) {
+      continue;
+    }
+    const norm = normalizeTextKey(exp.description);
+    let inflowKind: ExtractedInflowItem['inflowKind'] = 'outros';
+    if (/\bsalario\b|\bremuneracao\b|\bproventos\b|\bfolha\b|\bpagamento empresa\b|\bpro labore\b/.test(norm)) {
+      inflowKind = 'salario';
+    } else if (/\brendimento\b|\bdividendo\b|\bjuros\b|\brentabilidade\b|\bbonus\b/.test(norm)) {
+      inflowKind = 'rendimento';
+    } else if (/\breembolso\b|\bestorno\b|\bcashback\b|\bdevolucao\b/.test(norm)) {
+      inflowKind = 'reembolso';
+    } else if (/\bpix\b/.test(norm)) {
+      inflowKind = 'pix_recebido';
+    }
+
+    const missingFields: string[] = [];
+    if (!exp.description.trim()) missingFields.push('Descrição');
+    if (exp.amount === null || exp.amount <= 0) missingFields.push('Valor');
+    if (!exp.date) missingFields.push('Data');
+
+    inflows.push({
+      id: `inflow_${exp.id}`,
+      sourceDocId: exp.sourceDocId,
+      sourceFileName: exp.sourceFileName,
+      description: exp.description,
+      amount: exp.amount,
+      date: exp.date,
+      institution: exp.institution,
+      inflowKind,
+      isInternalTransfer: exp.isInternalTransfer,
+      confirmed: false, // Sempre exige confirmação rápida do cliente antes de somar na renda
+      missingFields,
+    });
+  }
+  return inflows;
+}
+
+// ============================================================================
+// DETECÇÃO DE DUPLICIDADE CRUZADA (EXTRATO BANCÁRIO ↔ NOTA FISCAL)
+// ============================================================================
+
+const MATCH_STOP_WORDS = new Set([
+  'ltda',
+  'eireli',
+  'comercio',
+  'compra',
+  'debito',
+  'credito',
+  'cartao',
+  'pagamento',
+  'pagto',
+  'estabelecimento',
+  'brasil',
+  'loja',
+  'filial',
+  'pix',
+  'enviado',
+  'para',
+  'supermercado',
+]);
+
+function extractMeaningfulTokens(text: string): string[] {
+  return normalizeTextKey(text)
+    .split(' ')
+    .filter((tok) => tok.length >= 3 && !MATCH_STOP_WORDS.has(tok));
+}
+
+function daysBetweenIsoDates(dateA: string, dateB: string): number | null {
+  if (!dateA || !dateB) return null;
+  const a = Date.parse(`${dateA}T00:00:00Z`);
+  const b = Date.parse(`${dateB}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  return Math.round(Math.abs(a - b) / 86_400_000);
+}
+
+export function detectCrossDocumentMatches(
+  expenses: ExtractedExpenseItem[],
+  receipts: ExtractedReceiptTransaction[]
+): CrossDocumentDuplicateMatch[] {
+  const candidatePairs: Array<{
+    exp: ExtractedExpenseItem;
+    rec: ExtractedReceiptTransaction;
+    score: number;
+    reasons: string[];
+  }> = [];
+
+  for (const exp of expenses) {
+    if (
+      exp.movementType !== 'debito' ||
+      exp.isInternalTransfer ||
+      exp.isCardBillPayment ||
+      exp.amount === null ||
+      exp.amount <= 0
+    ) {
+      continue;
+    }
+
+    const expTokens = extractMeaningfulTokens(exp.description);
+
+    for (const rec of receipts) {
+      if (rec.totalAmount === null || rec.totalAmount <= 0) continue;
+      if (exp.sourceDocId === rec.sourceDocId) continue;
+
+      const amountDiff = Math.abs(exp.amount - rec.totalAmount);
+      const amountPct = amountDiff / Math.max(exp.amount, rec.totalAmount);
+      if (amountDiff > 1.0 && amountPct > 0.03) continue;
+
+      const dayDiff = daysBetweenIsoDates(exp.date, rec.purchaseDate);
+      if (dayDiff !== null && dayDiff > 4) continue;
+
+      let score = 0;
+      const reasons: string[] = [];
+
+      if (amountDiff <= 0.05) {
+        score += 55;
+        reasons.push(`valor idêntico (R$ ${rec.totalAmount.toFixed(2)})`);
+      } else {
+        score += 38;
+        reasons.push(`valor muito próximo (diferença de R$ ${amountDiff.toFixed(2)})`);
+      }
+
+      if (dayDiff === 0) {
+        score += 25;
+        reasons.push('mesma data');
+      } else if (dayDiff === 1) {
+        score += 20;
+        reasons.push('diferença de 1 dia');
+      } else if (dayDiff !== null && dayDiff <= 3) {
+        score += 12;
+        reasons.push(`janela de ${dayDiff} dias`);
+      }
+
+      const recTokens = extractMeaningfulTokens(rec.establishment);
+      const sharedTokens = recTokens.filter((rt) =>
+        expTokens.some((et) => et === rt || et.includes(rt) || rt.includes(et))
+      );
+      if (sharedTokens.length >= 2) {
+        score += 20;
+        reasons.push(`estabelecimento compatível (${rec.establishment})`);
+      } else if (sharedTokens.length === 1) {
+        score += 14;
+        reasons.push(`nome semelhante (${sharedTokens[0]})`);
+      } else if (
+        normalizeTextKey(exp.description).includes('supermercado') &&
+        normalizeTextKey(rec.establishment).includes('supermercado')
+      ) {
+        score += 10;
+        reasons.push('ambos são compras em supermercado');
+      }
+
+      if (score >= 65) {
+        candidatePairs.push({ exp, rec, score: Math.min(100, score), reasons });
+      }
+    }
+  }
+
+  // Greedy best-score assignment (1-to-1)
+  candidatePairs.sort((a, b) => b.score - a.score);
+  const usedExpenses = new Set<string>();
+  const usedReceipts = new Set<string>();
+  const matches: CrossDocumentDuplicateMatch[] = [];
+
+  for (const pair of candidatePairs) {
+    if (usedExpenses.has(pair.exp.id) || usedReceipts.has(pair.rec.id)) continue;
+    usedExpenses.add(pair.exp.id);
+    usedReceipts.add(pair.rec.id);
+
+    const confidence: SmartImportConfidence =
+      pair.score >= 85 ? 'alta' : pair.score >= 70 ? 'media' : 'baixa';
+    const confidenceTier =
+      pair.score >= 90 ? 'muito_alta' : pair.score >= 70 ? 'media' : 'baixa';
+
+    matches.push({
+      id: `match_${pair.exp.id}_${pair.rec.id}`,
+      statementExpenseId: pair.exp.id,
+      receiptId: pair.rec.id,
+      statementDescription: pair.exp.description,
+      statementDate: pair.exp.date,
+      statementAmount: pair.exp.amount!,
+      receiptEstablishment: pair.rec.establishment || pair.rec.sourceFileName,
+      receiptDate: pair.rec.purchaseDate,
+      receiptTotal: pair.rec.totalAmount!,
+      score: pair.score,
+      confidence,
+      confidenceTier,
+      autoRecommended: confidenceTier === 'muito_alta',
+      reason: `Correspondência detectada por ${pair.reasons.join(', ')}.`,
+      resolution: 'merge_enrich',
+    });
+  }
+
+  return matches;
+}
+
+/**
+ * Conciliação retroativa: compara notas fiscais enviadas posteriormente contra
+ * Compras Gerais Não Detalhadas já registradas na Cesta de Produtos do usuário
+ * (por valor, janela de data ±5 dias, CNPJ ou estabelecimento/divisão compatível),
+ * permitindo substituir a compra geral pelo detalhamento real sem duplicar o gasto.
+ */
+export function detectRetroactiveGeneralPurchaseMatches(
+  receipts: ExtractedReceiptTransaction[],
+  existingItems: BasketItem[] = [],
+  alreadyMatchedReceiptIds: Set<string> = new Set()
+): CrossDocumentDuplicateMatch[] {
+  const generalItems = existingItems.filter(
+    (item) =>
+      !item.isArchived &&
+      item.active &&
+      resolveBasketItemDetailLevel(item) === 'general_purchase' &&
+      item.monthlySpend > 0
+  );
+
+  if (generalItems.length === 0 || receipts.length === 0) return [];
+
+  const candidates: Array<{
+    item: BasketItem;
+    rec: ExtractedReceiptTransaction;
+    score: number;
+    reasons: string[];
+  }> = [];
+
+  for (const rec of receipts) {
+    if (alreadyMatchedReceiptIds.has(rec.id)) continue;
+    if (rec.totalAmount === null || rec.totalAmount <= 0) continue;
+
+    const recCnpj = normalizeCnpjDigits(rec.cnpj);
+    const recTokens = extractMeaningfulTokens(rec.establishment);
+
+    for (const item of generalItems) {
+      const amountDiff = Math.abs(item.monthlySpend - rec.totalAmount);
+      const amountPct = amountDiff / Math.max(item.monthlySpend, rec.totalAmount);
+      if (amountDiff > 1.0 && amountPct > 0.03) continue;
+
+      const dayDiff = daysBetweenIsoDates(item.currentPriceDate, rec.purchaseDate);
+      if (dayDiff !== null && dayDiff > 5) continue;
+
+      let score = 0;
+      const reasons: string[] = [];
+
+      if (amountDiff <= 0.05) {
+        score += 55;
+        reasons.push(`valor idêntico (R$ ${rec.totalAmount.toFixed(2)})`);
+      } else {
+        score += 38;
+        reasons.push(`valor muito próximo (diferença de R$ ${amountDiff.toFixed(2)})`);
+      }
+
+      if (dayDiff === 0) {
+        score += 25;
+        reasons.push('mesma data');
+      } else if (dayDiff === 1) {
+        score += 20;
+        reasons.push('diferença de 1 dia');
+      } else if (dayDiff !== null && dayDiff <= 5) {
+        score += 10;
+        reasons.push(`janela de ${dayDiff} dias`);
+      }
+
+      const itemCnpj = normalizeCnpjDigits(item.establishmentCnpj);
+      const itemTokens = extractMeaningfulTokens(`${item.supplierName || ''} ${item.name}`);
+      const sharedTokens = recTokens.filter((rt) =>
+        itemTokens.some((et) => et === rt || et.includes(rt) || rt.includes(et))
+      );
+
+      if (recCnpj && itemCnpj && recCnpj === itemCnpj) {
+        score += 25;
+        reasons.push('mesmo CNPJ');
+      } else if (sharedTokens.length >= 1) {
+        score += sharedTokens.length >= 2 ? 20 : 14;
+        reasons.push(`estabelecimento compatível (${rec.establishment || item.supplierName})`);
+      } else if (
+        rec.establishmentDivision &&
+        rec.establishmentDivision !== 'nao_identificado' &&
+        resolveBasketItemDivision(item) === rec.establishmentDivision
+      ) {
+        score += 10;
+        reasons.push('mesma categoria de estabelecimento');
+      }
+
+      if (score >= 65) {
+        candidates.push({ item, rec, score: Math.min(100, score), reasons });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const usedItems = new Set<string>();
+  const usedReceipts = new Set<string>();
+  const matches: CrossDocumentDuplicateMatch[] = [];
+
+  for (const pair of candidates) {
+    if (usedItems.has(pair.item.id) || usedReceipts.has(pair.rec.id)) continue;
+    usedItems.add(pair.item.id);
+    usedReceipts.add(pair.rec.id);
+
+    const confidence: SmartImportConfidence =
+      pair.score >= 85 ? 'alta' : pair.score >= 70 ? 'media' : 'baixa';
+    const confidenceTier =
+      pair.score >= 90 ? 'muito_alta' : pair.score >= 70 ? 'media' : 'baixa';
+
+    matches.push({
+      id: `retro_${pair.item.id}_${pair.rec.id}`,
+      statementExpenseId: `basket:${pair.item.id}`,
+      existingGeneralItemId: pair.item.id,
+      isRetroactiveBasketMatch: true,
+      receiptId: pair.rec.id,
+      statementDescription: pair.item.supplierName
+        ? `${pair.item.supplierName} (${pair.item.name})`
+        : pair.item.name,
+      statementDate: pair.item.currentPriceDate,
+      statementAmount: pair.item.monthlySpend,
+      receiptEstablishment: pair.rec.establishment || pair.rec.sourceFileName,
+      receiptDate: pair.rec.purchaseDate,
+      receiptTotal: pair.rec.totalAmount!,
+      score: pair.score,
+      confidence,
+      confidenceTier,
+      autoRecommended: confidenceTier === 'muito_alta',
+      reason: `Compra geral já cadastrada na cesta correspondente por ${pair.reasons.join(', ')} — substituir pelo detalhamento da nota evita duplicidade.`,
+      resolution: 'merge_enrich',
+    });
+  }
+
+  return matches;
+}
+
+// ============================================================================
+// LEITOR SEGURO BEST-EFFORT PARA ARQUIVOS .XLS LEGADOS (OLE2 / HTML-XLS / TSV)
+// ============================================================================
+
+export function isLegacyXlsOle2Header(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0xd0 &&
+    bytes[1] === 0xcf &&
+    bytes[2] === 0x11 &&
+    bytes[3] === 0xe0 &&
+    bytes[4] === 0xa1 &&
+    bytes[5] === 0xb1 &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0xe1
+  );
+}
+
+/**
+ * Muitos bancos brasileiros exportam extratos com extensão `.xls` que na prática são:
+ * 1) Tabelas HTML (<table><tr><td>...</td></tr></table>), ou
+ * 2) Texto delimitado por TAB/ponto-e-vírgula, ou
+ * 3) Binário OLE2 BIFF8.
+ * Este leitor trata os 3 casos de forma segura e determinística sem dependências vulneráveis.
+ */
+export function parseLegacyXlsBuffer(bytes: Uint8Array): {
+  rows: string[][];
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  if (!bytes || bytes.byteLength < 8) {
+    throw new Error('Arquivo Excel (.xls) vazio ou corrompido.');
+  }
+
+  // Caso 1: HTML salvo como .xls (muito comum em bancos brasileiros)
+  const utf8Sample = new TextDecoder('utf-8', { fatal: false }).decode(
+    bytes.subarray(0, Math.min(bytes.byteLength, 2048))
+  );
+  if (/<table\b|<tr\b|<html\b/i.test(utf8Sample)) {
+    const fullText = new TextDecoder('latin1').decode(bytes);
+    const rows: string[][] = [];
+    const trRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+    let trMatch: RegExpExecArray | null;
+    while ((trMatch = trRegex.exec(fullText)) !== null) {
+      const cells: string[] = [];
+      const tdRegex = /<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi;
+      let tdMatch: RegExpExecArray | null;
+      while ((tdMatch = tdRegex.exec(trMatch[1])) !== null) {
+        const cleanCell = decodeXmlEntities(tdMatch[1].replace(/<[^>]+>/g, ' '))
+          .replace(/\s+/g, ' ')
+          .trim();
+        cells.push(cleanCell);
+      }
+      if (cells.some((c) => c.length > 0)) {
+        rows.push(cells);
+      }
+    }
+    return { rows, warnings };
+  }
+
+  // Caso 2: CSV / TSV salvo com extensão .xls
+  if (!isLegacyXlsOle2Header(bytes)) {
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    const matrix = parseCsvToMatrix(text);
+    if (matrix.length >= 2 && matrix[0].length >= 2) {
+      return { rows: matrix, warnings };
+    }
+    throw new Error(
+      'Arquivo .xls inválido ou corrompido. Exporte novamente em XLSX, CSV ou OFX pelo seu banco.'
+    );
+  }
+
+  // Caso 3: Binário OLE2 (Excel 97–2003) — extrai registros textuais/datas/valores quando legíveis
+  // Verifica sinais de criptografia (FilePass)
+  const latin1 = new TextDecoder('latin1').decode(bytes);
+  if (latin1.includes('EncryptedPackage') || latin1.includes('Microsoft Enhanced Cryptographic')) {
+    throw new Error(
+      'Este arquivo .xls parece estar protegido por senha. Remova a proteção ou exporte em XLSX/CSV/OFX.'
+    );
+  }
+
+  // Tenta localizar linhas com data + descrição + valor a partir das sequências ASCII legíveis do BIFF
+  const printableRuns = latin1
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]+/g, '\n')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2 && /[a-zA-Z0-9]/.test(s));
+
+  const extractedRows: string[][] = [];
+  for (let i = 0; i < printableRuns.length; i++) {
+    const token = printableRuns[i];
+    const parsedDate = parseFlexibleDate(token);
+    if (parsedDate && i + 2 < printableRuns.length) {
+      const descCandidate = printableRuns[i + 1];
+      const valCandidate = printableRuns[i + 2];
+      const valNum = parseSignedLocalizedAmount(valCandidate);
+      if (descCandidate && valNum !== null && valNum !== 0) {
+        extractedRows.push([parsedDate, descCandidate, String(valNum)]);
+        i += 2;
+      }
+    }
+  }
+
+  if (extractedRows.length > 0) {
+    warnings.push(
+      'Arquivo Excel legado (.xls) lido em modo de compatibilidade. Revise datas e valores antes de confirmar ou prefira exportar em XLSX/OFX.'
+    );
+    return {
+      rows: [['Data', 'Descricao', 'Valor'], ...extractedRows],
+      warnings,
+    };
+  }
+
+  warnings.push(
+    'Arquivo Excel binário legado (.xls) sem tabela textual legível diretamente. Para máxima precisão, salve como .xlsx, .csv ou exporte .ofx no aplicativo do banco.'
+  );
+  return { rows: [], warnings };
+}
+
+// ============================================================================
+// PARSER DETERMINÍSTICO DE TEXTO NATIVO DE EXTRATO BANCÁRIO EM PDF (CUSTO R$ 0)
+// ============================================================================
+
+const KNOWN_BR_BANKS: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /\bnubank\b|\bnu\s+pagamentos\b/i, label: 'Nubank' },
+  { pattern: /\bita[uú]\b|\bitaucard\b/i, label: 'Itaú' },
+  { pattern: /\bbradesco\b/i, label: 'Bradesco' },
+  { pattern: /\bsantander\b/i, label: 'Santander' },
+  { pattern: /\bbanco\s+do\s+brasil\b|\bbb\s+ourocard\b/i, label: 'Banco do Brasil' },
+  { pattern: /\bcaixa\s+econ[oô]mica\b|\bcaixa\s+tem\b/i, label: 'Caixa Econômica' },
+  { pattern: /\bbanco\s+inter\b|\binter\s+s\.?a\.?\b/i, label: 'Inter' },
+  { pattern: /\bc6\s*bank\b/i, label: 'C6 Bank' },
+  { pattern: /\bmercado\s+pago\b/i, label: 'Mercado Pago' },
+  { pattern: /\bpicpay\b/i, label: 'PicPay' },
+  { pattern: /\bbtg\s+pactual\b/i, label: 'BTG Pactual' },
+  { pattern: /\bsicoob\b/i, label: 'Sicoob' },
+  { pattern: /\bsicredi\b/i, label: 'Sicredi' },
+  { pattern: /\bpagbank\b|\bpagseguro\b/i, label: 'PagBank' },
+  { pattern: /\bneon\b/i, label: 'Neon' },
+  { pattern: /\bxp\s+investimentos\b|\bbanco\s+xp\b/i, label: 'XP' },
+];
+
+const STATEMENT_NOISE_LINE_PATTERNS = [
+  /^saldo\s+(anterior|inicial|final|atual|dispon[ií]vel|do\s+dia|em\s+conta|bloqueado)/i,
+  /^total\s+(de\s+)?(entradas|sa[ií]das|d[eé]bitos|cr[eé]ditos|geral|da\s+fatura)/i,
+  /^resumo\s+(do\s+m[eê]s|financeiro|da\s+conta|da\s+fatura)/i,
+  /^extrato\s+(banc[aá]rio|de\s+conta|mensal|simplificado)/i,
+  /^data\s+(descri[cç][aã]o|hist[oó]rico|lan[cç]amento)/i,
+  /^p[aá]gina\s+\d+/i,
+  /^ag[eê]ncia\b.*\bconta\b/i,
+];
+
+function detectBrazilianInstitution(text: string): string {
+  const sample = text.slice(0, 2500);
+  for (const bank of KNOWN_BR_BANKS) {
+    if (bank.pattern.test(sample)) {
+      return bank.label;
+    }
+  }
+  return '';
+}
+
+function detectStatementReferenceYear(text: string): number {
+  const periodYearMatch = text.match(
+    /(?:per[ií]odo|compet[eê]ncia|emiss[aã]o|refer[eê]ncia|extrato)[^\n]{0,60}\b(20\d{2})\b/i
+  );
+  if (periodYearMatch) {
+    const yr = Number(periodYearMatch[1]);
+    if (yr >= 2015 && yr <= 2035) return yr;
+  }
+  const fullDateMatch = text.match(/\b\d{2}\/\d{2}\/(20\d{2})\b/);
+  if (fullDateMatch) {
+    const yr = Number(fullDateMatch[1]);
+    if (yr >= 2015 && yr <= 2035) return yr;
+  }
+  return new Date().getFullYear();
+}
+
+function extractClosingBalanceFromText(text: string): number | null {
+  const balanceRegex =
+    /(?:saldo\s+(?:final|atual|dispon[ií]vel|em\s+conta|total)(?:[^\n\d-]{0,24}(?:\d{2}\/\d{2}(?:\/\d{2,4})?)?[^\n\d-]{0,24}))([+-]?\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}\s*[CD]?)/gi;
+  let lastFound: number | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = balanceRegex.exec(text)) !== null) {
+    const raw = m[1].trim();
+    const isDebitSuffix = /\bD$/i.test(raw);
+    const cleaned = raw.replace(/\s*[CD]$/i, '');
+    const parsed = parseSignedLocalizedAmount(cleaned);
+    if (parsed !== null) {
+      lastFound = round2(isDebitSuffix && parsed > 0 ? -parsed : parsed);
+    }
+  }
+  return lastFound;
+}
+
+/**
+ * Parser determinístico (R$ 0 de IA) para extratos bancários em PDF com texto nativo selecionável.
+ * Só retorna `matched: true` se extrair lançamentos reais de extrato bancário (com data + descrição + valor)
+ * e o documento não tiver características de nota/cupom fiscal (DANFE/NFC-e).
+ */
+export function parseBrazilianBankStatementText(params: {
+  text: string;
+  sourceDocId: string;
+  sourceFileName: string;
+}): {
+  matched: boolean;
+  institution: string;
+  periodStart: string;
+  periodEnd: string;
+  statementBalance: number | null;
+  expenses: ExtractedExpenseItem[];
+  warnings: string[];
+} {
+  const rawText = String(params.text || '').trim();
+  const warnings: string[] = [];
+
+  if (rawText.length < 40) {
+    return {
+      matched: false,
+      institution: '',
+      periodStart: '',
+      periodEnd: '',
+      statementBalance: null,
+      expenses: [],
+      warnings,
+    };
+  }
+
+  // Não interpretar erroneamente DANFE / NFC-e / Cupom Fiscal como extrato bancário
+  const looksLikeFiscalReceipt =
+    /\b(danfe|nfc-?e|cupom\s+fiscal|chave\s+de\s+acesso|sat\s+cf-?e|consumidor\s+eletr[oô]nica|valor\s+aproximado\s+dos\s+tributos)\b/i.test(
+      rawText
+    ) && !/\b(extrato\s+banc[aá]rio|extrato\s+de\s+conta|saldo\s+anterior|fatura\s+do\s+cart[aã]o)\b/i.test(rawText);
+
+  if (looksLikeFiscalReceipt) {
+    return {
+      matched: false,
+      institution: '',
+      periodStart: '',
+      periodEnd: '',
+      statementBalance: null,
+      expenses: [],
+      warnings,
+    };
+  }
+
+  const institution = detectBrazilianInstitution(rawText);
+  const referenceYear = detectStatementReferenceYear(rawText);
+  const statementBalance = extractClosingBalanceFromText(rawText);
+
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter((line) => line.length >= 10);
+
+  const expenses: ExtractedExpenseItem[] = [];
+  let hasExplicitSignedValues = false;
+  const rawMatches: Array<{
+    date: string;
+    description: string;
+    amount: number;
+    explicitSign: 'debito' | 'credito' | null;
+  }> = [];
+
+  // Padrão típico de linha de extrato brasileiro:
+  // "10/03/2026 PIX ENVIADO SUPERMERCADO EXTRA -189,90"
+  // "12/03 COMPRA CARTAO DROGARIA SAO PAULO R$ 84,50 D"
+  // "05/03/2026 SALARIO MENSAL +5.400,00"
+  const txLineRegex =
+    /^(\d{2}\/\d{2}(?:\/\d{2,4})?)\s+(.+?)\s+([+-]?\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2})\s*([CD])?(?:\s+(?:R\$\s*)?[+-]?\d{1,3}(?:\.\d{3})*,\d{2}\s*[CD]?)?$/i;
+
+  for (const line of lines) {
+    if (STATEMENT_NOISE_LINE_PATTERNS.some((p) => p.test(line))) {
+      continue;
+    }
+
+    const match = line.match(txLineRegex);
+    if (!match) continue;
+
+    const rawDate = match[1];
+    const description = match[2].replace(/\s+/g, ' ').trim();
+    const rawAmountStr = match[3].trim();
+    const cdSuffix = (match[4] || '').toUpperCase();
+
+    if (!description || description.length < 2) continue;
+    if (STATEMENT_NOISE_LINE_PATTERNS.some((p) => p.test(description))) continue;
+
+    const normalizedDateStr =
+      rawDate.length === 5 ? `${rawDate}/${referenceYear}` : rawDate;
+    const parsedDate = parseFlexibleDate(normalizedDateStr);
+    if (!parsedDate) continue;
+
+    const parsedVal = parseSignedLocalizedAmount(rawAmountStr);
+    if (parsedVal === null || parsedVal === 0) continue;
+
+    let explicitSign: 'debito' | 'credito' | null = null;
+    if (cdSuffix === 'D' || parsedVal < 0 || rawAmountStr.startsWith('-')) {
+      explicitSign = 'debito';
+      hasExplicitSignedValues = true;
+    } else if (cdSuffix === 'C' || rawAmountStr.startsWith('+')) {
+      explicitSign = 'credito';
+      hasExplicitSignedValues = true;
+    }
+
+    rawMatches.push({
+      date: parsedDate,
+      description,
+      amount: round2(Math.abs(parsedVal)),
+      explicitSign,
+    });
+  }
+
+  rawMatches.forEach((m, idx) => {
+    let rawMovementType: 'debito' | 'credito' = 'debito';
+    if (m.explicitSign) {
+      rawMovementType = m.explicitSign;
+    } else if (hasExplicitSignedValues) {
+      // Em extrato que usa "-" para saídas, valores sem sinal são créditos/entradas — salvo palavras óbvias de compra/pagamento
+      const normDesc = normalizeTextKey(m.description);
+      const clearlyDebit = /\b(compra|pagto|pagamento|debito|saque|tarifa|boleto|fatura|pix enviado)\b/.test(
+        normDesc
+      );
+      rawMovementType = clearlyDebit ? 'debito' : 'credito';
+    } else {
+      const normDesc = normalizeTextKey(m.description);
+      const clearlyCredit = /\b(salario|recebido|pix recebido|deposito|credito|estorno|rendimento|reembolso|ted recebida)\b/.test(
+        normDesc
+      );
+      rawMovementType = clearlyCredit ? 'credito' : 'debito';
+    }
+
+    expenses.push(
+      buildClassifiedExpenseItem({
+        id: `${params.sourceDocId}_pdftxt_${idx + 1}`,
+        sourceDocId: params.sourceDocId,
+        sourceFileName: params.sourceFileName,
+        description: m.description,
+        amount: m.amount,
+        date: m.date,
+        rawMovementType,
+        institution,
+        missingFields: [],
+      })
+    );
+  });
+
+  if (expenses.length === 0) {
+    return {
+      matched: false,
+      institution,
+      periodStart: '',
+      periodEnd: '',
+      statementBalance,
+      expenses: [],
+      warnings,
+    };
+  }
+
+  const sortedDates = expenses
+    .map((e) => e.date)
+    .filter(Boolean)
+    .sort();
+
+  return {
+    matched: true,
+    institution,
+    periodStart: sortedDates[0] || '',
+    periodEnd: sortedDates[sortedDates.length - 1] || '',
+    statementBalance,
+    expenses,
+    warnings,
+  };
+}
+
